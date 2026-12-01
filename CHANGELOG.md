@@ -5,6 +5,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-01
+
+Upgrading: nothing to do for a machine that does not use a hub. **Behaviour change for everyone: `actions.log` no longer holds the first line of a message.** A dispatch line now says only its length and a short hash salted with a random per-machine value (`（12 字，#a1b2c3d4）`); the salt is `log.salt` in the state directory. Older lines already written are not touched. Hub users: the operating side of the hub (0.26's first stage) is filled in; nothing changes on the wire (new optional fields only), and `hub.db` keeps its schema.
+
+### Changed
+
+- **Messages are never written to `actions.log`** (local dispatches, new-session opening messages, batches and remote ones): length and salted hash instead of the first 100 characters. `sampan dispatches` still shows replies as before; it is only the log.
+- `sampan hub revoke` takes effect within a second while the hub runs (a waiting poll looks again every half second), and a machine's name and machine id become tombstones (`name~revoked~<hash>`, the originals in `note`, no schema change) so the same machine can register again under a new OAuth client. Revoking twice does nothing more. Names and machine ids can no longer contain `~`.
+- A client that was revoked, is pending or is too old backs off per state (15→60 s, 10→60 min, 5→30 min) with ±20% jitter and logs one line per change, instead of one every 15 seconds; a changed `credentials.toml` is picked up without restarting `sampan connect` (new transport, asks the hub again).
+- `sampan connect status` also prints the doctor checks of the hub client. `sampan hub status --host` runs the host checks.
+
+### Added
+
+- `sampan connect install` / `uninstall` (LaunchAgent on macOS, systemd user unit on Linux and WSL), `sampan connect --service` (what the service starts; it still refuses an agent the lookup finds), `sampan connect install --print`, `sampan hub install --print --user <name>` (a LaunchDaemon for the hub host, printed only). Nothing written holds a credential; log files are created 0600 first.
+- `sampan doctor` checks of the hub client (only on a machine that uses one): file modes, backup exclusion and sync folders, whether `sampan connect` runs and its service is this sampan's, what the hub says about this machine, time out of reach, clock offset. Checks that cannot be made say so ("無法判斷", "未偵測到", "未檢查") and never pass.
+- Hub host: `audit.log` next to `hub.db` (the same lines as the `audit` table), `auth-failed` and `poll-superseded` as rate-limited bursts, `hello-refused`, `name-taken`, `machine-reregistered`, `sampan hub audit --since --event`, `sampan hub revoke --reason`, offline machines in `machines`, `peers` (`online`, a new optional field) and `status --host`, clock offsets reported by the machines (`client_time` in hello, optional), `--clients-file` (re-read when it changes).
+- `hubproto.verify_reason` (`unknown-kid` vs `bad-signature`).
+- Docs: `docs/hub.md` (and `docs/en/hub.md`) on running it, the audit, revoking and registering again, and what to do when something is down.
+
 ## [0.28.3] - 2026-11-28
 
 Upgrading: nothing to do. **A Codex session could be registered on its review subagent's conversation** instead of the one you talk to: `sampan send` then queued the message where nobody reads it and the reply was never found. Fixed; after upgrading, the next `sampan save` (every 5 minutes) puts such a row back on its parent conversation (`sampan save --dry-run` shows it first; `[save] heal_subagent = false` turns it off). No registry, dispatch or config format changes.

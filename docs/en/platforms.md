@@ -10,7 +10,7 @@ English · [繁體中文](../platforms.md) · [Back to README](../../README.en.m
   Checked on Ubuntu 24.04 (Docker) with fake claude/codex scripts: init, new, save, stop, restore and the ui ([`scripts/linux-smoke/`](../../scripts/linux-smoke/)),
   and the unit tests on Python 3.11-3.13. Also tried on Windows WSL2 (Ubuntu, systemd on) with the real Claude Code: init, doctor, new, the screen, save, stop, and restore back into the same conversation after `wsl.exe --shutdown` (see [Install: WSL](install.md#wsl)); Codex is not yet tried on Linux. Known limits: needs `ps`
   (procps); Codex conversations are identified through `lsof` (without it sampan falls back to Codex's own database, which
-  recognises fewer cases); no launchd, so no auto-save.
+  recognises fewer cases); no launchd, so no auto-save. The hub's `sampan connect install` installs a systemd user service on Linux and WSL with systemd (without systemd it says why and writes nothing).
 - **Windows**: not supported.
 
 Installing on Linux (the one-liner, cron and systemd save examples): [Install: Linux](install.md#linux). How it is tested: [Testing on Linux](../../CONTRIBUTING.md#testing-on-linux).
