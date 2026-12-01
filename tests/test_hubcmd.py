@@ -193,6 +193,9 @@ class LoopTest(Case):
 
 class HostTest(unittest.TestCase):
     def setUp(self):
+        p = mock.patch("sampan.hubcheck._tmutil", return_value=None)  # never the real tmutil
+        p.start()
+        self.addCleanup(p.stop)
         self.clock = Clock()
         self.path = Path(tempfile.mkdtemp()) / "hub.db"
         self.hub = HubCore(self.path, clock=self.clock)
@@ -340,6 +343,12 @@ class CliGateTest(unittest.TestCase):
         p = mock.patch("sampan.cli.load_config", return_value=self.cfg)
         p.start()
         self.addCleanup(p.stop)
+        q = mock.patch("sampan.hubcheck._tmutil", return_value=None)  # never the real tmutil
+        q.start()
+        self.addCleanup(q.stop)
+        r = mock.patch("sampan.service.systemd_problem", return_value="no systemd in tests")
+        r.start()
+        self.addCleanup(r.stop)
 
     def run_cli(self, argv, caller):
         buf = io.StringIO()

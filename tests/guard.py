@@ -38,7 +38,7 @@ import re
 import subprocess
 import sys
 
-BLOCKED = frozenset({"tmux", "claude", "codex", "lsof", "launchctl", "uv", "osascript", "sampan"})
+BLOCKED = frozenset({"tmux", "claude", "codex", "lsof", "launchctl", "uv", "osascript", "sampan", "systemctl", "tmutil", "loginctl"})
 BLOCKED_GIT_SUBCOMMANDS = frozenset({"ls-remote", "fetch", "clone", "push", "pull"})
 
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})

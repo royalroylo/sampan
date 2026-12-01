@@ -11,7 +11,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from sampan import hubproto as hp
-from sampan.hub.auditlog import MAX_BYTES, clean
+from sampan.hub.auditlog import MAX_BYTES, AuditFile, clean
 from sampan.hub.core import AUTH_FAILED_WINDOW, HubCore
 from tests.hub_helpers import hello_payload, hub_with_machines, message, principal
 
@@ -310,3 +310,46 @@ class ClientsFileTest(unittest.TestCase):
             self.make()
         with self.assertRaises(ValueError):
             self.ClientsFile(self.dir / "nope")
+
+
+class ReviewFixesTest(unittest.TestCase):
+    def test_a_machine_registered_with_a_tilde_before_the_rule_keeps_working_but_nobody_new_gets_one(self):
+        hub, _, _ = hub_with_machines()
+        hub.db.execute("UPDATE machines SET name='old~name' WHERE client_id='client-laptop'")
+        hub.db.commit()
+        self.assertEqual(hub.hello(L, hello_payload("laptop") | {"name": "old~name"})["state"], "active")
+        self.assertEqual(code_of(lambda: hub.hello(principal("new"), hello_payload("new") | {"name": "new~name"})), "bad-request")
+
+    def test_machine_rename_refuses_what_the_hub_would_refuse(self):
+        from sampan import machine
+        for bad in ("a~b", "a/b", "x" * 65):
+            self.assertIsInstance(machine.rename(Path(tempfile.mkdtemp()) / "config.toml", bad), str)
+
+    def test_parse_time_survives_a_value_that_overflows_utc(self):
+        self.assertIsNone(hp.parse_time("0001-01-01T00:00:00+01:00"))
+        hub, _, _ = hub_with_machines()
+        hub.hello(L, hello_payload("laptop") | {"client_time": "0001-01-01T00:00:00+01:00"})  # no 500
+
+    def test_the_audit_file_rotates_once_when_two_processes_try(self):
+        hub, _, path = hub_with_machines()
+        f = Path(path).parent / "audit.log"
+        f.write_text("x" * MAX_BYTES)
+        other = AuditFile(f)
+        hub.audit_file.append("t", "a", "b", "c", "d")
+        other.append("t", "a", "b", "c", "d")  # the file is small now: no second rotation, the old copy is not overwritten
+        self.assertTrue((Path(path).parent / "audit.log.1").stat().st_size >= MAX_BYTES)
+
+
+class ClientsFileOwnerTest(unittest.TestCase):
+    def test_a_list_in_a_folder_others_can_write_is_refused(self):
+        from sampan.hub.clients import ClientsFile
+        d = Path(tempfile.mkdtemp())
+        path = d / "clients"
+        path.write_text("client-a\n")
+        os.chmod(path, 0o600)
+        os.chmod(d, 0o777)
+        self.addCleanup(os.chmod, d, 0o700)
+        with self.assertRaises(ValueError):
+            ClientsFile(path)
+        os.chmod(d, 0o755)
+        self.assertEqual(len(ClientsFile(path)), 1)

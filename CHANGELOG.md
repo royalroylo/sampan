@@ -11,7 +11,8 @@ Upgrading: nothing to do for a machine that does not use a hub. **Behaviour chan
 
 ### Changed
 
-- **Messages are never written to `actions.log`** (local dispatches, new-session opening messages, batches and remote ones): length and salted hash instead of the first 100 characters. `sampan dispatches` still shows replies as before; it is only the log.
+- **Dispatch lines in `actions.log` no longer carry the message** (local dispatches, new-session opening messages, batches and remote ones): length and salted hash instead of the first 100 characters (length only if the salt cannot be written). `sampan dispatches` still shows replies as before; it is only these lines. (Screen snapshots that `sampan rc` and some steps log on failure are unchanged and may show what was on a pane.)
+- `sampan machine --name` refuses `~`, `/` and more than 64 characters; a machine already registered under such a name keeps working.
 - `sampan hub revoke` takes effect within a second while the hub runs (a waiting poll looks again every half second), and a machine's name and machine id become tombstones (`name~revoked~<hash>`, the originals in `note`, no schema change) so the same machine can register again under a new OAuth client. Revoking twice does nothing more. Names and machine ids can no longer contain `~`.
 - A client that was revoked, is pending or is too old backs off per state (15→60 s, 10→60 min, 5→30 min) with ±20% jitter and logs one line per change, instead of one every 15 seconds; a changed `credentials.toml` is picked up without restarting `sampan connect` (new transport, asks the hub again).
 - `sampan connect status` also prints the doctor checks of the hub client. `sampan hub status --host` runs the host checks.

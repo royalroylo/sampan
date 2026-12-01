@@ -214,7 +214,7 @@ def cmd_hub_install(cfg, args, out):
         out("❌ 要用 --user 給 hub 專屬 OS 使用者的名稱（英數、底線、減號）")
         return 2
     listen = getattr(args, "listen", None) or "127.0.0.1:8787"
-    host = listen.rpartition(":")[0]
+    host = listen.rpartition(":")[0].strip("[]")
     if host not in ("127.0.0.1", "::1", "localhost"):
         out("❌ hub 只聽本機（127.0.0.1）；對外請走 Tunnel／反向代理")
         return 2
@@ -227,6 +227,7 @@ def cmd_hub_install(cfg, args, out):
     state = Path(folder) / ".local" / "state" / "sampan-hub"
     if getattr(args, "db", None):
         state = Path(args.db).parent
+        extra += ["--db", str(args.db)]
     out(service.hub_plist_text(current_sampan(), state, user, listen, extra).rstrip())
     out("")
     out(f"# 放在 /Library/LaunchDaemons/{service.HUB_LABEL}.plist（擁有者 root:wheel、權限 644），然後（需要 sudo）：")
@@ -255,7 +256,10 @@ def build_connector(cfg, run, store, *, clock=_utcnow, transport=None, version=N
     version = version or current_version()
     creds = None
     if transport is None:
-        creds = load_credentials(remote.credentials_path(cfg))
+        try:
+            creds = load_credentials(remote.credentials_path(cfg))
+        except (ValueError, OSError) as e:
+            return None, f"credentials.toml 不能用：{type(e).__name__}"
         if isinstance(creds, str):
             return None, creds
     keys = load_keys(remote.key_path(cfg))
@@ -267,7 +271,10 @@ def build_connector(cfg, run, store, *, clock=_utcnow, transport=None, version=N
     own = machine.load_or_create(cfg.path)
     if not own.id:
         return None, "讀不到或寫不了 machine.toml，沒有機器 id"
-    transport = transport or transport_from_credentials(creds, clock=clock, version=version)
+    try:
+        transport = transport or transport_from_credentials(creds, clock=clock, version=version)
+    except ValueError as e:
+        return None, f"credentials.toml 的網址不能用：{e}"
 
     def log(line):
         actionlog.append(cfg, "hub", [line])
@@ -307,12 +314,14 @@ def credentials_watcher(cfg, clock, version):
         now = sig()
         if now is None or now == seen["sig"]:
             return None
-        creds = load_credentials(path)
-        if isinstance(creds, str):  # half written, or too open: wait for the next change rather than log it every time
-            seen["sig"] = now
-            return None
         seen["sig"] = now
-        return transport_from_credentials(creds, clock=clock, version=version)
+        try:
+            creds = load_credentials(path)
+            if isinstance(creds, str):  # half written, or too open: wait for the next change rather than log it every time
+                return None
+            return transport_from_credentials(creds, clock=clock, version=version)
+        except (ValueError, OSError):  # a bad url, not UTF-8: keep talking through the transport we have
+            return None
     return changed
 
 
@@ -493,7 +502,7 @@ def cmd_audit(args, out):
             out("❌ --since 要是日期或時間（例如 2026-12-01 或 2026-12-01T08:00，UTC）")
             core.close()
             return 2
-        since = full
+        since = hp.iso(hp.parse_time(full))
     for a in reversed(core.audit_log(args.limit, since=since, action=getattr(args, "event", None))):
         out(f"{a['at']}　{a['actor']}　{a['action']}　{a['subject'] or ''}　{a['detail'] or ''}".rstrip())
     core.close()

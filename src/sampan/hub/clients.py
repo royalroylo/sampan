@@ -10,10 +10,25 @@ from ..connect import file_problem
 CHECK_EVERY = 1.0  # seconds: how often a token check looks at the file's stat at most
 
 
+def _writer_problem(path):
+    """Who can write the list matters more than who can read it: it must be this user's, in a folder only this user (or
+    nobody else) can put files in. None when fine or when the path does not exist yet (the caller says that itself)."""
+    try:
+        st = os.stat(path)
+        parent = os.stat(os.path.dirname(os.path.abspath(path)))
+    except OSError:
+        return None
+    if st.st_uid != os.geteuid():
+        return f"{path} 的擁有者不是目前的使用者"
+    if parent.st_mode & 0o022:
+        return f"{path} 所在的資料夾別人寫得進去（要 755 以下）"
+    return None
+
+
 class ClientsFile:
     def __init__(self, path, extra=(), *, clock=time.monotonic):
         self.path, self.extra, self.clock = str(path), set(extra), clock
-        problem = file_problem(self.path)
+        problem = file_problem(self.path) or _writer_problem(self.path)
         if problem:
             raise ValueError(problem)
         if not os.path.exists(self.path):
@@ -33,7 +48,7 @@ class ClientsFile:
                 ids = {ln.strip() for ln in fh if ln.strip() and not ln.lstrip().startswith("#")}
         except (OSError, UnicodeDecodeError):
             return False
-        if file_problem(self.path):  # loosened since: keep what we had
+        if file_problem(self.path) or _writer_problem(self.path):  # loosened since: keep what we had
             return False
         self._sig, self._ids = sig, ids
         return True

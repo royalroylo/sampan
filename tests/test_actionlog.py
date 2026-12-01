@@ -40,8 +40,8 @@ class ActionLogTest(unittest.TestCase):
         salt.write_bytes(b"another salt....")  # a different machine: the same text does not get the same tag
         self.assertNotEqual(note, actionlog.body_note(self.cfg, "secret words"))
 
-    def test_body_note_without_a_state_dir_still_gives_length_and_hash(self):
-        self.assertRegex(actionlog.body_note(NS(state_dir=None), "x"), r"^（1 字，#[0-9a-f]{8}）$")
+    def test_body_note_without_a_salt_gives_the_length_only(self):
+        self.assertEqual(actionlog.body_note(NS(state_dir=None), "x"), "（1 字）")  # no salt: no hash, an unsalted one can be guessed
 
     def test_tee_shows_and_logs_each_line_with_time_and_label(self):
         out = self.tee("plugin 存檔 x@m")

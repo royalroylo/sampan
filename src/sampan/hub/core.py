@@ -187,7 +187,11 @@ class HubCore:
             raise hp.ProtoError("bad-request")
         machine_id, name = payload.get("machine_id"), payload.get("name")
         if not hp.valid_machine_id(machine_id) or not hp.valid_name(name):
-            raise hp.ProtoError("bad-request", "機器 id 或名稱不合規")
+            known = self._machine(p)  # a machine registered before names lost the tilde keeps working under what it has
+            if not (known is not None and known["state"] != "revoked" and known["machine_id"] == machine_id and known["name"] == name
+                    and isinstance(name, str) and name.strip() == name and "/" not in name and hp.unsafe_name(name) is None
+                    and isinstance(machine_id, str) and 0 < len(machine_id) <= 64 and hp.unsafe_name(machine_id) is None):
+                raise hp.ProtoError("bad-request", "機器 id 或名稱不合規")
         lo, hi = payload.get("proto_min"), payload.get("proto_max")
         if not isinstance(lo, int) or not isinstance(hi, int) or lo > hi:
             raise hp.ProtoError("bad-request", "protocol 範圍")

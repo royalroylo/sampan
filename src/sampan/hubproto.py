@@ -110,7 +110,10 @@ def parse_time(text):
         when = datetime.fromisoformat(text)
     except ValueError:
         return None
-    return when.astimezone(timezone.utc) if when.tzinfo else None
+    try:
+        return when.astimezone(timezone.utc) if when.tzinfo else None
+    except (OverflowError, OSError):
+        return None
 
 
 BAD_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")  # control, format (zero-width, bidi, BOM), line and paragraph separators

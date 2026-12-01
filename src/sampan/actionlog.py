@@ -36,15 +36,22 @@ def _salt(cfg):
         return path.read_bytes()
     except OSError:
         pass
+    tmp = path.with_name(f"{SALT_NAME}.{os.getpid()}.tmp")
     try:
         private_dir(path.parent)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE)
         with os.fdopen(fd, "wb") as fh:
             fh.write(os.urandom(16))
+        os.link(tmp, path)  # whole or not there at all: a reader never sees a half-written salt
     except FileExistsError:
         pass
     except OSError:
         return b""
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
     try:
         return path.read_bytes()
     except OSError:
@@ -56,6 +63,8 @@ def body_note(cfg, text):
     this machine, so the hash cannot be matched against guesses). The text itself never goes into a log."""
     text = text or ""
     salt = _salt(cfg) if getattr(cfg, "state_dir", None) is not None else b""
+    if not salt:  # an unsalted hash of a short reply can be guessed: say only the length
+        return f"（{len(text)} 字）"
     tag = hashlib.sha256(salt + text.encode("utf-8")).hexdigest()[:8]
     return f"（{len(text)} 字，#{tag}）"
 

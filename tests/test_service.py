@@ -143,6 +143,13 @@ class InstallTest(unittest.TestCase):
         pl.path.write_text("not a plist")
         self.assertEqual(service.check("darwin", self.home, self.state, SAMPAN, run, uid=501, env=env)[0], "unreadable")
 
+    def test_a_systemd_unit_that_points_at_another_state_folder_is_not_ok(self):
+        pl = service.plan("linux", self.home, self.state, SAMPAN, env={"SAMPAN_STATE_DIR": str(self.state)})
+        run = FakeRunner(strict=True).on(["systemctl"], cp(0))
+        service.install(run, pl, self.state)
+        self.assertEqual(service.check("linux", self.home, self.state, SAMPAN, run, env={"SAMPAN_STATE_DIR": str(self.state)})[0], "ok")
+        self.assertEqual(service.check("linux", self.home, self.state, SAMPAN, run, env={"SAMPAN_STATE_DIR": "/elsewhere"})[0], "env")
+
     def test_check_for_a_systemd_unit(self):
         pl = service.plan("linux", self.home, self.state, SAMPAN)
         run = FakeRunner(strict=True).on(["systemctl"], cp(0))
@@ -204,6 +211,15 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("沒有在跑 systemd", "\n".join(out))
         self.assertFalse((self.cfg.home / ".config").exists())
+
+    def test_hub_install_passes_the_database_and_takes_a_bracketed_loopback(self):
+        args = SimpleNamespace(print_only=True, user="hubuser", listen="[::1]:8787", issuer=None, audience=None, jwks_url=None,
+                               clients_file=None, db="/srv/hub/hub.db")
+        out = []
+        self.assertEqual(hubcmd.cmd_hub_install(self.cfg, args, out.append), 0)
+        text = "\n".join(out)
+        self.assertIn("<string>--db</string>", text)
+        self.assertIn("<string>/srv/hub/hub.db</string>", text)
 
     def test_hub_install_prints_a_launch_daemon_and_refuses_without_print_or_user(self):
         args = SimpleNamespace(print_only=True, user="hubuser", listen=None, issuer="https://idp.example.com", audience="sampan-hub",

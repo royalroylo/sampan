@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from sampan import doctor, hubcheck, remote, service
 from sampan.connect import write_key
@@ -25,6 +26,9 @@ def levels(checks):
 
 class ClientTest(unittest.TestCase):
     def setUp(self):
+        p = mock.patch("sampan.service.systemd_problem", return_value="no systemd in tests")  # the same on every host
+        p.start()
+        self.addCleanup(p.stop)
         self.cfg = make_env(Path(tempfile.mkdtemp()))
         self.state = Path(self.cfg.state_dir)
         self.state.mkdir(parents=True, exist_ok=True)

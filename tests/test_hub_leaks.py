@@ -7,6 +7,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from sampan import hubcheck, hubcmd, remote
 from sampan.connect import load_keys
@@ -19,8 +20,13 @@ REASON = f"lost it; CLIENT_SECRET={SECRET} Authorization: Bearer {SECRET}\nsecon
 
 
 class LeakTest(unittest.TestCase):
-    setUp = e2e.E2E.setUp
     submit = e2e.E2E.submit
+
+    def setUp(self):  # noqa: D102  the exchange's own setUp, then the same answer from systemd on every host
+        e2e.E2E.setUp(self)
+        p = mock.patch("sampan.service.systemd_problem", return_value="no systemd in tests")
+        p.start()
+        self.addCleanup(p.stop)
 
     def everything(self):
         """Every text a person or a file could end up with, from both machines and the hub."""

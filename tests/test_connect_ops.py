@@ -171,3 +171,36 @@ class VerifyReasonTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WatcherRobustnessTest(unittest.TestCase):
+    def test_a_credentials_file_that_cannot_be_used_keeps_the_daemon_on_its_transport(self):
+        d = Path(tempfile.mkdtemp())
+        cfg = NS(state_dir=d / "state", path=d / "config.toml", home=d)
+        path = hubcmd.remote.credentials_path(cfg)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        good = 'hub_url = "https://hub.example.com"\ntoken_url = "https://idp.example.com/token"\nclient_id = "a"\nclient_secret = "s"\n'
+        path.write_text(good)
+        path.chmod(0o600)
+        changed = hubcmd.credentials_watcher(cfg, lambda: None, "0.29.0")
+        changed()
+        path.write_text(good.replace("https://hub.example.com", "http://hub.example.com"))  # plain http to a non-loopback host
+        self.assertIsNone(changed())
+        path.write_bytes(b"\xff\xfe not utf-8")
+        path.chmod(0o600)
+        self.assertIsNone(changed())
+        path.write_text(good)
+        path.chmod(0o600)
+        self.assertIsNotNone(changed())  # and a good one is picked up after the bad ones
+
+    def test_build_connector_reports_a_bad_credentials_file_instead_of_raising(self):
+        d = Path(tempfile.mkdtemp())
+        from tests.helpers import make_env
+        cfg = make_env(d)
+        path = hubcmd.remote.credentials_path(cfg)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\xff\xfe")
+        path.chmod(0o600)
+        conn, why = hubcmd.build_connector(cfg, None, None)
+        self.assertIsNone(conn)
+        self.assertIn("credentials.toml", why)

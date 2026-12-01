@@ -294,7 +294,9 @@ def host_checks(db_path, run, *, now, platform, uid, skews, rows=None, deep=Fals
     events = rows.get("events") or {}
     if events:
         out.append(("info", "最近 24 小時的事件：" + "、".join(f"{k} ×{v}" for k, v in sorted(events.items())), "sampan hub audit --since …"))
-    if health is not None:
+    if health is not None and not isinstance(health, dict):
+        out.append(("fail", "/health 回的不是 JSON 物件", ""))
+    elif health is not None:
         extra = set(health) - {"ok", "proto"}
         if health.get("ok") is True and not extra:
             out.append(("ok", "/health 只回 ok 與 proto", ""))
