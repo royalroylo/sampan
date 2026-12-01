@@ -159,8 +159,6 @@ def check(platform, home, state_dir, sampan_path, run, *, uid=None, env=None):
     want = f"ExecStart={' '.join(shlex.quote(a) for a in program(sampan_path))}"
     if want not in text.splitlines():
         return "wrong", next((ln for ln in text.splitlines() if ln.startswith("ExecStart=")), None)
-    have = {ln.split("=", 2)[1] for ln in text.splitlines() if ln.startswith("Environment=")}
-    del have
     if run(["systemctl", "--user", "is-active", UNIT]).returncode != 0:
         return "not_running", want
     return "ok", want

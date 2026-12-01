@@ -13,6 +13,7 @@ from sampan import cli, hubcmd, machine, remote
 from sampan.connect import write_key
 from sampan.hub.core import HubCore, Principal
 from sampan.send import TERMINAL, Caller
+from tests.fakes import FakeRunner
 from tests.helpers import make_env, register
 from tests.hub_helpers import Clock, LocalTransport, hello_payload
 
@@ -87,7 +88,7 @@ class PublishTest(Case):
 
 class StatusTest(Case):
     def test_status_before_anything_creates_nothing(self):
-        rc, out = lines(hubcmd.cmd_status, self.cfg)
+        rc, out = lines(hubcmd.cmd_status, self.cfg, FakeRunner(strict=True), platform="linux")
         self.assertEqual(rc, 1)
         self.assertIn("還沒連過 hub", "".join(out))
         self.assertFalse((Path(self.cfg.state_dir) / "remote.db").exists())
@@ -102,7 +103,7 @@ class StatusTest(Case):
         path.parent.mkdir(parents=True)
         write_key(path)
         os.chmod(path, 0o644)
-        rc, out = lines(hubcmd.cmd_status, self.cfg)
+        rc, out = lines(hubcmd.cmd_status, self.cfg, FakeRunner(strict=True), platform="linux")
         text = "\n".join(out)
         self.assertEqual(rc, 1)
         self.assertIn("pending（驗證碼 AB1-23C）", text)

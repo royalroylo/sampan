@@ -594,9 +594,33 @@ class HubCore:
                 tag = f"~revoked~{os.urandom(5).hex()}"
         raise hp.ProtoError("bad-request", "墓碑名稱一直撞名")
 
-    def audit_log(self, limit=100):
+    def audit_log(self, limit=100, since=None, action=None):
+        """The newest first. since: an ISO time (or date); action: one kind of event."""
+        sql, args = "SELECT * FROM audit", []
+        where = []
+        if since:
+            where.append("at>=?")
+            args.append(since)
+        if action:
+            where.append("action=?")
+            args.append(action)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         with self._lock:
-            return [dict(r) for r in self.db.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))]
+            return [dict(r) for r in self.db.execute(sql + " ORDER BY id DESC LIMIT ?", (*args, limit))]
+
+    def event_counts(self, since):
+        """{action: n} of the events a person watches (failed logins, replaced polls, refused hellos) since `since`."""
+        with self._lock:
+            return {r["action"]: r["n"] for r in self.db.execute(
+                "SELECT action, COUNT(*) n FROM audit WHERE at>=? AND action IN "
+                "('auth-failed','auth-failed-count','poll-superseded','poll-superseded-count','hello-refused','name-taken','machine-revoked','machine-reregistered') "
+                "GROUP BY action", (since,))}
+
+    def stuck(self, before):
+        """How many envelopes were queued before `before` and are still waiting to be taken."""
+        with self._lock:
+            return self.db.execute("SELECT COUNT(*) FROM envelopes WHERE state IN ('queued','delivered') AND created<=?", (before,)).fetchone()[0]
 
     def status(self):
         with self._lock:

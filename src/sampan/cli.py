@@ -64,10 +64,14 @@ def build_parser():
     rc.add_argument("--dry-run", action="store_true", help="只列出會校正與略過的，不按任何鍵")
     rc.add_argument("--yes", action="store_true", help="--all／--profile 時不問確認")
     cn = sub.add_parser("connect", help="這台機器連 hub，跟自己其他機器的 session 互傳訊息（常駐；也有 keygen、status）")
-    cn.add_argument("action", nargs="?", choices=("keygen", "status"), help="keygen：建立 owner key；status：看這台機器的 hub 狀態；不給＝連 hub 常駐")
+    cn.add_argument("action", nargs="?", choices=("keygen", "status", "install", "uninstall"),
+                    help="keygen：建立 owner key；status：看這台機器的 hub 狀態；install／uninstall：裝上或移除常駐服務；不給＝連 hub 常駐")
     cn.add_argument("--once", action="store_true", help="只做一輪（除錯用）")
+    cn.add_argument("--service", action="store_true", help="給 launchd／systemd 啟動用：常駐連 hub（不查是誰在執行；其他情況請不帶）")
+    cn.add_argument("--print", dest="print_only", action="store_true", help="install：只印出會寫的檔與會跑的指令，什麼都不做")
+    cn.add_argument("--yes", action="store_true", help="install／uninstall：不問確認（只有使用者自己要求時才加）")
     hb = sub.add_parser("hub", help="hub：這台機器發布 session（publish）、看對方（peers）；hub 主機上 serve、machines、approve、revoke")
-    hb.add_argument("action", choices=("publish", "unpublish", "peers", "status", "serve", "machines", "approve", "revoke", "audit"))
+    hb.add_argument("action", choices=("publish", "unpublish", "peers", "status", "serve", "machines", "approve", "revoke", "audit", "install"))
     hb.add_argument("name", nargs="?", help="session 名稱（publish、unpublish）或機器名稱（approve、revoke）")
     hb.add_argument("--as", dest="alias", default="", help="publish：用這個別名被找到（避免專案名稱上 hub）")
     hb.add_argument("--db", help="hub 資料庫（hub 主機上的指令；預設 ~/.local/state/sampan-hub/hub.db）")
@@ -78,6 +82,12 @@ def build_parser():
     hb.add_argument("--audience")
     hb.add_argument("--jwks-url", dest="jwks_url")
     hb.add_argument("--client", action="append", help="serve：允許連 hub 的 OAuth client id（每台機器一個，可重複給）")
+    hb.add_argument("--clients-file", dest="clients_file", help="serve：允許連 hub 的 OAuth client id 清單檔（一行一個，改了就生效，不用重啟）")
+    hb.add_argument("--reason", default="", help="revoke：原因（寫進稽核，會先遮掉憑證格式、去控制字元、最多 200 字）")
+    hb.add_argument("--since", help="audit：只看這個時間之後的（ISO，例如 2026-12-01 或 2026-12-01T08:00）")
+    hb.add_argument("--event", help="audit：只看這種事件（例如 machine-revoked）")
+    hb.add_argument("--user", help="install：hub 專屬 OS 使用者名稱")
+    hb.add_argument("--print", dest="print_only", action="store_true", help="install：印出 LaunchDaemon 與要跑的指令（不寫檔）")
     hb.add_argument("--limit", type=int, default=50, help="audit：最近幾筆")
     hb.add_argument("--host", action="store_true", help="status：看 hub 主機的資料庫，不是這台機器的連線狀態")
     rn = sub.add_parser("rename", help="改 session 名稱（tmux 與登記表一起改，agent 照常執行）")
@@ -585,16 +595,24 @@ def _cmd_hub(cfg, run, args):
     from . import hubcmd
     from .send import command_caller
     if args.cmd == "connect":
-        acting = args.action != "status"
+        if args.service and (args.action or args.once or args.print_only):
+            out("❌ --service 只給 launchd／systemd 啟動常駐用，不能跟其他動作一起")
+            return 2
+        # --service is what the service manager starts: it does nothing but run the daemon, and a lookup of "who runs
+        # this" that fails (ps unreadable) must not turn a restart into a refusal that KeepAlive repeats
+        acting = args.action in (None, "keygen", "install", "uninstall") and not args.service
+        acting = acting and not (args.action == "install" and args.print_only)
     else:
-        acting = args.action in ("publish", "unpublish", "serve", "approve", "revoke")
+        acting = args.action in ("publish", "unpublish", "serve", "approve", "revoke") or (args.action == "install" and not args.print_only)
     if acting and cfg.mcp_confirm and _agent_refused(cfg, command_caller(cfg, run, os.getpid()), out):
         return 2
     if args.cmd == "connect":
         if args.action == "keygen":
             return hubcmd.cmd_keygen(cfg, out)
         if args.action == "status":
-            return hubcmd.cmd_status(cfg, out)
+            return hubcmd.cmd_status(cfg, run, out)
+        if args.action in ("install", "uninstall"):
+            return hubcmd.cmd_service(cfg, run, out, args.action, print_only=args.print_only, yes=args.yes)
         return hubcmd.cmd_connect(cfg, run, out, once=args.once)
     action = args.action
     if action in ("publish", "unpublish", "approve", "revoke") and not args.name:
@@ -607,7 +625,9 @@ def _cmd_hub(cfg, run, args):
     if action == "peers":
         return hubcmd.cmd_peers(cfg, out)
     if action == "status":
-        return hubcmd.cmd_hub_status(args, out) if args.host else hubcmd.cmd_status(cfg, out)
+        return hubcmd.cmd_hub_status(args, out) if args.host else hubcmd.cmd_status(cfg, run, out)
+    if action == "install":
+        return hubcmd.cmd_hub_install(cfg, args, out)
     return {"serve": hubcmd.cmd_serve, "machines": hubcmd.cmd_machines, "approve": hubcmd.cmd_approve,
             "revoke": hubcmd.cmd_revoke, "audit": hubcmd.cmd_audit}[action](args, out)
 

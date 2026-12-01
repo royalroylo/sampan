@@ -1,0 +1,309 @@
+"""The checks of the hub's operating side, shared by `sampan doctor`, `sampan connect status` and `sampan hub status --host`.
+
+A check that cannot be made is never a pass: when the answer is unknown the line says so ("無法判斷", "未偵測到", "未檢查")
+and it is "info", not "ok". Nothing here prints a token, a secret, a key or the text of a message.
+
+Each function returns [(level, title, detail)] with level ok / info / warn / fail, the same levels doctor uses.
+"""
+import fcntl
+import json
+import os
+import sqlite3
+import stat
+from datetime import timedelta
+from pathlib import Path
+from urllib.parse import quote
+
+from . import hubproto as hp
+from . import remote, service
+from .connect import file_problem
+
+DOWN_WARN = timedelta(minutes=10)  # "the hub has been out of reach for N minutes": a warning from here
+DOWN_FAIL = timedelta(minutes=60)  # and an error from here
+SKEW_WARN = hp.SKEW_WARN
+SKEW_FAIL = hp.SKEW_REJECT
+STUCK_AFTER = timedelta(hours=1)  # an envelope still waiting after this long
+SYNC_HINTS = ("Mobile Documents", "Dropbox", "Google Drive", "GoogleDrive", "OneDrive", "iCloud", "CloudStorage", "Nextcloud")
+
+
+def uses_hub(cfg):
+    """Whether this machine has anything to do with a hub (so doctor says nothing to a person who never set one up)."""
+    state = Path(cfg.state_dir)
+    return any(p.exists() for p in (remote.key_path(cfg), remote.credentials_path(cfg), state / "remote.db"))
+
+
+def _dir_problem(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(st.st_mode):
+        return f"{path} 不是資料夾"
+    if st.st_mode & 0o077:
+        return f"{path} 的權限是 {st.st_mode & 0o777:o}，別人進得去（要 700）"
+    return None
+
+
+def _read_state(state_dir):
+    """remote.db's state table as a dict (read only: nothing is created), {} when there is none or it cannot be read."""
+    path = Path(state_dir) / "remote.db"
+    if not path.exists():
+        return {}
+    try:
+        con = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=2)
+        try:
+            return {k: json.loads(v) for k, v in con.execute("SELECT key, value FROM state")}
+        finally:
+            con.close()
+    except (sqlite3.Error, ValueError, OSError):
+        return {}
+
+
+def _tmutil(run, path):
+    """"excluded" | "included" | None (could not tell): `tmutil isexcluded` prints [Excluded] or [Included] first."""
+    try:
+        r = run(["tmutil", "isexcluded", str(path)])
+    except OSError:
+        return None
+    first = (r.stdout or "").lstrip()[:12]
+    if first.startswith("[Excluded]"):
+        return "excluded"
+    if first.startswith("[Included]"):
+        return "included"
+    return None
+
+
+def backup_checks(run, paths, platform):
+    """Whether these paths are kept out of Time Machine and out of the usual sync folders."""
+    out = []
+    if platform != "darwin":
+        out.append(("info", "備份排除：這個系統不適用（只有 macOS 的 Time Machine 能檢查）", ""))
+    else:
+        for label, path in paths:
+            if not Path(path).exists():
+                continue
+            verdict = _tmutil(run, path)
+            if verdict == "excluded":
+                out.append(("ok", f"{label} 已排除在 Time Machine 之外", ""))
+            elif verdict == "included":
+                out.append(("warn", f"{label} 沒有排除在 Time Machine 之外（備份會含有訊息或憑證）",
+                            f"請有權限的人執行 tmutil addexclusion {path}（hub 資料夾要看是固定路徑或屬性排除）"))
+            else:
+                out.append(("info", f"{label} 的備份排除：無法判斷（tmutil 讀不到，或不是這個資料夾的擁有者）", ""))
+    synced = [str(p) for _, p in paths if any(h in str(p) for h in SYNC_HINTS)]
+    if synced:
+        out.append(("warn", "這些檔案在看起來會被雲端同步的資料夾裡", "、".join(synced)))
+    else:
+        out.append(("info", "同步資料夾：未偵測到（只能用路徑判斷，看不出雲端工具另外設定的同步）", ""))
+    return out
+
+
+def _running(cfg):
+    """True / False / None: whether a `sampan connect` holds connect.lock (None: no lock file to ask)."""
+    path = Path(cfg.state_dir) / "connect.lock"
+    if not path.exists():
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
+    """This machine's side: files, backups, the daemon and its service, the hub's answers, the clock."""
+    out = []
+    state_dir = Path(cfg.state_dir)
+    hub = remote.hub_dir(cfg)
+    # --- files
+    problems, missing = [], []
+    for label, path in (("owner key", remote.key_path(cfg)), ("credentials", remote.credentials_path(cfg))):
+        if not path.exists():
+            missing.append(f"沒有 {label}（{path}）")
+    for path in (remote.key_path(cfg), remote.credentials_path(cfg), state_dir / "remote.db", state_dir / "actions.log",
+                 state_dir / "connect.lock", state_dir / "log.salt", *(state_dir / n for n in service.LOG_NAMES)):
+        if (p := file_problem(path)):
+            problems.append(p)
+    for path in (hub, state_dir):
+        if (p := _dir_problem(path)):
+            problems.append(p)
+    for m in missing:
+        out.append(("warn", m, "sampan connect keygen 建立 owner key；credentials.toml 見 docs/hub.md"))
+    if problems:
+        out.extend(("fail", p, "chmod 600（檔案）／chmod 700（資料夾）") for p in problems)
+    elif not missing:
+        out.append(("ok", "hub 的憑證、金鑰、資料庫與日誌檔權限正確（檔 600、資料夾 700）", ""))
+    # --- backups
+    out.extend(backup_checks(run, (("hub 資料夾", hub), ("remote.db", state_dir / "remote.db")), platform))
+    # --- the daemon and its service
+    running = _running(cfg)
+    if running is True:
+        out.append(("ok", "sampan connect 正在執行", ""))
+    elif running is False:
+        out.append(("warn", "sampan connect 沒有在執行", "sampan connect install 裝成常駐服務，或前景執行 sampan connect"))
+    else:
+        out.append(("info", "sampan connect：還沒執行過（沒有 connect.lock）", ""))
+    if platform == "darwin" or (platform.startswith("linux") and service.systemd_problem(run) is None):
+        verdict, prog = service.check("darwin" if platform == "darwin" else "linux", cfg.home, state_dir, sampan_path, run, env=env, uid=uid)
+        if verdict == "ok":
+            out.append(("ok", "常駐服務已安裝並在執行", ""))
+        elif verdict == "missing":
+            out.append(("info", "常駐服務沒有安裝（sampan connect install）", ""))
+        elif verdict == "not_running":
+            out.append(("warn", "常駐服務的檔案正確，但服務沒有載入或沒在執行", "sampan connect install 重新載入"))
+        elif verdict == "unreadable":
+            out.append(("warn", "常駐服務的檔案讀不到或格式不對", "sampan connect install 重新安裝"))
+        else:  # wrong / env: not what this sampan would write
+            out.append(("warn", "常駐服務的檔案不是這個 sampan 會寫的（呼叫的程式或環境變數不同）",
+                        f"目前：{prog}；確認是自己裝的，再 sampan connect install 覆蓋"))
+    else:
+        out.append(("info", "常駐服務：這台不能用 systemd 或不是支援的系統，無法判斷（前景執行 sampan connect）", ""))
+    # --- what the hub said
+    state = _read_state(state_dir)
+    machine_state = state.get("machine_state")
+    if machine_state == "revoked":
+        out.append(("fail", "hub 已撤銷這台機器",
+                    "請 hub 管理者核對；要重新登記：換新的 credentials.toml（新的 OAuth client），sampan connect 會自動重新連，再請管理者核准"))
+    elif machine_state == "pending":
+        out.append(("warn", "這台機器還在等 hub 核准", f"驗證碼 {state.get('verification_code') or '（還沒有）'}，請管理者比對後核准"))
+    elif machine_state == "unsupported":
+        out.append(("fail", "hub 和這個 sampan 的協定不相容", "更新 sampan（sampan update），或請管理者確認 hub 的版本"))
+    elif machine_state == "active":
+        out.append(("ok", "hub 已核准這台機器", ""))
+    last_ok = hp.parse_time(state.get("last_ok")) if state.get("last_ok") else None
+    down = hp.parse_time(state.get("down_since")) if state.get("down_since") else None
+    if down is not None:
+        minutes = max(0, int((now - down).total_seconds() // 60))
+        level = "fail" if now - down >= DOWN_FAIL else "warn" if now - down >= DOWN_WARN else "info"
+        out.append((level, f"hub 已 {minutes} 分鐘連不上",
+                    "訊息會留在待送（outbox）重試；先看網路、Tunnel／代理與 hub 主機（docs/hub.md 的「掛掉了怎麼辦」）"))
+    elif last_ok is not None:
+        out.append(("ok", f"上次成功連上 hub：{hp.iso(last_ok)}", ""))
+    elif machine_state is None and not out_has_fail(out):
+        out.append(("info", "還沒連過 hub", ""))
+    # --- the clock
+    skew = state.get("clock_skew_s")
+    try:
+        skew = int(skew) if skew is not None else None
+    except (TypeError, ValueError):
+        skew = None
+    if skew is None:
+        out.append(("info", "時鐘偏差：還沒量過（要連上 hub 一次）", ""))
+    else:
+        gap = timedelta(seconds=abs(skew))
+        text = f"這台機器的時鐘比 hub {'快' if skew > 0 else '慢'} {int(gap.total_seconds() // 60)} 分 {int(gap.total_seconds() % 60)} 秒"
+        if gap >= SKEW_FAIL:
+            out.append(("fail", text + "（超過 15 分鐘，hub 會拒收訊息）", "校正系統時間（開網路校時）"))
+        elif gap >= SKEW_WARN:
+            out.append(("warn", text + "（超過 5 分鐘）", "校正系統時間（開網路校時）"))
+        else:
+            out.append(("ok", f"時鐘和 hub 只差 {int(gap.total_seconds())} 秒", ""))
+    return out
+
+
+def out_has_fail(checks):
+    return any(c[0] == "fail" for c in checks)
+
+
+# ---------- the hub host ----------
+
+
+def _stat(path):
+    """(stat, None), (None, "missing") or (None, "denied"): whether this user may look at the path at all."""
+    try:
+        return os.stat(path), None
+    except FileNotFoundError:
+        return None, "missing"
+    except PermissionError:
+        return None, "denied"
+    except OSError:
+        return None, "denied"
+
+
+def host_checks(db_path, run, *, now, platform, uid, skews, rows=None, deep=False, health=None):
+    """The hub host's side. rows: {"machines": [...], "stuck": n, "events": {...}} read from the database by the caller (so
+    this module needs no hub import); skews: {machine: seconds}; health: the parsed answer of GET /health or None."""
+    out = []
+    db_path = Path(db_path)
+    folder = db_path.parent
+    denied = False
+    bad = []
+    for path, want in ((folder, 0o700), (db_path, 0o600), (Path(str(db_path) + "-wal"), 0o600), (Path(str(db_path) + "-shm"), 0o600),
+                       (folder / "audit.log", 0o600)):
+        st, why = _stat(path)
+        if why == "denied":
+            denied = True
+            break
+        if st is None:
+            continue
+        if st.st_mode & 0o077 & ~want:
+            bad.append(f"{path} 的權限是 {st.st_mode & 0o777:o}（要 {want:o}）")
+        if st.st_uid != uid:
+            bad.append(f"{path} 的擁有者不是目前的使用者")
+    if denied:
+        out.append(("info", "hub 資料夾與檔案的權限、擁有者：無法判斷（不是 hub 專屬使用者，讀不到）", "用 hub 的使用者跑：sudo -u <hub 使用者> sampan hub status --host"))
+    elif bad:
+        out.extend(("fail", b, "chmod／chown 修正（hub 的資料夾 700、檔案 600，屬於 hub 專屬使用者）") for b in bad)
+    else:
+        out.append(("ok", "hub 的資料夾與檔案權限、擁有者正確", ""))
+    if deep and not denied:
+        try:
+            con = sqlite3.connect(f"file:{quote(str(db_path))}?mode=ro", uri=True, timeout=5)
+            try:
+                res = con.execute("PRAGMA integrity_check").fetchone()[0]
+            finally:
+                con.close()
+            out.append(("ok", "資料庫完整性檢查通過", "") if res == "ok" else ("fail", f"資料庫完整性檢查失敗：{str(res)[:120]}", "從備份還原前先停 hub"))
+        except sqlite3.Error as e:
+            out.append(("info", f"資料庫完整性：無法判斷（{type(e).__name__}）", ""))
+    else:
+        out.append(("info", "資料庫完整性：未檢查（sampan hub status --host 才會檢查）" if not deep else "資料庫完整性：未檢查（讀不到）", ""))
+    out.extend(backup_checks(run, (("hub 資料夾", folder),), platform))
+    # --- the clock: told by the machines, not by the hub itself
+    ahead = [v for v in skews.values()]
+    if not ahead:
+        out.append(("info", "時鐘：還沒有機器回報偏差（機器要 0.29 以上、連上 hub 一次）", ""))
+    else:
+        big = {n: v for n, v in skews.items() if abs(v) >= SKEW_WARN.total_seconds()}
+        same = len(ahead) >= 2 and len(big) * 3 >= len(ahead) * 2 and (all(v > 0 for v in big.values()) or all(v < 0 for v in big.values()))
+        if same:
+            direction = "慢" if next(iter(big.values())) > 0 else "快"
+            out.append(("warn", f"hub 的時鐘可能{direction}了：{len(big)}／{len(ahead)} 台機器的偏差同方向且超過 5 分鐘", "校正 hub 主機的系統時間"))
+        elif big:
+            out.append(("warn", "這些機器的時鐘偏差超過 5 分鐘：" + "、".join(f"{n}（{v:+d} 秒）" for n, v in sorted(big.items())), "校正那些機器的時間"))
+        else:
+            out.append(("ok", f"{len(ahead)} 台機器的時鐘和 hub 都只差不到 5 分鐘", ""))
+    # --- machines and envelopes
+    rows = rows or {}
+    pending = [m for m in rows.get("machines", []) if m.get("state") == "pending"]
+    offline = [m for m in rows.get("machines", []) if m.get("state") == "active" and not m.get("online")]
+    if pending:
+        out.append(("warn", "等核准的機器：" + "、".join(m["name"] for m in pending), "sampan hub approve <名稱> --code <驗證碼>"))
+    if offline:
+        out.append(("info", "看起來離線的機器：" + "、".join(f"{m['name']}（最後 {m.get('last_seen') or '-'}）" for m in offline), ""))
+    if rows.get("stuck"):
+        out.append(("warn", f"{rows['stuck']} 封信等了超過 1 小時還沒被取走", "對應的機器離線，或沒有在取信"))
+    events = rows.get("events") or {}
+    if events:
+        out.append(("info", "最近 24 小時的事件：" + "、".join(f"{k} ×{v}" for k, v in sorted(events.items())), "sampan hub audit --since …"))
+    if health is not None:
+        extra = set(health) - {"ok", "proto"}
+        if health.get("ok") is True and not extra:
+            out.append(("ok", "/health 只回 ok 與 proto", ""))
+        else:
+            out.append(("fail", "/health 回了不該有的內容：" + "、".join(sorted(extra)) if extra else "/health 沒有回 ok", ""))
+    else:
+        out.append(("info", "/health：沒有檢查（hub 不在 --listen 的位址，或沒有在跑）", ""))
+    return out
+
+
+def stuck_cutoff(now):
+    return hp.iso(now - STUCK_AFTER)

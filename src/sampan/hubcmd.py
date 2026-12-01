@@ -10,7 +10,7 @@ import random
 import signal
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import actionlog, machine, remote
@@ -104,34 +104,137 @@ def cmd_peers(cfg, out):
     return 0
 
 
-def cmd_status(cfg, out):
-    """What this machine's side of the hub is doing: the state the hub gave it, the outbox, the files that must stay private."""
+def _print_checks(out, checks):
+    from .doctor import ICON
+    for level, title, detail in checks:
+        out(f"{ICON[level]} {title}")
+        if detail and level != "ok":
+            out(f"     → {detail}")
+
+
+def cmd_status(cfg, run, out, *, now=None, platform=None):
+    """What this machine's side of the hub is doing: the state the hub gave it, the outbox, then the same checks doctor makes
+    (files, backups, the daemon and its service, the hub's answers, the clock). Exit 1 when one of them fails."""
+    import sys
+
+    from . import hubcheck
+    from .doctor import current_sampan
     own = machine.load_or_create(cfg.path)
-    if not (Path(cfg.state_dir) / "remote.db").exists():  # reading must not create anything
-        out(f"這台機器：{own.name}（id {own.id[:8] or '?'}）")
+    out(f"這台機器：{own.name}（id {own.id[:8] or '?'}）")
+    if (Path(cfg.state_dir) / "remote.db").exists():  # reading must not create anything
+        store = remote.open_store(cfg)
+        state = store.get("machine_state", "還沒連過 hub")
+        out(f"hub 狀態：{state}" + (f"（驗證碼 {store.get('verification_code')}）" if state == "pending" and store.get("verification_code") else ""))
+        pending = store.outbox_pending()
+        out(f"待送出：{len(pending)} 則" + ("（hub 連不上或還沒核准時會留在這裡）" if pending else ""))
+        out(f"已發布：{('、'.join(p['session'] for p in store.published())) or '沒有'}")
+        out(f"其他機器：{('、'.join(p['name'] for p in store.peers_get())) or '沒有'}")
+        store.close()
+    else:
         out("hub 狀態：還沒連過 hub")
+    env = {k: os.environ[k] for k in ("SAMPAN_CONFIG", "SAMPAN_STATE_DIR") if k in os.environ}
+    checks = hubcheck.client_checks(cfg, run, now=now or _utcnow(), platform=platform or sys.platform, sampan_path=current_sampan(), env=env)
+    _print_checks(out, checks)
+    return 1 if any(c[0] == "fail" for c in checks) or any(c[0] == "warn" and c[1].startswith("沒有 ") for c in checks) else 0
+
+
+def cmd_service(cfg, run, out, action, *, print_only=False, yes=False, platform=None, stdin_tty=None):
+    """sampan connect install / uninstall: the LaunchAgent (macOS) or the systemd user unit (Linux, WSL) that keeps
+    `sampan connect --service` running. --print only shows what it would write and run."""
+    import sys
+
+    from . import service
+    from .doctor import current_sampan
+    platform = platform or sys.platform
+    platform = "darwin" if platform == "darwin" else "linux"
+    env = {k: os.environ[k] for k in ("SAMPAN_CONFIG", "SAMPAN_STATE_DIR") if k in os.environ}
+    pl = service.plan(platform, cfg.home, cfg.state_dir, current_sampan(), env=env)
+    if pl.kind == "systemd":
+        problem = service.systemd_problem(run)
+        if problem and not print_only:
+            out(f"❌ {problem}")
+            return 2
+    install = action == "install"
+    out(f"{'會寫入' if install else '會移除'}：{pl.path}")
+    if install:
+        out("--- 內容（不含任何憑證；憑證與金鑰留在 ~/.config/sampan/hub/ 的 600 檔案）---")
+        for line in pl.text.rstrip().splitlines():
+            out(f"  {line}")
+        out(f"會先建好（權限 600）的日誌：{'、'.join(str(p) for p in pl.logs)}")
+    out("會執行：" + "；".join(" ".join(c) for c in (pl.install_cmds if install else pl.uninstall_cmds)))
+    for note in pl.notes:
+        out(f"ℹ {note}")
+    if print_only:
+        return 0
+    if not yes:
+        tty = sys.stdin.isatty() and sys.stdout.isatty() if stdin_tty is None else stdin_tty
+        if not tty:
+            out("❌ 要在終端機確認（沒有終端機時要加 --yes；agent 只有在使用者要求時才可以加）")
+            return 2
+        if input("確定？(y/N) ").strip().lower() not in ("y", "yes"):
+            out("已取消")
+            return 0
+    if install:
         for what, path in (("owner key", remote.key_path(cfg)), ("credentials", remote.credentials_path(cfg))):
             if not path.exists():
-                out(f"⚠ 沒有 {what}（{path}）")
-        return 1
-    store = remote.open_store(cfg)
-    out(f"這台機器：{own.name}（id {own.id[:8] or '?'}）")
-    state = store.get("machine_state", "還沒連過 hub")
-    out(f"hub 狀態：{state}" + (f"（驗證碼 {store.get('verification_code')}）" if state == "pending" and store.get("verification_code") else ""))
-    pending = store.outbox_pending()
-    out(f"待送出：{len(pending)} 則" + ("（hub 連不上或還沒核准時會留在這裡）" if pending else ""))
-    out(f"已發布：{('、'.join(p['session'] for p in store.published())) or '沒有'}")
-    out(f"其他機器：{('、'.join(p['name'] for p in store.peers_get())) or '沒有'}")
-    store.close()
-    problems = []
-    for what, path in (("owner key", remote.key_path(cfg)), ("credentials", remote.credentials_path(cfg))):
-        if not path.exists():
-            problems.append(f"沒有 {what}（{path}）")
-        elif (p := file_problem(path)):
-            problems.append(p)
-    for p in problems:
-        out(f"⚠ {p}")
-    return 1 if problems else 0
+                out(f"⚠ 還沒有 {what}（{path}）：服務會裝好，但在它們就緒之前 sampan connect 會馬上退出再重試")
+        try:
+            ok, why = service.install(run, pl, cfg.state_dir)
+        except OSError as e:
+            out(f"❌ 寫不出 {pl.path}：{e}")
+            return 2
+        if not ok:
+            out(f"❌ {why}")
+            return 2
+        actionlog.append(cfg, "hub", [f"connect install：{pl.path}"])
+        out(f"✔ 已安裝並啟動（sampan connect status 看狀態；日誌在 {cfg.state_dir}）")
+        return 0
+    existed, failed = service.uninstall(run, pl)
+    actionlog.append(cfg, "hub", [f"connect uninstall：{pl.path}"])
+    if not existed:
+        out("沒有安裝過（沒有這個檔）")
+        return 0
+    if failed:
+        out("⚠ 這些指令沒成功（服務可能原本就沒在跑）：" + "；".join(failed))
+    out("✔ 已移除服務檔；憑證、owner key、remote.db 與日誌都沒動")
+    return 0
+
+
+def cmd_hub_install(cfg, args, out):
+    """sampan hub install --print: the LaunchDaemon a hub host's administrator puts in place (printed, never written)."""
+    import sys
+
+    from . import service
+    from .doctor import current_sampan
+    if not getattr(args, "print_only", False):
+        out("❌ sampan hub install 只印不寫：加 --print，把印出的 plist 由有權限的人放進 /Library/LaunchDaemons")
+        return 2
+    user = getattr(args, "user", None)
+    if not user or not all(c.isalnum() or c in "_-." for c in user):
+        out("❌ 要用 --user 給 hub 專屬 OS 使用者的名稱（英數、底線、減號）")
+        return 2
+    listen = getattr(args, "listen", None) or "127.0.0.1:8787"
+    host = listen.rpartition(":")[0]
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        out("❌ hub 只聽本機（127.0.0.1）；對外請走 Tunnel／反向代理")
+        return 2
+    extra = []
+    for flag, value in (("--issuer", getattr(args, "issuer", None)), ("--audience", getattr(args, "audience", None)),
+                        ("--jwks-url", getattr(args, "jwks_url", None)), ("--clients-file", getattr(args, "clients_file", None))):
+        if value:
+            extra += [flag, str(value)]
+    folder = f"/Users/{user}" if sys.platform == "darwin" else f"/home/{user}"
+    state = Path(folder) / ".local" / "state" / "sampan-hub"
+    if getattr(args, "db", None):
+        state = Path(args.db).parent
+    out(service.hub_plist_text(current_sampan(), state, user, listen, extra).rstrip())
+    out("")
+    out(f"# 放在 /Library/LaunchDaemons/{service.HUB_LABEL}.plist（擁有者 root:wheel、權限 644），然後（需要 sudo）：")
+    out(f"#   sudo launchctl bootstrap system /Library/LaunchDaemons/{service.HUB_LABEL}.plist")
+    out(f"# 資料夾 {state} 要先由 {user} 建好（權限 700），hub 的資料庫與稽核檔都在裡面；憑證不放在這個 plist。")
+    out("# 重開機後：LaunchDaemon 在登入前就會起來（FileVault 解鎖之後）；計畫性重開機用 sudo fdesetup authrestart。")
+    out("# 管理指令（approve／revoke…）用 sudo -u " + user + " sampan hub …；sudoers 不要設 NOPASSWD，否則同一帳號底下的 agent 也能跑。")
+    return 0
 
 
 def _lock(cfg):
@@ -299,9 +402,21 @@ def _hub_db(args, env=os.environ):
 def _open_core(args):
     from .hub.core import HubCore
     path = _hub_db(args)
-    if not path.exists():
+    try:
+        os.stat(path)
+    except FileNotFoundError:
         return None, f"找不到 hub 資料庫 {path}（sampan hub serve 跑過、或用 --db 指定）"
+    except PermissionError:
+        return None, "denied"
     return HubCore(path), None
+
+
+def _ago(when, now):
+    seen = hp.parse_time(when)
+    if seen is None:
+        return "-"
+    minutes = int(max(0, (now - seen).total_seconds()) // 60)
+    return f"{minutes} 分鐘前" if minutes < 120 else f"{minutes // 60} 小時前"
 
 
 def cmd_machines(args, out):
@@ -310,10 +425,13 @@ def cmd_machines(args, out):
         out(f"❌ {problem}")
         return 2
     rows = core.machines()
+    now = _utcnow()
     if not rows:
         out("還沒有機器連過來")
     for m in rows:
         extra = f"　驗證碼 {m['code']}（跟那台機器 sampan connect 印的比對）" if m["state"] == "pending" else ""
+        if m["state"] == "active":
+            extra = "　線上" if m["online"] else f"　看起來離線（最後連線 {_ago(m['last_seen'], now)}）"
         out(f"{m['name']}　{m['state']}　最後連線 {m['last_seen'] or '-'}　版本 {m['version'] or '-'}{extra}")
     core.close()
     return 0
@@ -346,13 +464,20 @@ def cmd_revoke(args, out):
         out(f"❌ {problem}")
         return 2
     try:
-        core.revoke(args.name, actor="admin")
+        result = core.revoke(args.name, actor="admin", reason=getattr(args, "reason", "") or "")
     except hp.ProtoError as e:
         out(f"❌ {e.message}")
         return 2
     finally:
         core.close()
-    out(f"✔ 已撤銷 {args.name}：立刻生效；也請停用它的 Keycloak client 與 Access service token")
+    if result.get("already"):
+        out(f"{args.name} 已經是撤銷的（沒有再做什麼）")
+        return 0
+    out(f"✔ 已撤銷 {args.name}：hub 在跑的話 1 秒內生效（不等 token 過期）；等它的訊息已丟掉")
+    out("  還要由有權限的人做：停用它的 OAuth client（例如 Keycloak）與 Access service token（例如 Cloudflare Access）；")
+    out("  如果那台機器可能被盜：owner key 也要換（它另外存在那台機器上，撤銷擋不住它仍持有的金鑰）。")
+    out(f"  同一台機器要重新登記：換新的 OAuth client 與 credentials.toml，把新 client 加進允許清單，sampan connect 會自己重連，"
+        f"再 sampan hub approve {args.name} --code <新的驗證碼>")
     return 0
 
 
@@ -361,23 +486,68 @@ def cmd_audit(args, out):
     if core is None:
         out(f"❌ {problem}")
         return 2
-    for a in reversed(core.audit_log(args.limit)):
+    since = getattr(args, "since", None)
+    if since and hp.parse_time(since if "T" in since else since + "T00:00:00Z") is None:
+        out("❌ --since 要是日期或時間（例如 2026-12-01 或 2026-12-01T08:00）")
+        core.close()
+        return 2
+    if since and "T" not in since:
+        since += "T00:00:00Z"
+    elif since and not since.endswith("Z"):
+        since += "Z" if len(since) == 16 else ""
+    for a in reversed(core.audit_log(args.limit, since=since, action=getattr(args, "event", None))):
         out(f"{a['at']}　{a['actor']}　{a['action']}　{a['subject'] or ''}　{a['detail'] or ''}".rstrip())
     core.close()
     return 0
 
 
-def cmd_hub_status(args, out):
-    core, problem = _open_core(args)
-    if core is None:
+def _health(listen, fetch=None):
+    """The parsed answer of GET /health on the address the hub was given, or None when nothing answers there."""
+    import json
+    import urllib.request
+    host, _, port = (listen or "127.0.0.1:8787").rpartition(":")
+    url = f"http://{host if host not in ('', '::1') else '127.0.0.1'}:{port}/health"
+    try:
+        if fetch is not None:
+            return fetch(url)
+        with urllib.request.urlopen(url, timeout=2) as r:  # noqa: S310  a loopback address
+            return json.loads(r.read(4096))
+    except (OSError, ValueError):
+        return None
+
+
+def cmd_hub_status(args, out, *, run=None, now=None, platform=None, uid=None, fetch=None):
+    """The hub host's side: counts, then the checks (permissions, integrity, backups, clocks the machines reported, who is
+    pending or offline, /health). Run it as the hub's own user: another user cannot read the files, and the answer says so."""
+    import sys
+
+    from . import hubcheck
+    from .runner import run as default_run
+    now = now or _utcnow()
+    path = _hub_db(args)
+    machines, skews, rows = None, {}, {}
+    try:
+        core, problem = _open_core(args)
+    except Exception:  # noqa: BLE001  sqlite cannot open a file this user may not read
+        core, problem = None, "denied"
+    if core is None and problem != "denied":
         out(f"❌ {problem}")
         return 2
-    st = core.status()
-    out(f"機器：{st['machines'] or '沒有'}")
-    out(f"信封：{st['envelopes'] or '沒有'}")
-    out(f"協定：{st['proto']}　最低客戶端協定：{st['min_client_proto']}")
-    core.close()
-    return 0
+    if core is not None:
+        st = core.status()
+        out(f"機器：{st['machines'] or '沒有'}")
+        out(f"信封：{st['envelopes'] or '沒有'}")
+        out(f"協定：{st['proto']}　最低客戶端協定：{st['min_client_proto']}")
+        machines, skews = core.machines(), core.skews()
+        rows = {"machines": machines, "stuck": core.stuck(hubcheck.stuck_cutoff(now)),
+                "events": core.event_counts(hp.iso(now - timedelta(hours=24)))}
+        core.close()
+    else:
+        out("機器與信封：讀不到資料庫（不是 hub 專屬使用者？）")
+    checks = hubcheck.host_checks(path, run or default_run, now=now, platform=platform or sys.platform, uid=uid if uid is not None else os.getuid(),
+                                  skews=skews, rows=rows, deep=True, health=_health(getattr(args, "listen", None), fetch))
+    _print_checks(out, checks)
+    return 1 if any(c[0] == "fail" for c in checks) else 0
 
 
 def cmd_serve(args, out):
@@ -397,13 +567,22 @@ def cmd_serve(args, out):
         if not (args.issuer and args.audience and args.jwks_url):
             out("❌ 要給 --issuer、--audience 與 --jwks-url（或 --dev 做開發測試）")
             return 2
-        if not getattr(args, "client", None):
-            out("❌ 要用 --client 列出允許連 hub 的 OAuth client（每台機器一個，可重複）：同一個身分提供者、同一個 audience 的其他 client 不該能在這裡登記機器")
+        clients_file = getattr(args, "clients_file", None)
+        if not getattr(args, "client", None) and not clients_file:
+            out("❌ 要用 --client（可重複）或 --clients-file 列出允許連 hub 的 OAuth client（每台機器一個）：同一個身分提供者、同一個 audience 的其他 client 不該能在這裡登記機器")
             return 2
+        allowed = set(args.client or [])
+        if clients_file:
+            from .hub.clients import ClientsFile
+            try:
+                allowed = ClientsFile(clients_file, extra=allowed)
+            except ValueError as e:
+                out(f"❌ {e}")
+                return 2
         try:
             ua = hp.user_agent(current_version())
             verifier = OidcVerifier(args.issuer, args.audience, args.jwks_url, fetch=lambda url: fetch_json(url, ua=ua),
-                                    allowed_clients=set(args.client))
+                                    allowed_clients=allowed)
         except RuntimeError as e:
             out(f"❌ {e}")
             return 2

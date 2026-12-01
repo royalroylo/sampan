@@ -716,6 +716,16 @@ def _detach_key(cfg, run):
     return [Check("warn", why)] if why else []
 
 
+def _hub(cfg, run, now, platform, sampan_path):
+    """The hub client's checks, only on a machine that has anything to do with a hub."""
+    from . import hubcheck
+    if not hubcheck.uses_hub(cfg):
+        return []
+    env = {k: os.environ[k] for k in ("SAMPAN_CONFIG", "SAMPAN_STATE_DIR") if k in os.environ}
+    return [Check(level, title, detail) for level, title, detail in
+            hubcheck.client_checks(cfg, run, now=now, platform=platform, sampan_path=sampan_path, env=env)]
+
+
 def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, which=shutil.which, env=None,
                current=None, latest_fn=None, platform=sys.platform, daemon_fn=None, rows_fn=status_rows, alive=os.kill,
                start_of=procs.start_time):
@@ -729,6 +739,7 @@ def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, whi
             + _lifecycle(cfg, run, rows_fn)
             + _limits(cfg, run)
             + _dispatch_store(cfg, run, now, rows_fn, alive, start_of)
+            + _hub(cfg, run, now, platform, sampan_path)
             + (_launchd(cfg, run, sampan_path) + _save_log(cfg, now) if platform == "darwin" else
                [Check("info", "這台不是 macOS，沒有自動存檔排程（需要時自己跑 sampan save，或用 cron／systemd timer）")]))
 
