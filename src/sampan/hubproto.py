@@ -46,6 +46,7 @@ SEEN_KEEP = timedelta(days=16)  # the receiver's list of ids it has taken: longe
 MAX_AGE = timedelta(days=7)  # an envelope created longer ago than this is refused (replay)
 SKEW_WARN = timedelta(minutes=5)
 SKEW_REJECT = timedelta(minutes=15)
+OFFLINE_AFTER = timedelta(minutes=2)  # a machine that has not asked for anything this long (a poll is 30 s) looks offline
 DEFAULT_MAILBOX_CAP = 200  # pending envelopes per machine
 DEFAULT_MAILBOX_BYTES = 1_000_000
 DEFAULT_DAILY_MESSAGES = 500

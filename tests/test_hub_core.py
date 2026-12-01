@@ -78,7 +78,7 @@ class MachinesTest(unittest.TestCase):
         hub.hello(D, hello_payload("desktop", ("proj-a",)))
         hub.approve("laptop")
         hub.approve("desktop")
-        self.assertEqual(hub.peers(L), [{"machine_id": "id-desktop", "name": "desktop", "last_seen": hub.peers(L)[0]["last_seen"], "sessions": []}])
+        self.assertEqual(hub.peers(L), [{"machine_id": "id-desktop", "name": "desktop", "last_seen": hub.peers(L)[0]["last_seen"], "online": True, "sessions": []}])
         hub.hello(D, hello_payload("desktop", ("proj-a", "proj-c")))
         self.assertEqual([s["session"] for s in hub.peers(L)[0]["sessions"]], ["proj-a", "proj-c"])
 

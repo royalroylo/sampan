@@ -1,0 +1,223 @@
+"""The hub's operating side (0.29): the audit file, bursts, revoking with tombstones and registering again, offline,
+clock skew. Everything runs on HubCore over temp files with a clock moved by hand."""
+import hashlib
+import os
+import stat
+import threading
+import time
+import unittest
+from datetime import timedelta
+from pathlib import Path
+
+from sampan import hubproto as hp
+from sampan.hub.auditlog import MAX_BYTES, clean
+from sampan.hub.core import AUTH_FAILED_WINDOW, HubCore
+from tests.hub_helpers import hello_payload, hub_with_machines, message, principal
+
+L, D = principal("laptop"), principal("desktop")
+SECRET = "sk-Zq9" + "X" * 30
+
+
+def code_of(fn):
+    try:
+        fn()
+    except hp.ProtoError as e:
+        return e.code
+    return None
+
+
+def audit_lines(path):
+    return [ln.split("\t") for ln in (Path(path).parent / "audit.log").read_text().splitlines()]
+
+
+class AuditFileTest(unittest.TestCase):
+    def test_every_audit_row_is_also_a_line_in_a_private_file(self):
+        hub, _, path = hub_with_machines()
+        lines = audit_lines(path)
+        actions = [a["action"] for a in reversed(hub.audit_log())]
+        self.assertEqual([ln[2] for ln in lines], actions)
+        self.assertEqual(stat.S_IMODE(os.stat(Path(path).parent / "audit.log").st_mode), 0o600)
+        self.assertTrue(all(len(ln) == 5 for ln in lines))
+
+    def test_clean_masks_credentials_drops_control_characters_and_cuts_the_length(self):
+        out = clean(f"a\nb\tc\x1b[31m TOKEN={SECRET} x")
+        self.assertNotIn(SECRET, out)
+        self.assertFalse(any(c in out for c in "\n\t\x1b"))
+        self.assertLessEqual(len(clean("y" * 500)), 200)
+
+    def test_a_reason_is_cleaned_in_the_table_and_in_the_file(self):
+        hub, _, path = hub_with_machines()
+        hub.revoke("laptop", reason=f"lost\nin a taxi API_KEY={SECRET}" + "z" * 400)
+        for detail in (hub.audit_log()[0]["detail"], audit_lines(path)[-1][4]):
+            self.assertNotIn(SECRET, detail)
+            self.assertNotIn("\n", detail)
+            self.assertLessEqual(len(detail), 200)
+
+    def test_the_file_rotates_by_size_and_a_file_that_cannot_be_written_never_fails_a_request(self):
+        hub, _, path = hub_with_machines()
+        f = Path(path).parent / "audit.log"
+        f.write_text("x" * MAX_BYTES)
+        hub.audit("admin", "probe")
+        hub.db.commit()
+        self.assertTrue((Path(path).parent / "audit.log.1").exists())
+        self.assertLess(f.stat().st_size, 1000)
+        hub.audit_file.path = str(Path(path).parent / "nodir" / "audit.log")
+        hub.audit("admin", "probe2")  # no directory: the table row is written, nothing raises
+        hub.db.commit()
+        self.assertTrue(hub.audit_file.failed)
+        self.assertEqual(hub.audit_log()[0]["action"], "probe2")
+
+
+class BurstTest(unittest.TestCase):
+    def test_auth_failed_gets_one_line_per_window_and_a_count_after(self):
+        hub, _, path = hub_with_machines()
+        for _ in range(50):
+            hub.note_auth_failed()
+        self.assertEqual([a["action"] for a in hub.audit_log()].count("auth-failed"), 1)
+        hub._bursts["auth-failed"][0] -= AUTH_FAILED_WINDOW + 1  # the window is over
+        hub.tick()
+        actions = [a["action"] for a in hub.audit_log()]
+        self.assertIn("auth-failed-count", actions)
+        self.assertIn("49 more", hub.audit_log()[0]["detail"])
+        self.assertEqual(audit_lines(path)[-1][2], "auth-failed-count")
+
+    def test_a_poll_that_replaces_another_is_audited_once_per_window(self):
+        hub, _, _ = hub_with_machines()
+        results = []
+
+        def poll():
+            try:
+                results.append(hub.poll(L, wait=3))
+            except hp.ProtoError as e:
+                results.append(e.code)
+        t1 = threading.Thread(target=poll)
+        t1.start()
+        time.sleep(0.2)
+        t2 = threading.Thread(target=poll)
+        t2.start()
+        t1.join(3)
+        self.assertEqual(results[0], "superseded")
+        t2.join(5)
+        self.assertEqual([a["action"] for a in hub.audit_log()].count("poll-superseded"), 1)
+        self.assertEqual(hub.audit_log()[0]["subject"], "laptop")
+
+
+class HelloAuditTest(unittest.TestCase):
+    def test_a_too_old_client_and_a_name_taken_are_audited(self):
+        hub, _, _ = hub_with_machines()
+        hub.set_meta("min_client_proto", 2)
+        self.assertEqual(code_of(lambda: hub.hello(L, hello_payload("laptop"))), "upgrade-required")
+        hub.set_meta("min_client_proto", 1)
+        self.assertEqual(code_of(lambda: hub.hello(principal("other"), hello_payload("laptop") | {"machine_id": "id-x"})), "name-taken")
+        actions = [a["action"] for a in hub.audit_log()]
+        self.assertIn("hello-refused", actions)
+        self.assertIn("name-taken", actions)
+
+    def test_the_clock_skew_each_machine_reports_is_kept(self):
+        hub, clock, _ = hub_with_machines()
+        hub.hello(L, hello_payload("laptop") | {"client_time": hp.iso(clock() + timedelta(minutes=7))})
+        hub.hello(D, hello_payload("desktop") | {"client_time": "not a time"})
+        self.assertEqual(hub.skews(), {"laptop": 420})
+
+
+class RevokeTest(unittest.TestCase):
+    def test_revoke_tombstones_the_names_and_keeps_what_they_were(self):
+        hub, _, _ = hub_with_machines()
+        hub.revoke("laptop", reason="lost")
+        rows = {m["client_id"]: m for m in hub.machines()}
+        m = rows["client-laptop"]
+        self.assertEqual((m["state"], m["name"]), ("revoked", "laptop"))  # shown by the name it had
+        tag = "~revoked~" + hashlib.sha256(b"client-laptop").hexdigest()[:10]
+        self.assertEqual(m["tombstone"], "laptop" + tag)
+        raw = hub.db.execute("SELECT name, machine_id, note FROM machines WHERE client_id='client-laptop'").fetchone()
+        self.assertEqual((raw["name"], raw["machine_id"]), ("laptop" + tag, "id-laptop" + tag))
+        self.assertIn("lost", raw["note"])
+
+    def test_revoking_again_changes_nothing_and_writes_no_second_line(self):
+        hub, _, _ = hub_with_machines()
+        hub.revoke("laptop")
+        n = len(hub.audit_log())
+        self.assertTrue(hub.revoke("laptop")["already"])
+        self.assertEqual(len(hub.audit_log()), n)
+        self.assertEqual(code_of(lambda: hub.approve("laptop")), "revoked")
+
+    def test_an_older_revoke_that_left_the_names_alone_gets_its_tombstones_now(self):
+        hub, _, _ = hub_with_machines()
+        hub.db.execute("UPDATE machines SET state='revoked' WHERE client_id='client-laptop'")
+        hub.db.commit()
+        self.assertTrue(hub.revoke("laptop")["already"])
+        self.assertIn("machine-tombstoned", [a["action"] for a in hub.audit_log()])
+        self.assertTrue(hub.db.execute("SELECT name FROM machines WHERE client_id='client-laptop'").fetchone()[0].startswith("laptop~revoked~"))
+
+    def test_the_revoked_client_still_hears_revoked_not_a_mismatch(self):
+        hub, _, _ = hub_with_machines()
+        hub.revoke("laptop")
+        self.assertEqual(code_of(lambda: hub.hello(L, hello_payload("laptop"))), "revoked")
+        for call in (lambda: hub.fetch(L), lambda: hub.peers(L), lambda: hub.ack(L, [], "taken")):
+            self.assertEqual(code_of(call), "revoked")
+
+    def test_the_same_machine_registers_again_under_a_new_client(self):
+        hub, clock, _ = hub_with_machines()
+        hub.send(L, message(clock, to="desktop", sender="laptop"))
+        hub.revoke("laptop", reason="stolen")
+        new = principal("laptop2")
+        r = hub.hello(new, hello_payload("laptop"))  # same machine id, same name, a new client
+        self.assertEqual(r["state"], "pending")
+        self.assertNotEqual(r["code"], hp_code("id-laptop", "client-laptop"))
+        self.assertEqual(hub.approve("laptop", code=r["code"])["state"], "active")
+        self.assertIn("machine-reregistered", [a["action"] for a in hub.audit_log()])
+        self.assertEqual(hub.hello(new, hello_payload("laptop"))["state"], "active")
+        self.assertEqual(code_of(lambda: hub.fetch(L)), "revoked")  # the old client is still refused
+        self.assertEqual(hub.fetch(new), [])  # and what was rejected before is not handed to the new registration
+
+    def test_revoking_the_new_registration_does_not_touch_the_old_tombstone(self):
+        hub, _, _ = hub_with_machines()
+        hub.revoke("laptop")
+        hub.hello(principal("laptop2"), hello_payload("laptop"))
+        hub.revoke("laptop")  # the live name is the new one
+        self.assertEqual(sorted(m["state"] for m in hub.machines() if m["name"] == "laptop"), ["revoked", "revoked"])
+        self.assertEqual(len({m["tombstone"] for m in hub.machines() if "tombstone" in m}), 2)
+
+    def test_a_second_hub_core_on_the_same_file_ends_a_waiting_poll_within_a_second(self):
+        hub, clock, path = hub_with_machines()
+        results, started = [], threading.Event()
+
+        def poll():
+            started.set()
+            t0 = time.monotonic()
+            try:
+                hub.poll(L, wait=20)
+                results.append(("returned", time.monotonic() - t0))
+            except hp.ProtoError as e:
+                results.append((e.code, time.monotonic() - t0))
+        t = threading.Thread(target=poll)
+        t.start()
+        started.wait(2)
+        time.sleep(0.3)
+        admin = HubCore(path, clock=clock)  # what `sampan hub revoke` opens: a different object, the same file
+        admin.revoke("laptop")
+        admin.close()
+        t.join(5)
+        self.assertEqual(results[0][0], "revoked")
+        self.assertLess(results[0][1], 1.5)  # the poll looks again every half second; the token's lifetime is not involved
+        self.assertEqual(code_of(lambda: hub.send(L, message(clock))), "revoked")
+
+
+class OfflineTest(unittest.TestCase):
+    def test_a_machine_that_has_not_asked_for_two_minutes_looks_offline(self):
+        hub, clock, _ = hub_with_machines()
+        clock.advance(seconds=119)
+        self.assertTrue(hub.peers(D)[0]["online"])
+        clock.advance(seconds=2)
+        peers = hub.peers(D)  # D asking does not refresh the laptop's last_seen
+        self.assertFalse(peers[0]["online"])
+        self.assertFalse(next(m for m in hub.machines() if m["name"] == "laptop")["online"])
+
+
+def hp_code(machine_id, client_id):
+    from sampan.hub.core import verification_code
+    return verification_code(machine_id, client_id)
+
+
+if __name__ == "__main__":
+    unittest.main()

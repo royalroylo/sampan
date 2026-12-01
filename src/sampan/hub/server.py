@@ -142,10 +142,15 @@ class _Handler(BaseHTTPRequestHandler):
         return data
 
     def _principal(self):
-        auth = self.headers.get("Authorization") or ""
-        if not auth.startswith("Bearer ") or len(auth) > 8192:
-            raise hp.ProtoError("unauthorized")
-        return self.server.verifier(auth[7:].strip())
+        try:
+            auth = self.headers.get("Authorization") or ""
+            if not auth.startswith("Bearer ") or len(auth) > 8192:
+                raise hp.ProtoError("unauthorized")
+            return self.server.verifier(auth[7:].strip())
+        except hp.ProtoError as e:
+            if e.code == "unauthorized":
+                self.server.core.note_auth_failed()  # a count, never what was sent
+            raise
 
     def _route(self):
         parts = urlsplit(self.path)

@@ -15,8 +15,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from .. import hubproto as hp
+from .auditlog import AuditFile, clean
 
 SCHEMA_VERSION = 1
+AUTH_FAILED_WINDOW = 60  # seconds: at most one auth-failed line per window (the rest are counted)
+SUPERSEDED_WINDOW = 600  # seconds: at most one poll-superseded line per machine per window
 SCHEMA = """
 CREATE TABLE machines (
     client_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE, owner TEXT NOT NULL DEFAULT 'self',
@@ -68,6 +71,8 @@ class HubCore:
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._pollers = {}  # machine id → the poll that is waiting for it (a newer one replaces it)
+        self._bursts = {}  # key → [window start (monotonic), events held back since the last line]
+        self.audit_file = AuditFile(os.path.join(os.path.dirname(os.path.abspath(self.path)), "audit.log"))
         self._open()
 
     # ---------- storage ----------
@@ -117,9 +122,45 @@ class HubCore:
         return int(self.meta("min_client_proto", hp.PROTO_MIN))
 
     def audit(self, actor, action, subject="", detail=""):
-        """One line in the audit trail. Never the text of a message, a token or a secret."""
-        self.db.execute("INSERT INTO audit(at,actor,action,subject,detail) VALUES(?,?,?,?,?)",
-                        (self._t(), actor, action, subject, detail[:500]))
+        """One line in the audit trail (the table, and the same line in audit.log). Never the text of a message, a token or a
+        secret: what is passed in is cleaned (credentials masked, control characters and newlines gone, 200 characters).
+        The caller commits."""
+        actor, action, subject, detail = (clean(x) for x in (actor, action, subject, detail))
+        at = self._t()
+        self.db.execute("INSERT INTO audit(at,actor,action,subject,detail) VALUES(?,?,?,?,?)", (at, actor, action, subject, detail))
+        self.audit_file.append(at, actor, action, subject, detail)
+
+    def burst(self, key, window, actor, action, subject="", detail=""):
+        """An event that can come in floods (failed logins, a poll replaced again and again): the first one in a window
+        gets its line; the others are only counted, and `tick` writes one line `<action>-count` with how many came after.
+        Needs the lock; commits."""
+        now = time.monotonic()
+        entry = self._bursts.get(key)
+        if entry is not None and now - entry[0] < window:
+            entry[1] += 1
+            return
+        self._flush_burst(key, entry, actor, action, subject, window)
+        self._bursts[key] = [now, 0, actor, action, subject, window]
+        self.audit(actor, action, subject, detail)
+        self.db.commit()
+
+    def _flush_burst(self, key, entry, actor, action, subject, window):
+        if entry is not None and entry[1]:
+            self.audit(entry[2], entry[3] + "-count", entry[4], f"{entry[1]} more within {int(entry[5])} s")
+            self.db.commit()
+
+    def flush_bursts(self):
+        now = time.monotonic()
+        for key, entry in list(self._bursts.items()):
+            if now - entry[0] >= entry[5]:
+                self._flush_burst(key, entry, entry[2], entry[3], entry[4], entry[5])
+                del self._bursts[key]
+
+    def note_auth_failed(self):
+        """A request whose token did not verify. Nothing about who (a token that did not verify names nobody), so one
+        global burst: the first failure of each minute gets a line, the rest are counted."""
+        with self._lock:
+            self.burst("auth-failed", AUTH_FAILED_WINDOW, "-", "auth-failed")
 
     # ---------- machines ----------
 
@@ -149,10 +190,13 @@ class HubCore:
         lo, hi = payload.get("proto_min"), payload.get("proto_max")
         if not isinstance(lo, int) or not isinstance(hi, int) or lo > hi:
             raise hp.ProtoError("bad-request", "protocol 範圍")
-        if hi < self.min_client_proto or hi < hp.PROTO_MIN:
+        if hi < self.min_client_proto or hi < hp.PROTO_MIN or lo > hp.PROTO:
+            with self._lock:
+                self.audit(p.client_id, "hello-refused", name, f"upgrade-required (client proto {lo}-{hi})")
+                self.db.commit()
+            if lo > hp.PROTO:
+                raise hp.ProtoError("upgrade-required", "hub 比這個客戶端舊")
             raise hp.ProtoError("upgrade-required", f"hub 最低要求協定 {self.min_client_proto}")
-        if lo > hp.PROTO:
-            raise hp.ProtoError("upgrade-required", "hub 比這個客戶端舊")
         with self._lock:
             now = self._t()
             m = self._machine(p)
@@ -160,6 +204,8 @@ class HubCore:
                 if self.db.execute("SELECT COUNT(*) FROM machines WHERE state='pending'").fetchone()[0] >= self.limits.max_pending:
                     raise hp.ProtoError("rate-limited", "等核准的機器太多了：先核准或撤銷一些")
                 if self.db.execute("SELECT 1 FROM machines WHERE name=?", (name,)).fetchone():
+                    self.audit(p.client_id, "name-taken", name)
+                    self.db.commit()
                     raise hp.ProtoError("name-taken")
                 if self.db.execute("SELECT 1 FROM machines WHERE machine_id=?", (machine_id,)).fetchone():
                     raise hp.ProtoError("machine-mismatch", "這個機器 id 已被另一個 client 使用")
@@ -168,12 +214,15 @@ class HubCore:
                     " VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (p.client_id, machine_id, name, p.sub, "pending", lo, hi, str(payload.get("version") or ""), now, now))
                 self.audit(p.client_id, "machine-registered", name, machine_id)
+                if any(_was(r).get("machine_id") == machine_id for r in self._revoked_rows()):
+                    # the same machine came back with a new client (the old one was revoked and its names tombstoned)
+                    self.audit(p.client_id, "machine-reregistered", name, machine_id)
                 m = self._machine(p)
             else:
+                if m["state"] == "revoked":  # before the id check: a tombstoned row no longer holds the id it had
+                    raise hp.ProtoError("revoked")
                 if m["machine_id"] != machine_id:
                     raise hp.ProtoError("machine-mismatch")
-                if m["state"] == "revoked":
-                    raise hp.ProtoError("revoked")
                 if name != m["name"]:
                     if self.db.execute("SELECT 1 FROM machines WHERE name=? AND client_id<>?", (name, p.client_id)).fetchone():
                         raise hp.ProtoError("name-taken")
@@ -182,6 +231,10 @@ class HubCore:
                                 (now, lo, hi, str(payload.get("version") or ""), p.client_id))
             if m["state"] == "active":
                 self._set_published(machine_id, payload.get("published"), now)
+            seen = hp.parse_time(payload.get("client_time")) if isinstance(payload.get("client_time"), str) else None
+            if seen is not None:  # how far this machine's clock is from the hub's (it is told, never relied on)
+                self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                (f"skew:{p.client_id}", str(int((seen - self._now()).total_seconds()))))
             self.db.commit()
             m = self._machine(p)
             return {"state": m["state"], "machine_id": machine_id, "proto": hp.PROTO, "proto_min": hp.PROTO_MIN,
@@ -213,7 +266,7 @@ class HubCore:
                             for r in self.db.execute("SELECT * FROM published WHERE machine_id=? ORDER BY session",
                                                      (m["machine_id"],))]
                 out.append({"machine_id": m["machine_id"], "name": m["name"], "last_seen": m["last_seen"],
-                            "sessions": sessions})
+                            "online": self._online(m["last_seen"]), "sessions": sessions})
             self.db.commit()
             return out
 
@@ -332,6 +385,8 @@ class HubCore:
         with self._lock:
             m = self._active(p)
             token = object()
+            if m["machine_id"] in self._pollers:  # a second poll from the same machine: two sources, or one that reconnected
+                self.burst(f"superseded:{m['machine_id']}", SUPERSEDED_WINDOW, p.client_id, "poll-superseded", m["name"])
             self._pollers[m["machine_id"]] = token
             try:
                 while True:
@@ -410,6 +465,7 @@ class HubCore:
     def tick(self):
         """Expiry and cleaning; run about once a minute. Returns counts."""
         with self._lock:
+            self.flush_bursts()
             now = self._now()
             t = self._t(now)
             expired = purged = 0
@@ -438,16 +494,46 @@ class HubCore:
 
     # ---------- admin (the hub host's own commands) ----------
 
+    def _online(self, last_seen):
+        seen = hp.parse_time(last_seen)
+        return seen is not None and self._now() - seen <= hp.OFFLINE_AFTER
+
+    def _revoked_rows(self):
+        return self.db.execute("SELECT * FROM machines WHERE state='revoked'").fetchall()
+
     def machines(self):
         with self._lock:
-            return [dict(r, code=verification_code(r["machine_id"], r["client_id"]))
-                    for r in self.db.execute("SELECT * FROM machines ORDER BY first_seen")]
+            out = []
+            for r in self.db.execute("SELECT * FROM machines ORDER BY first_seen"):
+                row = dict(r, code=verification_code(r["machine_id"], r["client_id"]), online=self._online(r["last_seen"]))
+                was = _was(r)
+                if was:  # a revoked row: its names are tombstones, show the ones it had
+                    row.update(name=was.get("name", r["name"]), tombstone=r["name"])
+                out.append(row)
+            return out
+
+    def skews(self):
+        """{machine name: seconds its clock was ahead of the hub's (negative: behind) at its last hello}."""
+        with self._lock:
+            out = {}
+            for r in self.db.execute("SELECT name, client_id FROM machines WHERE state<>'revoked'"):
+                v = self.meta(f"skew:{r['client_id']}")
+                if v is not None:
+                    out[r["name"]] = int(v)
+            return out
 
     def _by_name(self, name):
+        """The machine row for a name: its current name, or (a revoked machine) the name it had, the newest if several."""
         r = self.db.execute("SELECT * FROM machines WHERE name=?", (name,)).fetchone()
-        if r is None:
+        if r is not None:
+            return r
+        best = None
+        for r in self._revoked_rows():
+            if _was(r).get("name") == name and (best is None or (r["revoked_at"] or "") > (best["revoked_at"] or "")):
+                best = r
+        if best is None:
             raise hp.ProtoError("not-found", f"沒有機器 {name}")
-        return r
+        return best
 
     def approve(self, name, actor="admin", code=None):
         """Approve a pending machine. `code` (the one the machine printed) is checked when given."""
@@ -462,12 +548,22 @@ class HubCore:
             self.db.commit()
             return {"name": name, "state": "active"}
 
-    def revoke(self, name, actor="admin"):
-        """Refuse this machine from now on (at once, whatever its token's lifetime) and drop what waits for it."""
+    def revoke(self, name, actor="admin", reason=""):
+        """Refuse this machine from now on (the next request of each kind answers 403; a poll that is waiting ends within
+        a second, the time it takes to look again) and drop what waits for it. Its name and machine id become tombstones
+        (a suffix hashed from its client id, which no other row has), so the same machine can register again under a new client;
+        what they were is kept in `note`. Revoking one already revoked changes nothing (an older revoke that left the
+        names alone gets its tombstones now)."""
         with self._lock:
             r = self._by_name(name)
+            if r["state"] == "revoked":
+                if not _was(r):
+                    self._tombstone(r, reason)
+                    self.audit(actor, "machine-tombstoned", name, f"client {hashlib.sha256(r['client_id'].encode('utf-8')).hexdigest()[:10]}")
+                    self.db.commit()
+                return {"name": name, "state": "revoked", "already": True}
             now = self._now()
-            self.db.execute("UPDATE machines SET state='revoked', revoked_at=? WHERE name=?", (self._t(now), name))
+            self.db.execute("UPDATE machines SET state='revoked', revoked_at=? WHERE client_id=?", (self._t(now), r["client_id"]))
             self.db.execute("DELETE FROM published WHERE machine_id=?", (r["machine_id"],))
             for e in self.db.execute("SELECT * FROM envelopes WHERE to_machine=? AND state IN ('queued','delivered')",
                                      (r["machine_id"],)).fetchall():
@@ -477,10 +573,17 @@ class HubCore:
             # what it sent and nobody has taken yet goes too (a stolen machine's queued messages must not arrive later)
             self.db.execute("UPDATE envelopes SET state='rejected', reason='sender-revoked', body=NULL WHERE from_machine=? AND state IN ('queued','delivered')",
                             (r["machine_id"],))
-            self.audit(actor, "machine-revoked", name)
+            self._tombstone(r, reason)
+            self.audit(actor, "machine-revoked", name, reason)
             self.db.commit()
             self._cond.notify_all()
             return {"name": name, "state": "revoked"}
+
+    def _tombstone(self, r, reason=""):
+        tag = f"~revoked~{hashlib.sha256(r['client_id'].encode('utf-8')).hexdigest()[:10]}"  # a prefix of the id itself would repeat ("sampan-laptop", "sampan-laptop2")
+        note = json.dumps({"was": {"name": r["name"], "machine_id": r["machine_id"]}, "reason": clean(reason)}, ensure_ascii=False)
+        self.db.execute("UPDATE machines SET name=?, machine_id=?, note=? WHERE client_id=?",
+                        (r["name"] + tag, r["machine_id"] + tag, note, r["client_id"]))
 
     def audit_log(self, limit=100):
         with self._lock:
@@ -491,6 +594,16 @@ class HubCore:
             counts = {r["state"]: r["n"] for r in self.db.execute("SELECT state, COUNT(*) n FROM machines GROUP BY state")}
             env = {r["state"]: r["n"] for r in self.db.execute("SELECT state, COUNT(*) n FROM envelopes GROUP BY state")}
             return {"machines": counts, "envelopes": env, "proto": hp.PROTO, "min_client_proto": self.min_client_proto}
+
+
+def _was(row):
+    """What a revoked row's name and machine id were before they became tombstones ({} for any other row)."""
+    try:
+        data = json.loads(row["note"] or "")
+    except ValueError:
+        return {}
+    was = data.get("was") if isinstance(data, dict) else None
+    return was if isinstance(was, dict) else {}
 
 
 def verification_code(machine_id, client_id):
