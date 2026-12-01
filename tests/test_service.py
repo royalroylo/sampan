@@ -266,6 +266,12 @@ class CliGuardTest(unittest.TestCase):
             self.assertEqual(rc, 2)
             daemon.assert_not_called()
 
+    def test_service_refuses_an_agent_that_was_found_even_when_its_pane_could_not_be_read(self):
+        from sampan.send import CallerUnsure
+        rc, daemon = self.run_service({"side_effect": CallerUnsure("讀不到 tmux", "claude")})
+        self.assertEqual(rc, 2)
+        daemon.assert_not_called()
+
     def test_without_service_an_unsure_caller_is_still_refused(self):
         unsure = Caller(None, "", "", None, kind="unregistered")
         rc, text, daemon = self.run_cli(["connect"], unsure)

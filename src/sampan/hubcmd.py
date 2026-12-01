@@ -425,7 +425,7 @@ def cmd_machines(args, out):
         out(f"❌ {problem}")
         return 2
     rows = core.machines()
-    now = _utcnow()
+    now = core.clock()
     if not rows:
         out("還沒有機器連過來")
     for m in rows:
@@ -487,14 +487,13 @@ def cmd_audit(args, out):
         out(f"❌ {problem}")
         return 2
     since = getattr(args, "since", None)
-    if since and hp.parse_time(since if "T" in since else since + "T00:00:00Z") is None:
-        out("❌ --since 要是日期或時間（例如 2026-12-01 或 2026-12-01T08:00）")
-        core.close()
-        return 2
-    if since and "T" not in since:
-        since += "T00:00:00Z"
-    elif since and not since.endswith("Z"):
-        since += "Z" if len(since) == 16 else ""
+    if since:
+        full = {10: since + "T00:00:00Z", 16: since + ":00Z", 19: since + "Z"}.get(len(since), since)
+        if hp.parse_time(full) is None:
+            out("❌ --since 要是日期或時間（例如 2026-12-01 或 2026-12-01T08:00，UTC）")
+            core.close()
+            return 2
+        since = full
     for a in reversed(core.audit_log(args.limit, since=since, action=getattr(args, "event", None))):
         out(f"{a['at']}　{a['actor']}　{a['action']}　{a['subject'] or ''}　{a['detail'] or ''}".rstrip())
     core.close()

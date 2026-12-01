@@ -3,6 +3,7 @@ clock skew. Everything runs on HubCore over temp files with a clock moved by han
 import hashlib
 import os
 import stat
+import tempfile
 import threading
 import time
 import unittest
@@ -257,3 +258,55 @@ def hp_code(machine_id, client_id):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClientsFileTest(unittest.TestCase):
+    def setUp(self):
+        from sampan.hub.clients import ClientsFile
+        self.ClientsFile = ClientsFile
+        self.dir = Path(tempfile.mkdtemp())
+        self.path = self.dir / "clients"
+        self.path.write_text("# machines\nclient-laptop\n\n  client-desktop  \n")
+        os.chmod(self.path, 0o600)
+        self.now = [0.0]
+
+    def make(self, **kw):
+        return self.ClientsFile(self.path, clock=lambda: self.now[0], **kw)
+
+    def test_reads_ids_skipping_blank_and_comment_lines(self):
+        c = self.make()
+        self.assertTrue("client-laptop" in c and "client-desktop" in c)
+        self.assertFalse("# machines" in c or "" in c or "client-x" in c)
+        self.assertEqual(len(c), 2)
+
+    def test_a_new_line_is_taken_up_without_a_restart_and_a_removed_one_is_dropped(self):
+        c = self.make()
+        self.path.write_text("client-laptop\nclient-laptop2\n")
+        self.now[0] += 2
+        self.assertTrue("client-laptop2" in c)
+        self.assertFalse("client-desktop" in c)
+
+    def test_the_file_is_not_read_again_within_a_second(self):
+        c = self.make()
+        self.path.write_text("client-other\n")
+        self.now[0] += 0.2
+        self.assertFalse("client-other" in c)
+
+    def test_an_unreadable_or_loosened_file_keeps_the_last_good_list(self):
+        c = self.make()
+        os.chmod(self.path, 0o644)
+        self.now[0] += 2
+        self.assertTrue("client-laptop" in c)  # never opens up, never forgets
+        os.chmod(self.path, 0o600)
+        self.path.unlink()
+        self.now[0] += 2
+        self.assertTrue("client-laptop" in c)
+
+    def test_the_command_line_ids_are_added_and_a_bad_file_refuses_to_start(self):
+        c = self.make(extra={"client-cli"})
+        self.assertTrue("client-cli" in c)
+        os.chmod(self.path, 0o666)
+        with self.assertRaises(ValueError):
+            self.make()
+        with self.assertRaises(ValueError):
+            self.ClientsFile(self.dir / "nope")

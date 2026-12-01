@@ -8,7 +8,6 @@ from pathlib import Path
 
 from sampan import doctor, hubcheck, remote, service
 from sampan.connect import write_key
-from sampan.hubhttp import CREDENTIALS_FILE
 from tests.fakes import FakeRunner, cp
 from tests.helpers import make_env
 
@@ -116,7 +115,6 @@ class ClientTest(unittest.TestCase):
         self.assertIn("常駐服務已安裝並在執行", titles(self.checks(run, platform="darwin", env=env), "ok"))
         pl.path.write_text(pl.path.read_text().replace(SAMPAN, "/tmp/evil"))
         self.assertTrue(any("不是這個 sampan 會寫的" in t for t in titles(self.checks(run, platform="darwin", env=env), "warn")))
-        self.assertTrue(any("無法判斷" in t for t in titles(self.checks(), "info") if "常駐服務" in t) or True)
 
     def test_what_the_hub_said_about_this_machine(self):
         self.put(machine_state="revoked")
@@ -184,7 +182,9 @@ class HostTest(unittest.TestCase):
         self.assertIn("資料庫完整性檢查通過", titles(self.checks(deep=True), "ok"))
         self.db.write_bytes(b"this is not a database at all" * 50)
         os.chmod(self.db, 0o600)
-        self.assertTrue(any("完整性" in t for t in titles(self.checks(deep=True), "fail", )) or any("無法判斷" in t for t in titles(self.checks(deep=True), "info")))
+        broken = self.checks(deep=True)
+        self.assertTrue(any("完整性" in t for t in titles(broken, "fail")) or any("無法判斷" in t for t in titles(broken, "info")))
+        self.assertNotIn("資料庫完整性檢查通過", titles(broken, "ok"))
 
     def test_the_hubs_own_clock_is_judged_by_what_the_machines_report(self):
         self.assertTrue(any("還沒有機器回報" in t for t in titles(self.checks(), "info")))
@@ -214,4 +214,3 @@ class HostTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-    _ = CREDENTIALS_FILE

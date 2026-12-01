@@ -603,11 +603,13 @@ def _cmd_hub(cfg, run, args):
         # agent that the lookup does find is still refused, so the flag is no way around the gate for one
         if args.service:
             if cfg.mcp_confirm:
-                from .send import CallerUnsure, lookup_caller
+                from .send import CallerUnsure, lookup_caller, unsure_caller
                 try:
                     found = lookup_caller(cfg, run, os.getpid())
-                except CallerUnsure:
-                    found = None
+                except CallerUnsure as e:
+                    # nothing found and nothing readable (ps itself): let the restart through; an agent that was found
+                    # but whose pane or registry could not be read is still an agent
+                    found = unsure_caller(e) if len(e.args) > 1 and e.args[1] else None
                 if found is not None and _agent_refused(cfg, found, out):
                     return 2
             acting = False

@@ -21,6 +21,7 @@ class ClientsFile:
         self._sig, self._ids, self._checked = None, set(), None
         if not self._read():
             raise ValueError(f"讀不到 {self.path}")
+        self._checked = self.clock()
 
     def _read(self):
         try:

@@ -5,11 +5,13 @@ import tempfile
 import threading
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from sampan import cli, hubcmd, machine, remote
+from sampan import hubproto as hp
 from sampan.connect import write_key
 from sampan.hub.core import HubCore, Principal
 from sampan.send import TERMINAL, Caller
@@ -236,6 +238,75 @@ class HostTest(unittest.TestCase):
         rc, text = self.run_cmd(hubcmd.cmd_audit)
         self.assertIn("machine-revoked", text)
         self.assertIn("machine-approved", text)
+
+    def test_revoke_says_what_is_left_for_a_person_and_a_second_revoke_does_nothing(self):
+        self.run_cmd(hubcmd.cmd_approve, code=self.hub.machines()[0]["code"])
+        rc, text = self.run_cmd(hubcmd.cmd_revoke, reason="lost in a taxi")
+        self.assertEqual(rc, 0)
+        for word in ("1 秒內", "OAuth client", "owner key", "重新登記", "--code"):
+            self.assertIn(word, text)
+        self.assertIn("lost in a taxi", self.hub.audit_log()[0]["detail"])
+        rc, text = self.run_cmd(hubcmd.cmd_revoke)
+        self.assertEqual(rc, 0)
+        self.assertIn("已經是撤銷", text)
+        rc, text = self.run_cmd(hubcmd.cmd_machines)
+        self.assertIn("laptop　revoked", text)  # by the name it had, not the tombstone
+
+    def test_machines_shows_online_or_since_when(self):
+        self.run_cmd(hubcmd.cmd_approve, code=self.hub.machines()[0]["code"])
+        live = HubCore(self.path)  # the command opens the hub with the real clock: ask it with the same one
+        live.hello(Principal("client-laptop", "s"), hello_payload("laptop"))
+        live.close()
+        rc, text = self.run_cmd(hubcmd.cmd_machines)
+        self.assertIn("線上", text)
+        self.hub.db.execute("UPDATE machines SET last_seen=?", (hp.iso(datetime.now(timezone.utc) - timedelta(minutes=30)),))
+        self.hub.db.commit()
+        rc, text = self.run_cmd(hubcmd.cmd_machines)
+        self.assertIn("看起來離線", text)
+        self.assertIn("30 分鐘前", text)
+
+    def test_audit_can_be_filtered_by_time_and_event(self):
+        self.hub.approve("laptop")  # on the test clock: 2026-11-21
+        self.clock.advance(days=2)
+        self.hub.revoke("laptop")  # 2026-11-23
+        rc, text = self.run_cmd(hubcmd.cmd_audit, since="2026-11-22", event=None)
+        self.assertIn("machine-revoked", text)
+        self.assertNotIn("machine-approved", text)
+        rc, text = self.run_cmd(hubcmd.cmd_audit, since=None, event="machine-approved")
+        self.assertIn("machine-approved", text)
+        self.assertNotIn("machine-revoked", text)
+        rc, text = self.run_cmd(hubcmd.cmd_audit, since="2026-11-22T00:00", event=None)
+        self.assertEqual(rc, 0)
+        rc, text = self.run_cmd(hubcmd.cmd_audit, since="yesterday", event=None)
+        self.assertEqual(rc, 2)
+        self.assertIn("--since", text)
+
+    def test_host_status_runs_the_checks_and_reads_health_only_when_something_answers(self):
+        def go(**kw):
+            out = []
+            rc = hubcmd.cmd_hub_status(self.args, out.append, run=FakeRunner(strict=True), platform="linux", **kw)
+            return rc, "\n".join(out)
+        rc, text = go(fetch=lambda url: {"ok": True, "proto": 1})
+        self.assertIn("機器：", text)
+        self.assertIn("/health 只回 ok 與 proto", text)
+        self.assertIn("等核准的機器：laptop", text)
+        rc, text = go(fetch=lambda url: (_ for _ in ()).throw(OSError("refused")))
+        self.assertIn("/health：沒有檢查", text)
+        rc, text = go(fetch=lambda url: {"ok": True, "proto": 1, "machines": 1})
+        self.assertEqual(rc, 1)
+        self.assertIn("/health 回了不該有的內容", text)
+
+    def test_serve_wants_clients_from_somewhere_and_a_clients_file_must_be_private(self):
+        common = dict(listen="127.0.0.1:0", dev=False, issuer="https://idp.example.com", audience="a", jwks_url="https://idp.example.com/certs")
+        rc, text = self.run_cmd(hubcmd.cmd_serve, client=None, clients_file=None, **common)
+        self.assertEqual(rc, 2)
+        self.assertIn("--clients-file", text)
+        loose = Path(tempfile.mkdtemp()) / "clients"
+        loose.write_text("client-laptop\n")
+        os.chmod(loose, 0o644)
+        rc, text = self.run_cmd(hubcmd.cmd_serve, client=None, clients_file=str(loose), **common)
+        self.assertEqual(rc, 2)
+        self.assertIn("644", text)
 
     def test_status_and_a_missing_database(self):
         rc, text = self.run_cmd(hubcmd.cmd_hub_status)
