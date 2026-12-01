@@ -10,7 +10,7 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
 
 - **`sampan connect`**（每台機器一個常駐程式）：只用標準函式庫，每個請求都帶 `User-Agent: sampan-connect/<版本>`，不跟隨轉址（被代理的登入頁擋住時它會說）。
 - **`sampan hub serve`**（只放在一台主機上）：獨立套件 `sampan[hub]`（驗證 token 需要 PyJWT 與 cryptography），只聽 `127.0.0.1`，對外請用 Tunnel 或反向代理。
-- 認證：沿用你的 OIDC 身分提供者。每台機器一個 OAuth client（client credentials），hub 只收 RS256 的 token，檢查 issuer、audience（陣列裡要**包含**它）、`azp`、`exp`、`nbf`；token 建議 15 分鐘。
+- 認證：沿用你的 OIDC 身分提供者。每台機器一個 OAuth client（client credentials），hub 只收 RS256 的 token，檢查 issuer、audience（陣列裡要**包含**它）、`azp`、`exp`（`nbf` 有才檢查，許多身分提供者的 token 沒有它）；token 建議 15 分鐘。
 - 訊息帶 **HMAC-SHA256 簽章**：你的每台機器共用一把「owner key」，由你**手動**放到每台機器，不經過 hub。所以即使 hub 被入侵，也偽造不出「來自你另一台機器」的訊息（它仍能讀、丟、延遲訊息）。
 
 ## 設定

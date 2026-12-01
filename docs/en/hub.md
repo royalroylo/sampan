@@ -10,7 +10,7 @@ The hub is a relay: every machine connects to it (HTTPS long polling), so no mac
 
 - **`sampan connect`** (one daemon per machine): standard library only, every request carries `User-Agent: sampan-connect/<version>`, never follows a redirect (it says so when a proxy's login page blocks it).
 - **`sampan hub serve`** (on one host only): the separate package `sampan[hub]` (checking tokens needs PyJWT and cryptography); it listens on `127.0.0.1` only, so put a tunnel or reverse proxy in front.
-- Authentication: your OIDC identity provider. One OAuth client per machine (client credentials); the hub accepts RS256 tokens only and checks issuer, audience (the array must **contain** it), `azp`, `exp` and `nbf`; 15 minutes is a good token lifetime.
+- Authentication: your OIDC identity provider. One OAuth client per machine (client credentials); the hub accepts RS256 tokens only and checks issuer, audience (the array must **contain** it), `azp` and `exp` (and `nbf` when the token has one; many identity providers do not send it); 15 minutes is a good token lifetime.
 - Messages carry an **HMAC-SHA256 signature**: all your machines share one "owner key" that you put on each of them **by hand**, never through the hub. So even a hub that has been taken over cannot make a message look as if it came from another of your machines (it can still read, drop or delay messages).
 
 ## Setup

@@ -71,6 +71,14 @@ class OidcTest(unittest.TestCase):
         self.assertEqual(self.code(v, self.token(nbf=time.time() + 600)), "unauthorized")
         self.assertEqual(self.code(v, self.token(sub=None)), "unauthorized")
 
+    def test_a_token_with_no_nbf_at_all_passes_and_nbf_is_checked_only_when_present(self):
+        v = self.verifier()
+        token = self.token(nbf=None)  # what most identity providers hand out: no not-before claim
+        self.assertNotIn("nbf", self.jwt.decode(token, options={"verify_signature": False}))
+        self.assertIsNone(self.code(v, token))
+        self.assertIsNone(self.code(v, self.token(nbf=time.time() - 10)))
+        self.assertEqual(self.code(v, self.token(nbf=time.time() + 600)), "unauthorized")
+
     def test_the_client_comes_from_azp_and_may_be_limited(self):
         self.assertEqual(self.code(self.verifier(), self.token(azp=None)), "unauthorized")
         v = self.verifier(allowed_clients={"client-desktop"})
