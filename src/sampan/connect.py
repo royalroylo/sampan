@@ -94,6 +94,30 @@ class Connector:
         self.state = store.get("machine_state", "unknown")  # unknown | pending | active | revoked | unsupported
         self.code = store.get("verification_code", "")
         self._last_hello = None
+        self._last_refusal = ""
+        self._last_ok_written = None
+
+    def use_transport(self, transport):
+        """New credentials (the file changed): talk through `transport` from now on and ask the hub again who this machine is."""
+        self.transport = transport
+        self._last_hello = None
+        self._last_refusal = ""
+        self.state = "unknown"
+        self.store.put("machine_state", "unknown")
+        self.hooks.log("憑證檔變了：用新的憑證重新連 hub")
+
+    def _ok(self):
+        """A pass that reached the hub and got an answer: when (at most every 30 s) and the end of an outage."""
+        now = self.clock()
+        if self._last_ok_written is None or (now - self._last_ok_written).total_seconds() >= 30:
+            self.store.put("last_ok", hp.iso(now))
+            self._last_ok_written = now
+        if self.store.get("down_since"):
+            self.store.put("down_since", "")
+
+    def _down(self):
+        if not self.store.get("down_since"):
+            self.store.put("down_since", hp.iso(self.clock()))
 
     # ---------- signing ----------
 
@@ -108,7 +132,8 @@ class Connector:
     def hello(self):
         """Register or refresh this machine at the hub. The state it comes back with decides what else happens."""
         payload = {"machine_id": self.machine_id, "name": self.machine_name, "version": self.version,
-                   "proto_min": hp.PROTO_MIN, "proto_max": hp.PROTO, "published": self.hooks.published_status()}
+                   "proto_min": hp.PROTO_MIN, "proto_max": hp.PROTO, "published": self.hooks.published_status(),
+                   "client_time": hp.iso(self.clock())}  # lets the hub see how far this clock is from its own
         try:
             resp = self.transport.hello(payload)
         except hp.ProtoError as e:
@@ -116,8 +141,15 @@ class Connector:
                 self._set_state("revoked")
             elif e.code == "upgrade-required":
                 self._set_state("unsupported")
-            self.hooks.log(f"hello 被拒：{e.message}")
+            line = f"hello 被拒：{e.message}"
+            if line != self._last_refusal:  # the same refusal every retry is one line, not one per retry
+                self.hooks.log(line)
+                self._last_refusal = line
             raise
+        self._last_refusal = ""
+        server_time = hp.parse_time(resp.get("server_time")) if isinstance(resp.get("server_time"), str) else None
+        if server_time is not None:
+            self.store.put("clock_skew_s", str(int((self.clock() - server_time).total_seconds())))
         if resp.get("proto_min", 1) > hp.PROTO or resp.get("proto", hp.PROTO) < hp.PROTO_MIN:
             self._set_state("unsupported")
             self.hooks.log("hub 的協定版本和這個 sampan 不相容，需要更新其中一邊")
@@ -213,9 +245,7 @@ class Connector:
             return None if env.get("phase") in HUB_PHASES and hp.is_id(env.get("ref")) else "bad-envelope"
         if env.get("kind") not in hp.KINDS or not stamp.get("sender_machine"):
             return "bad-envelope"
-        if not hp.verify(env, self.keys, stamp["sender_machine"]):
-            return "bad-signature"
-        return None
+        return hp.verify_reason(env, self.keys, stamp["sender_machine"])  # None, "unknown-kid" or "bad-signature"
 
     def pull(self, wait=0):
         """Take what the hub has for this machine and apply it. Returns counts. An envelope whose hook raises is left
@@ -269,17 +299,21 @@ class Connector:
     # ---------- one pass ----------
 
     def tick(self, wait=0):
-        """hello (when due), send, take. Nothing is sent or taken until the hub says this machine is approved."""
+        """hello (when due), send, take. Nothing is sent or taken until the hub says this machine is approved.
+        A pass that got any answer from the hub (a refusal too) counts as reachable; only a network failure is "down"."""
         out = {"state": self.state}
         if self.hello_due() or self.state != "active":
             try:
                 self.hello()
             except hp.ProtoError as e:
+                self._ok()
                 out["state"], out["error"] = self.state, e.message
                 return out
             except TransportError as e:
+                self._down()
                 out["error"] = f"hub 連不上：{e}"
                 return out
+            self._ok()
             out["state"] = self.state
             if self.state == "active":
                 self._refresh_peers(out)
@@ -288,9 +322,12 @@ class Connector:
         try:
             out["send"] = self.send_outbox()
             out["pull"] = self.pull(wait)
+            self._ok()
         except TransportError as e:
+            self._down()
             out["error"] = f"hub 連不上：{e}"
         except hp.ProtoError as e:
+            self._ok()
             if e.code == "revoked":
                 self._set_state("revoked")
             out["error"] = e.message

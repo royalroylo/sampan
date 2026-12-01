@@ -197,20 +197,29 @@ def sign(env, keys, kid, sender_machine):
     return out
 
 
-def verify(env, keys, sender_machine):
-    """True when env's signature is valid for sender_machine under one of keys ({kid: key bytes})."""
+def verify_reason(env, keys, sender_machine):
+    """Why env's signature is not good for sender_machine under keys ({kid: key bytes}): "bad-signature" (missing, another
+    algorithm, wrong), "unknown-kid" (signed with a key this machine does not have: the sender has a newer or another
+    key file), or None when it is valid."""
     sig = env.get("sig")
-    if not isinstance(sig, dict) or sig.get("alg") != "HMAC-SHA256" or sig.get("kid") not in keys:
-        return False
+    if not isinstance(sig, dict) or sig.get("alg") != "HMAC-SHA256":
+        return "bad-signature"
+    if sig.get("kid") not in keys:
+        return "unknown-kid"
     mac = sig.get("mac")
     if not isinstance(mac, str):
-        return False
+        return "bad-signature"
     want = hmac.new(keys[sig["kid"]], canonical(signed_core(env, sender_machine)), hashlib.sha256).digest()
     try:
         got = base64.urlsafe_b64decode(mac + "=" * (-len(mac) % 4))
     except ValueError:
-        return False
-    return hmac.compare_digest(want, got)
+        return "bad-signature"
+    return None if hmac.compare_digest(want, got) else "bad-signature"
+
+
+def verify(env, keys, sender_machine):
+    """True when env's signature is valid for sender_machine under one of keys ({kid: key bytes})."""
+    return verify_reason(env, keys, sender_machine) is None
 
 
 # ---------- the envelope ----------

@@ -6,6 +6,7 @@ reading commands are free.
 """
 import fcntl
 import os
+import random
 import signal
 import threading
 import time
@@ -172,11 +173,59 @@ def build_connector(cfg, run, store, *, clock=_utcnow, transport=None, version=N
                      kid=KEY_KID if KEY_KID in keys else sorted(keys)[0], clock=clock), None
 
 
-def run_loop(cfg, run, conn, store, *, stop, once=False, wait=hp.POLL_WAIT, sleep=time.sleep, clock=_utcnow):
+BACKOFF = {  # machine state → (first wait, longest wait) in seconds between two passes that did not get anywhere
+    "active": (2, 60), "pending": (15, 60), "unknown": (15, 60), "unsupported": (300, 1800), "revoked": (600, 3600)}
+JITTER = 0.2  # each wait is moved by up to ±20%, so machines that lost the hub together do not come back together
+CREDS_CHECK_EVERY = 5  # seconds: how often a long wait looks at whether credentials.toml changed
+
+
+def retry_delay(state, failures, rng=random.random):
+    first, longest = BACKOFF.get(state, BACKOFF["unknown"])
+    base = min(longest, first * 2 ** max(0, min(failures, 12) - 1))
+    return base * (1 - JITTER + 2 * JITTER * rng())
+
+
+def credentials_watcher(cfg, clock, version):
+    """() -> a new transport when credentials.toml changed since the last call (and loads), else None. The first call only
+    notes the file as it is: the transport the daemon started with already came from it."""
+    path = remote.credentials_path(cfg)
+    seen = {"sig": None}
+
+    def sig():
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_ino, st.st_size)
+
+    seen["sig"] = sig()
+
+    def changed():
+        now = sig()
+        if now is None or now == seen["sig"]:
+            return None
+        creds = load_credentials(path)
+        if isinstance(creds, str):  # half written, or too open: wait for the next change rather than log it every time
+            seen["sig"] = now
+            return None
+        seen["sig"] = now
+        return transport_from_credentials(creds, clock=clock, version=version)
+    return changed
+
+
+def run_loop(cfg, run, conn, store, *, stop, once=False, wait=hp.POLL_WAIT, sleep=time.sleep, clock=_utcnow,
+             rng=random.random, creds_changed=None):
     """The daemon: a pass of the connector, then what the receiving side owes (advance what came in, queue its receipts and
-    replies), then the cancels; over and over. A pass with an error waits (growing, at most a minute) before the next."""
+    replies), then the cancels; over and over. A pass with an error, or a machine the hub does not serve (pending, revoked,
+    too old), waits before the next: growing, per state, with jitter. A new credentials.toml ends a wait at once and the
+    daemon talks through the new transport (the old client was revoked and the owner made another)."""
     failures, last_maintenance = 0, clock()
     while not stop.is_set():
+        if creds_changed is not None:
+            fresh = creds_changed()
+            if fresh is not None:
+                conn.use_transport(fresh)
+                failures = 0
         out = conn.tick(wait=0 if once else wait)
         try:
             remote.pump_inbound(cfg, run, store, conn, sleep=sleep, now_fn=clock)
@@ -195,7 +244,16 @@ def run_loop(cfg, run, conn, store, *, stop, once=False, wait=hp.POLL_WAIT, slee
             return out
         if out.get("error") or conn.state != "active":
             failures += 1
-            stop.wait(min(60, 2 ** min(failures, 6)) if conn.state == "active" else 15)
+            left = retry_delay(conn.state, failures, rng)
+            while left > 0 and not stop.is_set():
+                step = min(left, CREDS_CHECK_EVERY)
+                if stop.wait(step):
+                    break
+                left -= step
+                if creds_changed is not None and (fresh := creds_changed()) is not None:
+                    conn.use_transport(fresh)
+                    failures = 0
+                    break
         else:
             failures = 0
     return None
@@ -218,7 +276,8 @@ def cmd_connect(cfg, run, out, *, once=False, wait=hp.POLL_WAIT):
         signal.signal(sig, lambda *_: stop.set())
     conn.hooks.log("sampan connect 開始")
     try:
-        result = run_loop(cfg, run, conn, store, stop=stop, once=once, wait=wait)
+        result = run_loop(cfg, run, conn, store, stop=stop, once=once, wait=wait,
+                          creds_changed=None if once else credentials_watcher(cfg, _utcnow, current_version()))
     finally:
         conn.hooks.log("sampan connect 結束")
         store.close()
