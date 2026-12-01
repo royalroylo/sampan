@@ -1,0 +1,7 @@
+# The unit tests on a Linux that looks like a CI runner: /run/systemd/system exists and a systemctl is on PATH
+# (FAKE_SYSTEMCTL_RC picks its answer). Built on top of the image of Dockerfile; see run.sh.
+FROM zz-sampan-linux-img
+USER root
+RUN mkdir -p /run/systemd/system
+COPY scripts/linux-smoke/fake-systemd/systemctl /usr/local/bin/systemctl
+USER tester

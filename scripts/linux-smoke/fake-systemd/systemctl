@@ -1,0 +1,5 @@
+#!/bin/sh
+# A stand-in for the systemctl a CI runner has: the answer is FAKE_SYSTEMCTL_RC (default 1: "no user session"), so the unit
+# tests can be run on a Linux that looks like one with systemd and must not depend on what it says.
+echo "fake systemctl $*" >&2
+exit "${FAKE_SYSTEMCTL_RC:-1}"

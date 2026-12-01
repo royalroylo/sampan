@@ -7,12 +7,12 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-from unittest import mock
 
 from sampan import hubcheck, hubcmd, remote
 from sampan.connect import load_keys
 from tests import test_hub_e2e as e2e
 from tests.fakes import FakeRunner
+from tests.helpers import no_systemd
 
 BODY = "SENTINEL-BODY-7c1e please run the tests"
 SECRET = "SENTINEL-SECRET-91ab"
@@ -24,9 +24,7 @@ class LeakTest(unittest.TestCase):
 
     def setUp(self):  # noqa: D102  the exchange's own setUp, then the same answer from systemd on every host
         e2e.E2E.setUp(self)
-        p = mock.patch("sampan.service.systemd_problem", return_value="no systemd in tests")
-        p.start()
-        self.addCleanup(p.stop)
+        no_systemd(self)  # the same answer on every host
 
     def everything(self):
         """Every text a person or a file could end up with, from both machines and the hub."""

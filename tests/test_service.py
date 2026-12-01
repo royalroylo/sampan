@@ -13,7 +13,7 @@ from unittest import mock
 from sampan import cli, hubcmd, service
 from sampan.send import TERMINAL, Caller
 from tests.fakes import FakeRunner, cp
-from tests.helpers import make_env
+from tests.helpers import make_env, no_systemd
 
 SAMPAN = "/opt/tools/bin/sampan"
 SECRETS = ("client_secret", "access_client_secret", "owner.key", "SECRET-VALUE-9f3")
@@ -237,6 +237,7 @@ class CommandTest(unittest.TestCase):
 
 class CliGuardTest(unittest.TestCase):
     def setUp(self):
+        no_systemd(self)  # `connect install --print` on Linux asks whether systemd is usable
         self.cfg = make_env(Path(tempfile.mkdtemp()))
         p = mock.patch("sampan.cli.load_config", return_value=self.cfg)
         p.start()

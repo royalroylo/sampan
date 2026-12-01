@@ -97,3 +97,14 @@ def as_macos():
     p = mock.patch.object(resources, "PLATFORM", "darwin")
     p.start()
     unittest.addModuleCleanup(p.stop)
+
+
+def no_systemd(test, problem="no systemd in tests"):
+    """For a test that reaches sampan's systemd check on a Linux platform: answer it the same on every host. Without this
+    the answer is whatever the machine says: a CI runner has /run/systemd/system and a real systemctl (the strict fake runner
+    then has no rule for it, or the guard blocks the real call), a laptop and a bare container have neither."""
+    from unittest import mock
+    patch = mock.patch("sampan.service.systemd_problem", return_value=problem)
+    patch.start()
+    test.addCleanup(patch.stop)
+

@@ -16,7 +16,7 @@ from sampan.connect import write_key
 from sampan.hub.core import HubCore, Principal
 from sampan.send import TERMINAL, Caller
 from tests.fakes import FakeRunner
-from tests.helpers import make_env, register
+from tests.helpers import make_env, no_systemd, register
 from tests.hub_helpers import Clock, LocalTransport, hello_payload
 
 
@@ -89,6 +89,10 @@ class PublishTest(Case):
 
 
 class StatusTest(Case):
+    def setUp(self):
+        super().setUp()
+        no_systemd(self)
+
     def test_status_before_anything_creates_nothing(self):
         rc, out = lines(hubcmd.cmd_status, self.cfg, FakeRunner(strict=True), platform="linux")
         self.assertEqual(rc, 1)
@@ -346,9 +350,7 @@ class CliGateTest(unittest.TestCase):
         q = mock.patch("sampan.hubcheck._tmutil", return_value=None)  # never the real tmutil
         q.start()
         self.addCleanup(q.stop)
-        r = mock.patch("sampan.service.systemd_problem", return_value="no systemd in tests")
-        r.start()
-        self.addCleanup(r.stop)
+        no_systemd(self)
 
     def run_cli(self, argv, caller):
         buf = io.StringIO()

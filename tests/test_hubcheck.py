@@ -5,12 +5,11 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest import mock
 
 from sampan import doctor, hubcheck, remote, service
 from sampan.connect import write_key
 from tests.fakes import FakeRunner, cp
-from tests.helpers import make_env
+from tests.helpers import make_env, no_systemd
 
 NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
 SAMPAN = "/opt/tools/bin/sampan"
@@ -26,9 +25,7 @@ def levels(checks):
 
 class ClientTest(unittest.TestCase):
     def setUp(self):
-        p = mock.patch("sampan.service.systemd_problem", return_value="no systemd in tests")  # the same on every host
-        p.start()
-        self.addCleanup(p.stop)
+        no_systemd(self)  # the same answer on every host
         self.cfg = make_env(Path(tempfile.mkdtemp()))
         self.state = Path(self.cfg.state_dir)
         self.state.mkdir(parents=True, exist_ok=True)

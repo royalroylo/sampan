@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-01
+
+Upgrading: nothing to do; no code change, only tests, the Docker check and version references. v0.29.0 itself is not touched.
+
+### Fixed
+
+- Three tests passed on macOS and in the Docker Linux check but failed on GitHub's Ubuntu runners: a runner has `/run/systemd/system` and a real `systemctl`, so `sampan connect status` / `connect install --print` ran the systemd check, which the tests had not pinned. They now answer it themselves (`tests.helpers.no_systemd`), as do the other hub tests that reach it.
+- `scripts/linux-smoke/run.sh` also runs the unit tests where a fake `systemctl` exists (answering failure and success), so this kind of difference shows up before CI does.
+
 ## [0.29.0] - 2026-12-01
 
 Upgrading: nothing to do for a machine that does not use a hub. **Behaviour change for everyone: `actions.log` no longer holds the first line of a message.** A dispatch line now says only its length and a short hash salted with a random per-machine value (`（12 字，#a1b2c3d4）`); the salt is `log.salt` in the state directory. Older lines already written are not touched. Hub users: the operating side of the hub (0.26's first stage) is filled in; nothing changes on the wire (new optional fields only), and `hub.db` keeps its schema.
