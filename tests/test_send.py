@@ -205,6 +205,13 @@ class SubmitTest(Base):
         self.assertIn("[send]", log)
         self.assertIn(d.id, log)
 
+    def test_the_log_never_holds_the_message_text(self):
+        d = self.submit(message="sentinel-body-4f2a first line\nsecond line")
+        log = (self.cfg.state_dir / "actions.log").read_text()
+        self.assertNotIn("sentinel-body", log)
+        self.assertIn(f"派工 {d.id}", log)
+        self.assertRegex(log, r"（\d+ 字，#[0-9a-f]{8}）")
+
     def test_every_log_line_names_the_sampan_process(self):
         d = self.submit()
         self.advance(tmux_runner(), d.id)

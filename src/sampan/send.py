@@ -431,7 +431,7 @@ def submit(cfg, run, caller, to, message, *, notify, now, snapshot_fn=None, stat
     if isinstance(r, str):
         return r
     kind = f"{row.agent}，直接送" if raw else row.agent
-    _log(cfg, "send", f"派工 {r.id}：{_who(r)} → {to}（{kind}）：{_preview(message)}")
+    _log(cfg, "send", f"派工 {r.id}：{_who(r)} → {to}（{kind}） {actionlog.body_note(cfg, message)}")
     return r
 
 
@@ -570,7 +570,7 @@ def submit_batch(cfg, run, caller, names, message, *, raw, notify, now, snapshot
         return str(e)
     for d in made:
         kind = f"{d.to_agent}，直接送" if raw else d.to_agent
-        _log(cfg, "send", f"派工 {d.id}：{_who(d)} → {d.to_name}（{kind}，批次 {bid}）：{_preview(message)}")
+        _log(cfg, "send", f"派工 {d.id}：{_who(d)} → {d.to_name}（{kind}，批次 {bid}） {actionlog.body_note(cfg, message)}")
     if skipped:
         _log(cfg, "send", f"批次 {bid}：跳過 " + "、".join(f"{n}（{why}）" for n, why in skipped))
     return Batch(bid, [replace(d) for d in made], skipped)
@@ -602,7 +602,7 @@ def submit_new(cfg, caller, to, to_agent, to_profile, message, *, notify, now):
     r = _create(cfg, caller, to, to_agent, to_profile, message, "sent", now, notify=notify, strip=True, startup=True)
     if isinstance(r, str):
         return r
-    _log(cfg, "send", f"派工 {r.id}：{_who(r)} → {to}（{to_agent}，開場訊息）：{_preview(message)}")
+    _log(cfg, "send", f"派工 {r.id}：{_who(r)} → {to}（{to_agent}，開場訊息） {actionlog.body_note(cfg, message)}")
     return r
 
 

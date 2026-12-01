@@ -29,6 +29,20 @@ class ActionLogTest(unittest.TestCase):
     def lines(self):
         return actionlog.log_path(self.cfg).read_text().splitlines()
 
+    def test_body_note_gives_length_and_a_salted_hash_never_the_text(self):
+        note = actionlog.body_note(self.cfg, "secret words")
+        self.assertRegex(note, r"^（12 字，#[0-9a-f]{8}）$")
+        self.assertNotIn("secret", note)
+        self.assertEqual(note, actionlog.body_note(self.cfg, "secret words"))  # the same text, the same tag
+        self.assertNotEqual(note, actionlog.body_note(self.cfg, "secret word"))
+        salt = self.cfg.state_dir / actionlog.SALT_NAME
+        self.assertEqual(stat.S_IMODE(salt.stat().st_mode), 0o600)
+        salt.write_bytes(b"another salt....")  # a different machine: the same text does not get the same tag
+        self.assertNotEqual(note, actionlog.body_note(self.cfg, "secret words"))
+
+    def test_body_note_without_a_state_dir_still_gives_length_and_hash(self):
+        self.assertRegex(actionlog.body_note(NS(state_dir=None), "x"), r"^（1 字，#[0-9a-f]{8}）$")
+
     def test_tee_shows_and_logs_each_line_with_time_and_label(self):
         out = self.tee("plugin 存檔 x@m")
         out("✔ alice：已安裝 x")

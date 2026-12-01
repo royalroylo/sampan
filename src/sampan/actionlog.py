@@ -2,6 +2,7 @@
 one line each with the time and the action, so an earlier action's messages can be read back (the screen keeps only
 the last one). Credentials are masked (scrub); a log that can't be written never fails the action."""
 import fcntl
+import hashlib
 import os
 import re
 from datetime import datetime
@@ -23,6 +24,40 @@ _SECRETS = (
 def who(name, sid):
     """How a session is named in the log: name#<first 8 of its id>, or the bare name when it has no id."""
     return f"{name}#{ids.short(sid)}" if sid else name
+
+
+SALT_NAME = "log.salt"
+
+
+def _salt(cfg):
+    """A random per-machine salt (state dir, private), created on first use; b"" when it cannot be read or written."""
+    path = cfg.state_dir / SALT_NAME
+    try:
+        return path.read_bytes()
+    except OSError:
+        pass
+    try:
+        private_dir(path.parent)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(os.urandom(16))
+    except FileExistsError:
+        pass
+    except OSError:
+        return b""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return b""
+
+
+def body_note(cfg, text):
+    """How a message is told apart in the log without writing it: its length and a short salted hash (the salt never leaves
+    this machine, so the hash cannot be matched against guesses). The text itself never goes into a log."""
+    text = text or ""
+    salt = _salt(cfg) if getattr(cfg, "state_dir", None) is not None else b""
+    tag = hashlib.sha256(salt + text.encode("utf-8")).hexdigest()[:8]
+    return f"（{len(text)} 字，#{tag}）"
 
 
 def log_path(cfg):

@@ -17,7 +17,7 @@ machine's business.
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import dispatch, machine
+from . import actionlog, dispatch, machine
 from . import hubproto as hp
 from .connect import KEY_FILE, KEY_KID, Hooks, Rejected, load_keys
 from .deliver import compose
@@ -137,7 +137,7 @@ def submit_remote(cfg, caller, to, message, *, notify, now, store=None, raw=Fals
         store.outbox_add(env, d.id)
     except (dispatch.DispatchError, OSError) as e:
         return str(e)
-    send._log(cfg, "send", f"派工 {d.id}：{send._who(d)} → {d.to_name}（遠端）：{send._preview(text)}")
+    send._log(cfg, "send", f"派工 {d.id}：{send._who(d)} → {d.to_name}（遠端） {actionlog.body_note(cfg, text)}")
     return d
 
 
@@ -338,7 +338,7 @@ def make_deliver_local(cfg, run, store, now_fn=_utcnow, status_fn=None):
                                 "from_label": sender}})
             items.append(d)
         _track(store, d.id)
-        send._log(cfg, "hub", f"收到遠端訊息 {did}：{sender} → {row.name}：{send._preview(env.get('body') or '')}")
+        send._log(cfg, "hub", f"收到遠端訊息 {did}：{sender} → {row.name} {actionlog.body_note(cfg, env.get('body') or '')}")
         return d.id
     return deliver_local
 
