@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from sampan import cli, hubcmd, service
-from sampan.send import TERMINAL, Caller
+from sampan.send import AGENT_REFUSED, TERMINAL, Caller
 from tests.fakes import FakeRunner, cp
 from tests.helpers import make_env, no_systemd
 
@@ -255,6 +255,7 @@ class CliGuardTest(unittest.TestCase):
         for argv in (["connect", "install"], ["connect", "uninstall"], ["hub", "install"]):
             rc, text, _ = self.run_cli(argv, agent)
             self.assertEqual(rc, 2, argv)
+            self.assertIn(AGENT_REFUSED, text, argv)  # the gate refused it, not some other exit 2 (no systemd, no --print)
         rc, text, _ = self.run_cli(["connect", "install", "--print"], agent)
         self.assertEqual(rc, 0)
         rc, text, _ = self.run_cli(["hub", "install", "--print", "--user", "hubuser"], agent)
