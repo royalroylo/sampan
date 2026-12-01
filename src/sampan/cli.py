@@ -598,10 +598,21 @@ def _cmd_hub(cfg, run, args):
         if args.service and (args.action or args.once or args.print_only):
             out("❌ --service 只給 launchd／systemd 啟動常駐用，不能跟其他動作一起")
             return 2
-        # --service is what the service manager starts: it does nothing but run the daemon, and a lookup of "who runs
-        # this" that fails (ps unreadable) must not turn a restart into a refusal that KeepAlive repeats
-        acting = args.action in (None, "keygen", "install", "uninstall") and not args.service
-        acting = acting and not (args.action == "install" and args.print_only)
+        # --service is what the service manager starts: it does nothing but run the daemon. A lookup of "who runs this"
+        # that cannot be made (ps unreadable) must not turn a restart into a refusal that KeepAlive repeats; but an
+        # agent that the lookup does find is still refused, so the flag is no way around the gate for one
+        if args.service:
+            if cfg.mcp_confirm:
+                from .send import CallerUnsure, lookup_caller
+                try:
+                    found = lookup_caller(cfg, run, os.getpid())
+                except CallerUnsure:
+                    found = None
+                if found is not None and _agent_refused(cfg, found, out):
+                    return 2
+            acting = False
+        else:
+            acting = args.action in (None, "keygen", "install", "uninstall") and not (args.action == "install" and args.print_only)
     else:
         acting = args.action in ("publish", "unpublish", "serve", "approve", "revoke") or (args.action == "install" and not args.print_only)
     if acting and cfg.mcp_confirm and _agent_refused(cfg, command_caller(cfg, run, os.getpid()), out):
