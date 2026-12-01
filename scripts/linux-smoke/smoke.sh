@@ -153,6 +153,17 @@ expect "draft cleared" wait_for 10 bash -c 'tmux capture-pane -p -t c1 | grep -q
 out=$(sampan send c1 "after the draft" 2>&1); echo "$out"
 expect "an empty box takes the next message" wait_for 10 count_is 4
 
+step "sampan connect install --print / hub install --print (nothing is written, no credential in what is printed)"
+out=$(sampan connect install --print 2>&1); rc=$?; echo "$out" | head -20
+expect "connect install --print exits 0" test "$rc" = 0
+expect "it names the service program" has "connect --service" "$out"
+expect "no unit file was written" test ! -e "$HOME/.config/systemd/user/sampan-connect.service"
+out=$(sampan hub install --print --user hubuser 2>&1); rc=$?
+expect "hub install --print exits 0" test "$rc" = 0
+expect "it prints a LaunchDaemon for that user" has "<key>UserName</key>" "$out"
+out=$(sampan hub install --user hubuser 2>&1); rc=$?
+expect "hub install without --print is refused" test "$rc" = 2
+
 step "cleanup (sessions of this container only)"
 sampan stop --timeout 30 >/dev/null
 
