@@ -19,6 +19,7 @@ from .auditlog import AuditFile, clean
 
 SCHEMA_VERSION = 1
 AUTH_FAILED_WINDOW = 60  # seconds: at most one auth-failed line per window (the rest are counted)
+REFUSED_WINDOW = 300  # seconds: a refused hello (too old, name taken) gets one line per client per window
 SUPERSEDED_WINDOW = 600  # seconds: at most one poll-superseded line per machine per window
 SCHEMA = """
 CREATE TABLE machines (
@@ -185,15 +186,15 @@ class HubCore:
         if not isinstance(payload, dict):
             raise hp.ProtoError("bad-request")
         machine_id, name = payload.get("machine_id"), payload.get("name")
-        if not isinstance(machine_id, str) or not machine_id or not hp.valid_name(name):
+        if not hp.valid_machine_id(machine_id) or not hp.valid_name(name):
             raise hp.ProtoError("bad-request", "機器 id 或名稱不合規")
         lo, hi = payload.get("proto_min"), payload.get("proto_max")
         if not isinstance(lo, int) or not isinstance(hi, int) or lo > hi:
             raise hp.ProtoError("bad-request", "protocol 範圍")
         if hi < self.min_client_proto or hi < hp.PROTO_MIN or lo > hp.PROTO:
-            with self._lock:
-                self.audit(p.client_id, "hello-refused", name, f"upgrade-required (client proto {lo}-{hi})")
-                self.db.commit()
+            with self._lock:  # an allowed client can ask again and again: one line per window, the rest counted
+                self.burst(f"hello-refused:{p.client_id}", REFUSED_WINDOW, p.client_id, "hello-refused", name,
+                           f"upgrade-required (client proto {lo}-{hi})")
             if lo > hp.PROTO:
                 raise hp.ProtoError("upgrade-required", "hub 比這個客戶端舊")
             raise hp.ProtoError("upgrade-required", f"hub 最低要求協定 {self.min_client_proto}")
@@ -204,8 +205,7 @@ class HubCore:
                 if self.db.execute("SELECT COUNT(*) FROM machines WHERE state='pending'").fetchone()[0] >= self.limits.max_pending:
                     raise hp.ProtoError("rate-limited", "等核准的機器太多了：先核准或撤銷一些")
                 if self.db.execute("SELECT 1 FROM machines WHERE name=?", (name,)).fetchone():
-                    self.audit(p.client_id, "name-taken", name)
-                    self.db.commit()
+                    self.burst(f"name-taken:{p.client_id}", REFUSED_WINDOW, p.client_id, "name-taken", name)
                     raise hp.ProtoError("name-taken")
                 if self.db.execute("SELECT 1 FROM machines WHERE machine_id=?", (machine_id,)).fetchone():
                     raise hp.ProtoError("machine-mismatch", "這個機器 id 已被另一個 client 使用")
@@ -580,10 +580,19 @@ class HubCore:
             return {"name": name, "state": "revoked"}
 
     def _tombstone(self, r, reason=""):
-        tag = f"~revoked~{hashlib.sha256(r['client_id'].encode('utf-8')).hexdigest()[:10]}"  # a prefix of the id itself would repeat ("sampan-laptop", "sampan-laptop2")
+        """Rename the row's name and machine id to values nobody can register (valid_name and valid_machine_id refuse a
+        tilde), so revoking always commits and the names are free again. A hashed suffix of the client id; if a row somehow
+        holds it already, a random one."""
         note = json.dumps({"was": {"name": r["name"], "machine_id": r["machine_id"]}, "reason": clean(reason)}, ensure_ascii=False)
-        self.db.execute("UPDATE machines SET name=?, machine_id=?, note=? WHERE client_id=?",
-                        (r["name"] + tag, r["machine_id"] + tag, note, r["client_id"]))
+        tag = f"~revoked~{hashlib.sha256(r['client_id'].encode('utf-8')).hexdigest()[:10]}"
+        for _ in range(5):
+            try:
+                self.db.execute("UPDATE machines SET name=?, machine_id=?, note=? WHERE client_id=?",
+                                (r["name"] + tag, r["machine_id"] + tag, note, r["client_id"]))
+                return
+            except sqlite3.IntegrityError:
+                tag = f"~revoked~{os.urandom(5).hex()}"
+        raise hp.ProtoError("bad-request", "墓碑名稱一直撞名")
 
     def audit_log(self, limit=100):
         with self._lock:

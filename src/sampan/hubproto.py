@@ -328,9 +328,15 @@ NAME_MAX = 64
 
 
 def valid_name(text):
-    """A machine or person name: not empty, no slash, no control characters, at most NAME_MAX characters."""
+    """A machine or person name: not empty, no slash, no tilde (the hub's tombstones for revoked machines use one, so
+    nobody can register a name that is one), no control characters, at most NAME_MAX characters."""
     return (isinstance(text, str) and 0 < len(text.strip()) <= NAME_MAX and text == text.strip()
-            and "/" not in text and unsafe_name(text) is None)
+            and "/" not in text and "~" not in text and unsafe_name(text) is None)
+
+
+def valid_machine_id(text):
+    """A machine id: 1 to 64 characters, no tilde (see valid_name), nothing unsafe in a name."""
+    return isinstance(text, str) and 0 < len(text) <= 64 and "~" not in text and unsafe_name(text) is None
 
 
 def parse_target(text):

@@ -120,6 +120,42 @@ class HelloAuditTest(unittest.TestCase):
         self.assertEqual(hub.skews(), {"laptop": 420})
 
 
+class TombstoneCannotBeTakenTest(unittest.TestCase):
+    def test_nobody_can_register_a_name_or_machine_id_that_is_a_tombstone(self):
+        hub, _, _ = hub_with_machines()
+        hub.revoke("laptop")
+        tomb = hub.machines()[0]["tombstone"] if "tombstone" in hub.machines()[0] else None
+        mine = principal("mallory")
+        self.assertEqual(code_of(lambda: hub.hello(mine, hello_payload(tomb))), "bad-request")
+        self.assertEqual(code_of(lambda: hub.hello(mine, {**hello_payload("x"), "machine_id": "id-laptop~revoked~abc"})), "bad-request")
+        self.assertEqual(code_of(lambda: hub.hello(mine, {**hello_payload("x"), "machine_id": "i" * 65})), "bad-request")
+
+    def test_a_tombstone_that_would_collide_gets_a_random_suffix_and_revoke_still_commits(self):
+        hub, _, _ = hub_with_machines()
+        tag = "~revoked~" + hashlib.sha256(b"client-laptop").hexdigest()[:10]
+        hub.db.execute("INSERT INTO machines(client_id,machine_id,name,state) VALUES('c-x','id-x','laptop" + tag + "','pending')")
+        hub.db.commit()  # a row that already holds the name the tombstone would take (written behind the validation)
+        hub.revoke("laptop")
+        raw = hub.db.execute("SELECT name FROM machines WHERE client_id='client-laptop'").fetchone()[0]
+        self.assertTrue(raw.startswith("laptop~revoked~"))
+        self.assertNotEqual(raw, "laptop" + tag)
+
+
+class RefusedHelloIsNotAFloodTest(unittest.TestCase):
+    def test_a_client_that_keeps_asking_with_a_taken_name_or_an_old_version_gets_one_line_per_window(self):
+        hub, _, _ = hub_with_machines()
+        hub.set_meta("min_client_proto", 2)
+        for _ in range(40):
+            code_of(lambda: hub.hello(L, hello_payload("laptop")))
+        hub.set_meta("min_client_proto", 1)
+        mallory = principal("mallory")
+        for _ in range(40):
+            code_of(lambda: hub.hello(mallory, hello_payload("laptop") | {"machine_id": "id-m"}))
+        actions = [a["action"] for a in hub.audit_log()]
+        self.assertEqual(actions.count("hello-refused"), 1)
+        self.assertEqual(actions.count("name-taken"), 1)
+
+
 class RevokeTest(unittest.TestCase):
     def test_revoke_tombstones_the_names_and_keeps_what_they_were(self):
         hub, _, _ = hub_with_machines()
