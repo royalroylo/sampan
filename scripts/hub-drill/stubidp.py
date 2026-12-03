@@ -6,9 +6,20 @@ CLIENTS_FILE: lines `client_id secret` (read again on every request, so a drill 
 PORT_FILE: the port it listens on is written here. The secrets are never printed or logged.
 """
 import json
+import os
+import socketserver
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs
+
+
+class Server(HTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind asks the resolver for the host's full name (getfqdn), which can take many seconds on a
+        # machine whose reverse lookup is slow (a CI runner): nothing here needs that name
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
 
 
 def clients(path):
@@ -43,7 +54,10 @@ def main(clients_file, port_file):
             self.end_headers()
             self.wfile.write(body)
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
+    delay = os.environ.get("SAMPAN_DRILL_START_DELAY")  # a test slows the start down to show nothing depends on its speed
+    if delay:
+        time.sleep(float(delay))
+    server = Server(("127.0.0.1", 0), Handler)
     with open(port_file, "w", encoding="utf-8") as fh:
         fh.write(str(server.server_address[1]))
     server.serve_forever()

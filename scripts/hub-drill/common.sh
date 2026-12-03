@@ -21,13 +21,15 @@ find_python() {  # the Python sampan is installed in (its script's first line), 
     if [ -n "${SAMPAN_DRILL_PY:-}" ]; then PY=$SAMPAN_DRILL_PY; return; fi
     bin=$(command -v "$SAMPAN" 2>/dev/null) || { say "找不到 sampan（SAMPAN_BIN 可以指定）" >&2; exit 2; }
     PY=$(head -n 1 "$bin" | sed -n 's/^#!\(.*\)$/\1/p')
-    for cand in "$PY" python3; do  # the first one that can import sampan
-        if [ -x "$(command -v "$cand" 2>/dev/null)" ] && "$cand" -I -c 'import sampan' 2>/dev/null; then PY=$cand; return; fi
+    # the first one that can import sampan; -P keeps the current folder out of the search path, and PYTHONPATH (if the caller
+    # set it, e.g. PYTHONPATH=src for a checkout that is not installed) is honoured
+    for cand in "$PY" python3; do
+        if [ -x "$(command -v "$cand" 2>/dev/null)" ] && "$cand" -P -s -c 'import sampan' 2>/dev/null; then PY=$cand; return; fi
     done
     say "找不到裝了 sampan 的 Python（SAMPAN_DRILL_PY 可以指定）" >&2; exit 2
 }
 
-probe() { "$PY" -I "$DRILL_DIR/probe.py" "$@"; }
+probe() { "$PY" -P -s "$DRILL_DIR/probe.py" "$@"; }
 
 cleanup() {
     [ -n "$tmp" ] && [ -s "$tmp/hub/pid" ] && kill "$(cat "$tmp/hub/pid")" 2>/dev/null
@@ -36,6 +38,16 @@ cleanup() {
 }
 
 # ---------- the self-test world: a loopback hub (--dev), a stub token endpoint, two machines in a temp folder ----------
+
+wait_for() {  # wait_for <seconds> <what> <pid that must stay alive> <command...>: until the command succeeds, up to that long
+    limit=$1; what=$2; pid=$3; shift 3
+    waited=0
+    until "$@" 2>/dev/null; do
+        kill -0 "$pid" 2>/dev/null || { say "$what 自己結束了，沒有起來" >&2; return 1; }
+        [ "$waited" -lt $((limit * 5)) ] || { say "$what 等了 ${limit} 秒還沒起來" >&2; return 1; }
+        sleep 0.2; waited=$((waited + 1))
+    done
+}
 
 free_port() { "$PY" -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 
@@ -75,17 +87,15 @@ selftest_world() {
         printf 'client-%s %s\n' "$m" "$s" >> "$tmp/clients"
         eval "secret_$m=\$s"
     done
-    "$PY" -I "$DRILL_DIR/stubidp.py" "$tmp/clients" "$tmp/idp.port" & pids="$pids $!"
-    i=0; while [ ! -s "$tmp/idp.port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    "$PY" -I "$DRILL_DIR/stubidp.py" "$tmp/clients" "$tmp/idp.port" & idp_pid=$!; pids="$pids $idp_pid"
+    wait_for 60 "假的 token 端點" "$idp_pid" test -s "$tmp/idp.port" || exit 2
     idp_port=$(cat "$tmp/idp.port")
     hub_port=$(free_port)
-    mach hubhost sh -c 'echo $$ > "$0"; exec "$@"' "$tmp/hub/pid" "$SAMPAN" hub serve --dev --listen "127.0.0.1:$hub_port" \
+    mach hubhost sh -c 'echo $$ > "$0"; sleep "${SAMPAN_DRILL_START_DELAY:-0}"; exec "$@"' "$tmp/hub/pid" "$SAMPAN" hub serve --dev --listen "127.0.0.1:$hub_port" \
         --db "$tmp/hub/hub.db" >"$tmp/hub/out.log" 2>&1 &
-    pids="$pids $!"
-    i=0; until "$PY" -I -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:$hub_port/health', timeout=1)" 2>/dev/null; do
-        sleep 0.2; i=$((i + 1))
-        [ $i -lt 50 ] || { say "hub 沒有起來：$(tail -n 3 "$tmp/hub/out.log")" >&2; exit 2; }
-    done
+    hub_pid=$!; pids="$pids $hub_pid"
+    wait_for 60 "hub" "$hub_pid" "$PY" -I -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$hub_port/health', timeout=1)" \
+        || { say "hub 的輸出：$(tail -n 3 "$tmp/hub/out.log" 2>/dev/null)" >&2; exit 2; }
     mach laptop "$SAMPAN" machine --name laptop >/dev/null
     mach desktop "$SAMPAN" machine --name desktop >/dev/null
     mach laptop "$SAMPAN" connect keygen >/dev/null

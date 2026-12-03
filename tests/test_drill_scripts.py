@@ -14,7 +14,7 @@ DRILL = Path(__file__).resolve().parent.parent / "scripts" / "hub-drill"
 SRC = Path(__file__).resolve().parent.parent / "src"
 
 
-def run_drill(test, name, extra=()):
+def run_drill(test, name, extra=(), env_extra=None):
     home = Path(tempfile.mkdtemp())
     test.addCleanup(shutil.rmtree, home, True)
     tmpdir = Path(tempfile.mkdtemp())
@@ -23,15 +23,15 @@ def run_drill(test, name, extra=()):
     wrapper.write_text(f'#!/bin/sh\nPYTHONPATH="{SRC}" exec "{sys.executable}" -m sampan "$@"\n')
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "TMPDIR": str(tmpdir), "SAMPAN_BIN": str(wrapper),
-           "SAMPAN_DRILL_PY": sys.executable, "PYTHONPATH": str(SRC)}
+           "SAMPAN_DRILL_PY": sys.executable, "PYTHONPATH": str(SRC), **(env_extra or {})}
     done = subprocess.run(["sh", str(DRILL / name), "--self-test", *extra], env=env, capture_output=True, text=True, timeout=240,
                           stdin=subprocess.DEVNULL)
     return done, home, tmpdir
 
 
 class DrillTest(unittest.TestCase):
-    def check(self, name, must_say):
-        done, home, tmpdir = run_drill(self, name)
+    def check(self, name, must_say, env_extra=None):
+        done, home, tmpdir = run_drill(self, name, env_extra=env_extra)
         text = done.stdout + done.stderr
         self.assertEqual(done.returncode, 0, text)
         self.assertIn("演練通過", done.stdout)
@@ -49,6 +49,10 @@ class DrillTest(unittest.TestCase):
 
     def test_the_rotate_drill_passes_including_the_unknown_kid_mistake(self):
         self.check("rotate.sh", ["desktop 丟掉它：unknown-kid", "退役後 laptop → desktop 仍通", "兩台都只剩 k2"])
+
+    def test_a_slow_start_of_the_stub_and_the_hub_is_waited_for_not_raced(self):
+        # the fake token endpoint and the hub each start 4 seconds late (a CI runner is slow, and its resolver can be slower)
+        self.check("revoke.sh", ["重新登記後 laptop → desktop 又送得到"], env_extra={"SAMPAN_DRILL_START_DELAY": "4"})
 
     def test_the_scripts_refuse_without_a_mode(self):
         for name in ("revoke.sh", "rotate.sh"):
@@ -72,13 +76,17 @@ class StubIdpTest(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)
         (d / "clients").write_text("client-a s3cret\n")
-        proc = sp.Popen([sys.executable, "-I", str(DRILL / "stubidp.py"), str(d / "clients"), str(d / "port")])
+        proc = sp.Popen([sys.executable, "-I", str(DRILL / "stubidp.py"), str(d / "clients"), str(d / "port")],
+                        env={**os.environ, "SAMPAN_DRILL_START_DELAY": "2"})
         self.addCleanup(proc.wait)
         self.addCleanup(proc.terminate)
-        for _ in range(50):
+        for _ in range(600):  # up to a minute: a slow runner must not decide this test
             if (d / "port").exists() and (d / "port").read_text():
                 break
+            self.assertIsNone(proc.poll(), "the stub exited before it listened")
             time.sleep(0.1)
+        else:
+            self.fail("the stub did not write its port in a minute")
         url = f"http://127.0.0.1:{(d / 'port').read_text()}/token"
 
         def call(secret):
