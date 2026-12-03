@@ -43,12 +43,13 @@ class KeyTest(Case):
         path = remote.key_path(self.cfg)
         self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
         self.assertEqual(oct(os.stat(path.parent).st_mode & 0o777), "0o700")
-        line = path.read_text().strip()
+        line = path.read_text().strip().splitlines()[-1]
         self.assertIn(line, self.lines)
         self.assertTrue(line.startswith("k1:"))
+        self.assertTrue(path.read_text().startswith("# created="))
         o = self.out()
         self.assertEqual(hubcmd.cmd_keygen(self.cfg, o), 2)  # never overwrites
-        self.assertEqual(path.read_text().strip(), line)
+        self.assertEqual(path.read_text().strip().splitlines()[-1], line)
         self.assertNotIn(line, self.lines)
 
 

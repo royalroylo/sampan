@@ -64,8 +64,12 @@ def build_parser():
     rc.add_argument("--dry-run", action="store_true", help="只列出會校正與略過的，不按任何鍵")
     rc.add_argument("--yes", action="store_true", help="--all／--profile 時不問確認")
     cn = sub.add_parser("connect", help="這台機器連 hub，跟自己其他機器的 session 互傳訊息（常駐；也有 keygen、status）")
-    cn.add_argument("action", nargs="?", choices=("keygen", "status", "install", "uninstall"),
-                    help="keygen：建立 owner key；status：看這台機器的 hub 狀態；install／uninstall：裝上或移除常駐服務；不給＝連 hub 常駐")
+    cn.add_argument("action", nargs="?", choices=("keygen", "keys", "status", "install", "uninstall"),
+                    help="keygen：建立 owner key（--rotate：加下一把）；keys：列金鑰，keys use／retire <kid> 換簽章用的或移除舊的；"
+                         "status：看這台機器的 hub 狀態；install／uninstall：裝上或移除常駐服務；不給＝連 hub 常駐")
+    cn.add_argument("keys_args", nargs="*", help="keys：use <kid> 或 retire <kid>")
+    cn.add_argument("--rotate", action="store_true", help="keygen：在現有的 owner key 檔加下一把（k2…），不改現在簽章用的")
+    cn.add_argument("--force", action="store_true", help="keys retire：最近還驗過用它簽的信封也移除")
     cn.add_argument("--once", action="store_true", help="只做一輪（除錯用）")
     cn.add_argument("--service", action="store_true", help="給 launchd／systemd 啟動用：常駐連 hub（不查是誰在執行；其他情況請不帶）")
     cn.add_argument("--print", dest="print_only", action="store_true", help="install：只印出會寫的檔與會跑的指令，什麼都不做")
@@ -614,14 +618,18 @@ def _cmd_hub(cfg, run, args):
                     return 2
             acting = False
         else:
-            acting = args.action in (None, "keygen", "install", "uninstall") and not (args.action == "install" and args.print_only)
+            acting = (args.action in (None, "keygen", "install", "uninstall") or (args.action == "keys" and bool(args.keys_args))) \
+                and not (args.action == "install" and args.print_only)
     else:
         acting = args.action in ("publish", "unpublish", "serve", "approve", "revoke") or (args.action == "install" and not args.print_only)
     if acting and cfg.mcp_confirm and _agent_refused(cfg, command_caller(cfg, run, os.getpid()), out):
         return 2
     if args.cmd == "connect":
         if args.action == "keygen":
-            return hubcmd.cmd_keygen(cfg, out)
+            return hubcmd.cmd_keygen(cfg, out, rotate=args.rotate)
+        if args.action == "keys":
+            sub, kid = (args.keys_args + [None, None])[:2]
+            return hubcmd.cmd_keys(cfg, out, sub, kid, force=args.force, yes=args.yes)
         if args.action == "status":
             return hubcmd.cmd_status(cfg, run, out)
         if args.action in ("install", "uninstall"):

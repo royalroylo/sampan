@@ -16,7 +16,7 @@ The hub is a relay: every machine connects to it (HTTPS long polling), so no mac
 ## Setup
 
 **Every machine:**
-1. On the first one: `sampan connect keygen`. It creates `~/.config/sampan/hub/owner.key` (mode 600) and prints one line; put that line in the same place on your other machines your own way (not in a chat, a memory or the hub), mode 600.
+1. On the first one: `sampan connect keygen`. It creates `~/.config/sampan/hub/owner.key` (mode 600, with a `# created=date` line above the key) and prints one line; put that line in the same place on your other machines your own way (not in a chat, a memory or the hub), mode 600.
 2. Create `~/.config/sampan/hub/credentials.toml` (mode 600, or sampan refuses it):
    ```toml
    hub_url = "https://hub.example.com"
@@ -26,6 +26,9 @@ The hub is a relay: every machine connects to it (HTTPS long polling), so no mac
    # optional: this machine's service token when a Cloudflare Access sits in front
    access_client_id = "…"
    access_client_secret = "…"
+   # optional: expiry dates (YYYY-MM-DD). sampan cannot know when an outside secret expires; doctor reminds you only for dates you fill in
+   client_secret_expires = "2027-06-30"
+   access_secret_expires = "2027-06-30"
    ```
    Keep the credentials out of environment variables and launchd plists.
 3. `sampan hub publish <session> [--as alias]`: **no session is visible to other machines by default**; publish explicitly.
@@ -70,7 +73,15 @@ The hub is a relay: every machine connects to it (HTTPS long polling), so no mac
 - A machine that has asked for **nothing for 2 minutes** looks offline: `sampan hub machines`, `sampan hub peers` (and MCP `list_sessions` with `remote`) show it; messages queue as before, 7 days at most. While the hub cannot be reached `dispatch_result` shows "waiting to be sent".
 - A client that was revoked, is waiting for approval or is too old no longer asks the hub every 15 seconds: each state backs off on its own (pending 15→60 s, incompatible 5→30 min, revoked 10→60 min, ±20% jitter) and the log gets one line per change of state; a changed `credentials.toml` makes it try again at once.
 
-**The allowed list, and a hub that stays up**: `sampan hub serve --clients-file <file>`: one OAuth client id per line (`#` starts a comment), the file must be mode 600, **a change takes effect without a restart**; when the file cannot be read the last good list stays (it never opens up). It can be combined with `--client`. `sampan hub install --print --user <hub user> [--clients-file …]` only prints a LaunchDaemon (nothing written, no root needed); putting it in `/Library/LaunchDaemons` and `launchctl bootstrap system …` is for someone with the rights. The admin commands (`approve`, `revoke`, `audit`, `status --host`) open the hub's database directly: run them as `sudo -u <hub user> sampan hub …`, and **do not give sudoers `NOPASSWD`**, or an agent under the same account can run them too.
+**The allowed list, and a hub that stays up**: `sampan hub serve --clients-file <file>`: one OAuth client id per line (`#` starts a comment), the file must be mode 600, **a change takes effect without a restart**; when the file cannot be read the last good list stays (it never opens up). It can be combined with `--client`. `sampan hub install --print --user <hub user> [--clients-file …]` only prints a LaunchDaemon (nothing written, no root needed); putting it in `/Library/LaunchDaemons` and `launchctl bootstrap system …` is for someone with the rights. The admin commands (`approve`, `revoke`, `audit`, `status --host`) open the hub's database directly: run them as the hub user with a clean environment and the full path of the program:
+
+```sh
+sudo -u <hub user> env -i HOME=<hub home> PATH=/usr/bin:/bin <hub home>/.local/bin/sampan hub approve <name> --code <verification code>
+```
+
+`approve` always needs `--code` (the code that machine's `sampan connect` printed; approve only when it matches what `hub machines` lists). **Do not give sudoers `NOPASSWD`**, or an agent under the same account can run them too.
+
+**A general warning (when the package manager on the hub host belongs to the user the agents run as)**: if Homebrew or another package manager on the hub host is owned by the agents' user, that user can replace programs the hub runs. When installing the hub: use a uv owned by root (not one the agents' user owns), set `UV_PYTHON_PREFERENCE=only-managed`, keep `PATH` to system directories (`/usr/bin:/bin:/usr/sbin:/sbin`), and check that the commit SHA of the tag you install is the one shown on the release page. The plist `sampan hub install --print` prints also has only system directories in `PATH`.
 
 **When something is down** (symptom → what to look at → recovery)
 | What is down | Symptom | Recovery order |
@@ -80,3 +91,31 @@ The hub is a relay: every machine connects to it (HTTPS long polling), so no mac
 | the identity provider | clients cannot get a token, or get 401; a token already held lasts 15 minutes at most | bring the provider back; the hub keeps its cached keys for up to 24 hours |
 | the hub host (power loss, reboot) | every machine is out of reach; FileVault needs someone to unlock | after unlocking the LaunchDaemon starts by itself; plan reboots with `fdesetup authrestart`; expired messages are not resent |
 | this machine's `sampan connect` | `sampan doctor`: not running / service not loaded | `sampan connect install` to load it again, then read `connect.err.log` |
+
+## Key rotation and drills (0.30)
+
+Two kinds of "key" are different: the **owner key** (the HMAC key that signs envelopes; the hub never sees it) is something sampan can rotate itself; the **OAuth client secret and the Access service token** live at the identity provider and the reverse proxy, and sampan can neither change them nor should, it only reminds you.
+
+**The owner key file**: one `kid:key` per line, `#` starts a comment; a `# created=YYYY-MM-DD` line right above a key is its creation date (an older file without one has an unknown age, and `doctor` only asks you to add the date). **Which key this machine signs with** is kept in `remote.db`, not in the file (so copying the file between machines never changes a machine's choice); until one is chosen it is `k1`, or the first in sort order when there is no `k1`. Every key in the file is accepted when verifying.
+
+**Commands** (you run them yourself; an agent is refused, which guards against accidents and is not a security boundary):
+- `sampan connect keygen --rotate`: adds the next key (`k2`…) to the existing file and **does not change what this machine signs with**; it prints the two lines to copy to your other machines (the date and the key). That is the only place the key appears in clear text, and it is written to no log.
+- `sampan connect keys`: lists each kid with its creation date and age, which one signs, and when this machine last signed and last verified with it (times only, never keys).
+- `sampan connect keys use <kid>`: this machine signs with that key from now on (it asks whether all your other machines have it; with no terminal add `--yes`). A running `sampan connect` switches on its next pass, no restart.
+- `sampan connect keys retire <kid>`: removes it from the file. It refuses the key that signs, the last key, and a key **whose signed envelopes were verified here in the last 16 days** (16 days is the longest an envelope can be in flight); `--force` only when you are sure.
+
+**The order**
+1. On one machine run `sampan connect keygen --rotate` to get `k2`.
+2. Add those two lines to every machine's `owner.key` your own way (not through the hub, not in a chat or a memory), mode 600. **Now every machine accepts both keys and still signs with `k1`**, so nothing is dropped; a running `sampan connect` rereads the file when it changes.
+3. On every machine: `sampan connect keys use k2`.
+4. After 16 days (the old envelopes have expired), on every machine: `sampan connect keys retire k1`.
+
+**If `use k2` comes too early** (the other machine does not have `k2` yet): it drops those envelopes and answers with the reason **`unknown-kid`**; the sender's `dispatch_result` and the client log show "the other side does not have the new key yet". Add `k2` there and what is sent afterwards goes through; the ones already dropped have to be sent again.
+
+**A key that may have been stolen (emergency rotation)**: run `keygen --rotate` on a clean machine, put it on every **trusted** machine, `keys use k2` on each, then retire at once: `keys retire k1 --force` (envelopes still in flight are dropped, and that is accepted). Also `sampan hub revoke` the stolen machine.
+
+**Reminders**: `doctor` warns when an owner key is 150 days old and calls it an error at 180 (a reminder only, nothing is blocked); the `client_secret_expires` and `access_secret_expires` dates in `credentials.toml` warn within 30 days and are errors once past. A date you did not fill in is not checked: sampan does not guess. Only dates are printed, never a secret.
+
+**The drill scripts** (`scripts/hub-drill/`, sh and the standard library only):
+- `revoke.sh --self-test`, `rotate.sh --self-test`: start a throwaway hub (`--dev`), a fake token endpoint and two machines in a temp folder and walk the whole revoke / re-register or rotation (including the mistake of `use` too early); exit 0 means it passed; they touch no real config, registry, tmux or service.
+- `revoke.sh --real <machine name>`, `rotate.sh --real`: for a machine pair made for drills. You do the steps on the hub host and at the identity provider; the script only runs read-only checks before and after (the hello result and how long it took, `connect status`, `connect keys`) and reminds you which audit events to look at on the hub host.

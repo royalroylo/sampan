@@ -29,19 +29,100 @@ def _utcnow():
 
 # ---------- this machine ----------
 
-def cmd_keygen(cfg, out):
-    """Make the owner key (the one every machine of the owner shares) and say what to do with it."""
+def cmd_keygen(cfg, out, *, rotate=False, today=None):
+    """Make the owner key (the one every machine of the owner shares) and say what to do with it. --rotate adds the next
+    key (k2 after k1) to the file instead; the key this machine signs with does not change."""
+    from . import keyring
     path = remote.key_path(cfg)
+    today = today or keyring.today_utc()
+    if rotate:
+        if not load_keys(path):
+            out(f"❌ 還沒有 owner key（{path}）：先 sampan connect keygen（輪替是在已有的金鑰上加下一把）")
+            return 2
+        if (p := file_problem(path)):
+            out(f"❌ {p}")
+            return 2
+        kid, block = keyring.add_key(path, today)
+        out(f"✔ 已在 {path} 加上 {kid}（這台機器簽章仍用原來那把）")
+        out("把下面兩行用你自己的方式（不要經過 hub、不要貼進對話或記憶）加到你其他每台機器的同一個檔案，權限 600：")
+        for line in block.splitlines():
+            out(line)
+        out(f"每台機器都放好之後，在每台跑 sampan connect keys use {kid}；舊信封過期（{keyring.RETIRE_SAFE_DAYS} 天）後，"
+            "每台再 sampan connect keys retire <舊的>。sampan connect keys 看目前狀況。")
+        return 0
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
-        line = write_key(path)
+        line = write_key(path, created=today)
     except FileExistsError:
-        out(f"❌ 已經有 {path}，不覆蓋。要在這台用同一把金鑰，把另一台的那一行貼進這個檔案（權限 600）")
+        out(f"❌ 已經有 {path}，不覆蓋。要在這台用同一把金鑰，把另一台的那一行貼進這個檔案（權限 600）；要換一把用 sampan connect keygen --rotate")
         return 2
     out(f"✔ 已建立 {path}（權限 600）")
     out("把下面這一行用你自己的方式（不要經過 hub、不要貼進對話或記憶）放到你其他每台機器的同一個位置，權限 600：")
     out(line)
     return 0
+
+
+def cmd_keys(cfg, out, sub=None, kid=None, *, force=False, yes=False, now=None, stdin_tty=None):
+    """sampan connect keys [use <kid> | retire <kid>]: the keys in the owner key file (never their values), which one this
+    machine signs with, and when each was last used here. `use` and `retire` change this machine only."""
+    import sys
+
+    from . import keyring
+    path = remote.key_path(cfg)
+    keys = load_keys(path)
+    now = now or _utcnow()
+    if not keys:
+        out(f"❌ 沒有 owner key（{path}）：sampan connect keygen")
+        return 2
+    if (p := file_problem(path)):
+        out(f"❌ {p}")
+        return 2
+    store = remote.open_store(cfg)
+    try:
+        current = keyring.current_kid(path, store)
+        if sub is None:
+            created = dict(keyring.entries(path))
+            out(f"owner key：{path}")
+            for k, _ in keyring.entries(path):
+                made = created.get(k)
+                age = f"{keyring.age_days(made, now.date())} 天前" if made else "建立日期不明（在那一行上面加 # created=YYYY-MM-DD）"
+                signed, verified = keyring.last_used(store, k, "signed"), keyring.last_used(store, k, "verified")
+                out(f"  {k}{'（簽章用）' if k == current else ''}　建立 {made.isoformat() if made else '-'}（{age}）"
+                    f"　最近簽章 {hp.iso(signed) if signed else '-'}　最近驗章 {hp.iso(verified) if verified else '-'}")
+            return 0
+        if kid is None or sub not in ("use", "retire"):
+            out("❌ 用法：sampan connect keys [use <kid> | retire <kid>]")
+            return 2
+        if kid not in keys:
+            out(f"❌ 檔案裡沒有 {kid}（有：{'、'.join(sorted(keys))}）")
+            return 2
+        if sub == "use":
+            if kid == current:
+                out(f"{kid} 已經是這台機器簽章用的")
+                return 0
+            if not yes:
+                tty = sys.stdin.isatty() and sys.stdout.isatty() if stdin_tty is None else stdin_tty
+                if not tty:
+                    out("❌ 要在終端機確認（沒有終端機時要加 --yes）")
+                    return 2
+                out(f"換成 {kid} 簽章之後，還沒有 {kid} 的機器會丟掉這台寄出的信封（unknown-kid）。")
+                if input(f"你其他每台機器都已經放好 {kid} 了嗎？(y/N) ").strip().lower() not in ("y", "yes"):
+                    out("已取消")
+                    return 0
+            store.put(keyring.SIGN_KEY, kid)
+            actionlog.append(cfg, "hub", [f"簽章金鑰改用 {kid}"])
+            out(f"✔ 這台機器之後用 {kid} 簽章（執行中的 sampan connect 下一輪就會換）")
+            return 0
+        problem = keyring.retire_problem(store, path, kid, now, force=force)
+        if problem:
+            out(f"❌ {problem}")
+            return 2
+        keyring.remove_key(path, kid)
+        actionlog.append(cfg, "hub", [f"移除金鑰 {kid}"])
+        out(f"✔ 已從 {path} 移除 {kid}")
+        return 0
+    finally:
+        store.close()
 
 
 def cmd_publish(cfg, out, session, alias=""):
@@ -149,9 +230,9 @@ def cmd_service(cfg, run, out, action, *, print_only=False, yes=False, platform=
     platform = "darwin" if platform == "darwin" else "linux"
     env = {k: os.environ[k] for k in ("SAMPAN_CONFIG", "SAMPAN_STATE_DIR") if k in os.environ}
     pl = service.plan(platform, cfg.home, cfg.state_dir, current_sampan(), env=env)
-    if pl.kind == "systemd":
+    if pl.kind == "systemd" and not print_only:  # --print only shows: it needs no answer from systemctl
         problem = service.systemd_problem(run)
-        if problem and not print_only:
+        if problem:
             out(f"❌ {problem}")
             return 2
     install = action == "install"
@@ -213,6 +294,11 @@ def cmd_hub_install(cfg, args, out):
     if not user or not all(c.isalnum() or c in "_-." for c in user):
         out("❌ 要用 --user 給 hub 專屬 OS 使用者的名稱（英數、底線、減號）")
         return 2
+    missing = [flag for flag, key in (("--issuer", "issuer"), ("--audience", "audience"), ("--jwks-url", "jwks_url"))
+               if not getattr(args, key, None)]
+    if missing:
+        out(f"❌ 缺 {'、'.join(missing)}：hub serve 沒有這些起不來，不印一份啟動就退出的 plist")
+        return 2
     listen = getattr(args, "listen", None) or "127.0.0.1:8787"
     host = listen.rpartition(":")[0].strip("[]")
     if host not in ("127.0.0.1", "::1", "localhost"):
@@ -234,7 +320,9 @@ def cmd_hub_install(cfg, args, out):
     out(f"#   sudo launchctl bootstrap system /Library/LaunchDaemons/{service.HUB_LABEL}.plist")
     out(f"# 資料夾 {state} 要先由 {user} 建好（權限 700），hub 的資料庫與稽核檔都在裡面；憑證不放在這個 plist。")
     out("# 重開機後：LaunchDaemon 在登入前就會起來（FileVault 解鎖之後）；計畫性重開機用 sudo fdesetup authrestart。")
-    out("# 管理指令（approve／revoke…）用 sudo -u " + user + " sampan hub …；sudoers 不要設 NOPASSWD，否則同一帳號底下的 agent 也能跑。")
+    home = f"/Users/{user}" if sys.platform == "darwin" else f"/home/{user}"
+    out(f"# 管理指令（approve／revoke…）：sudo -u {user} env -i HOME={home} PATH=/usr/bin:/bin {home}/.local/bin/sampan hub …（approve 要 --code）；")
+    out("# sudoers 不要設 NOPASSWD，否則同一帳號底下的 agent 也能跑。")
     return 0
 
 
@@ -280,7 +368,7 @@ def build_connector(cfg, run, store, *, clock=_utcnow, transport=None, version=N
         actionlog.append(cfg, "hub", [line])
     hooks = remote.make_hooks(cfg, run, store, log=log, now_fn=clock, **({"status_fn": status_fn} if status_fn else {}))
     return Connector(store, transport, hooks, machine_id=own.id, machine_name=own.name, version=version, keys=keys,
-                     kid=KEY_KID if KEY_KID in keys else sorted(keys)[0], clock=clock), None
+                     kid=KEY_KID if KEY_KID in keys else sorted(keys)[0], clock=clock, key_path=remote.key_path(cfg)), None
 
 
 BACKOFF = {  # machine state → (first wait, longest wait) in seconds between two passes that did not get anywhere

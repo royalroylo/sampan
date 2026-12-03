@@ -203,6 +203,18 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(self.run_cmd("uninstall", run, yes=True), 0)
         self.assertIn("沒有安裝過", "\n".join(self.out))
 
+    def test_print_on_linux_does_not_ask_systemctl_and_install_still_does(self):
+        for print_only, asked in ((True, 0), (False, 1)):
+            with mock.patch("sampan.service.systemd_problem", return_value="沒有在跑 systemd") as probe:
+                out = []
+                rc = hubcmd.cmd_service(self.cfg, FakeRunner(strict=True), out.append, "install", platform="linux",
+                                        print_only=print_only, yes=True)
+            self.assertEqual(probe.call_count, asked, print_only)
+            self.assertEqual(rc, 0 if print_only else 2)
+            if print_only:
+                self.assertIn("systemctl --user", "\n".join(out))
+                self.assertNotIn("沒有在跑 systemd", "\n".join(out))
+
     def test_a_linux_box_without_systemd_gets_the_reason_and_nothing_is_written(self):
         run = FakeRunner(strict=True)
         with mock.patch("sampan.service.systemd_problem", return_value="沒有在跑 systemd"):
@@ -213,8 +225,8 @@ class CommandTest(unittest.TestCase):
         self.assertFalse((self.cfg.home / ".config").exists())
 
     def test_hub_install_passes_the_database_and_takes_a_bracketed_loopback(self):
-        args = SimpleNamespace(print_only=True, user="hubuser", listen="[::1]:8787", issuer=None, audience=None, jwks_url=None,
-                               clients_file=None, db="/srv/hub/hub.db")
+        args = SimpleNamespace(print_only=True, user="hubuser", listen="[::1]:8787", issuer="https://idp.example.com", audience="hub",
+                               jwks_url="https://idp.example.com/certs", clients_file=None, db="/srv/hub/hub.db")
         out = []
         self.assertEqual(hubcmd.cmd_hub_install(self.cfg, args, out.append), 0)
         text = "\n".join(out)
@@ -233,6 +245,33 @@ class CommandTest(unittest.TestCase):
         for flags in ({"print_only": False}, {"user": None}, {"user": "a b"}, {"listen": "0.0.0.0:8787"}):
             bad, out = SimpleNamespace(**{**vars(args), **flags}), []
             self.assertEqual(hubcmd.cmd_hub_install(self.cfg, bad, out.append), 2, flags)
+
+    def test_hub_install_without_issuer_audience_or_jwks_url_prints_no_plist(self):
+        args = SimpleNamespace(print_only=True, user="hubuser", listen=None, issuer="https://idp.example.com", audience="hub",
+                               jwks_url="https://idp.example.com/certs", clients_file=None, db=None)
+        for flag, key in (("--issuer", "issuer"), ("--audience", "audience"), ("--jwks-url", "jwks_url")):
+            bad, out = SimpleNamespace(**{**vars(args), key: None}), []
+            self.assertEqual(hubcmd.cmd_hub_install(self.cfg, bad, out.append), 2, key)
+            self.assertIn(flag, "\n".join(out))
+            self.assertNotIn("<plist", "\n".join(out))
+        both = SimpleNamespace(**{**vars(args), "issuer": None, "audience": None})
+        out = []
+        self.assertEqual(hubcmd.cmd_hub_install(self.cfg, both, out.append), 2)
+        self.assertIn("--issuer", "\n".join(out))
+        self.assertIn("--audience", "\n".join(out))
+
+    def test_the_hub_plist_path_is_the_system_paths_only(self):
+        import plistlib
+        out = []
+        args = SimpleNamespace(print_only=True, user="hubuser", listen=None, issuer="https://idp.example.com", audience="hub",
+                               jwks_url="https://idp.example.com/certs", clients_file=None, db=None)
+        self.assertEqual(hubcmd.cmd_hub_install(self.cfg, args, out.append), 0)
+        text = "\n".join(out)
+        plist = plistlib.loads(text[:text.index("</plist>") + len("</plist>")].encode())
+        path = plist["EnvironmentVariables"]["PATH"]
+        self.assertNotIn("/opt/homebrew", path)
+        self.assertNotIn("/usr/local", path)
+        self.assertEqual(path.split(":"), ["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
 
 
 class CliGuardTest(unittest.TestCase):
@@ -258,7 +297,8 @@ class CliGuardTest(unittest.TestCase):
             self.assertIn(AGENT_REFUSED, text, argv)  # the gate refused it, not some other exit 2 (no systemd, no --print)
         rc, text, _ = self.run_cli(["connect", "install", "--print"], agent)
         self.assertEqual(rc, 0)
-        rc, text, _ = self.run_cli(["hub", "install", "--print", "--user", "hubuser"], agent)
+        rc, text, _ = self.run_cli(["hub", "install", "--print", "--user", "hubuser", "--issuer", "https://idp.example.com",
+                                     "--audience", "hub", "--jwks-url", "https://idp.example.com/certs"], agent)
         self.assertEqual(rc, 0)
         self.assertFalse((self.cfg.home / "Library").exists())
 

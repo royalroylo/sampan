@@ -181,7 +181,7 @@ def hub_plist_text(sampan_path, state_dir, user, listen, extra_args):
         "Label": HUB_LABEL,
         "UserName": user,
         "ProgramArguments": [str(sampan_path), "hub", "serve", "--listen", listen, *extra_args],
-        "EnvironmentVariables": {"PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "LANG": "en_US.UTF-8"},
+        "EnvironmentVariables": {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"},
         "RunAtLoad": True,
         "KeepAlive": True,
         "ThrottleInterval": THROTTLE,

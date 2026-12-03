@@ -45,7 +45,7 @@ scripts/linux-smoke/run.sh [git-ref]
 
 Needs Docker. It builds images from a `git archive` of the ref (default `HEAD`, so commit first; nothing on your machine is mounted)
 and runs, inside containers named `zz-sampan-linux-*`: the unit tests on Python 3.11, 3.12 and 3.13, and once more on 3.13 where `/run/systemd/system` and a (fake) `systemctl` exist, answering failure and success, because a CI runner has a real one and a laptop or bare container has none: a test that reaches the systemd check must pin its answer (`tests.helpers.no_systemd`); the live smoke
-(`smoke.sh`: a real tmux with fake `claude`/`codex` in `scripts/linux-smoke/fake-bin/`: init, new, save, stop, restore, ui);
+(`smoke.sh`: a real tmux with fake `claude`/`codex` in `scripts/linux-smoke/fake-bin/`: init, new, save, stop, restore, ui, and the two hub drills `scripts/hub-drill/*.sh --self-test`, which also run as unit tests in `tests/test_drill_scripts.py`);
 and the installer test (`install-test.sh` on a bare Ubuntu 24.04 where `/bin/sh` is dash: `install.sh` has to bring uv, tmux,
 ps, lsof and git itself, plus shellcheck and the "claude missing" / rerun / no-terminal cases). The GitHub repo may be private,
 so the installer test points `SAMPAN_INSTALL_SPEC` at the local copy and runs `sampan init --yes` (defaults) with a file standing in for the terminal through

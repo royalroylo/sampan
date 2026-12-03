@@ -23,6 +23,10 @@ DOWN_FAIL = timedelta(minutes=60)  # and an error from here
 SKEW_WARN = hp.SKEW_WARN
 SKEW_FAIL = hp.SKEW_REJECT
 STUCK_AFTER = timedelta(hours=1)  # an envelope still waiting after this long
+KEY_WARN_DAYS = 150  # an owner key this old is a reminder to rotate it ...
+KEY_FAIL_DAYS = 180  # ... and this old an error (a reminder only: nothing is blocked)
+SECRET_WARN_DAYS = 30  # days before an OAuth client secret or Access token expires that the reminder starts
+EXPIRY_FIELDS = (("client_secret_expires", "OAuth client secret"), ("access_secret_expires", "Access service token"))
 SYNC_HINTS = ("Mobile Documents", "Dropbox", "Google Drive", "GoogleDrive", "OneDrive", "iCloud", "CloudStorage", "Nextcloud")
 
 
@@ -189,6 +193,8 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
         out.append(("ok", f"上次成功連上 hub：{hp.iso(last_ok)}", ""))
     elif machine_state is None and not out_has_fail(out):
         out.append(("info", "還沒連過 hub", ""))
+    # --- ages and expiry dates
+    out.extend(expiry_checks(cfg, state, now))
     # --- the clock
     skew = state.get("clock_skew_s")
     try:
@@ -206,6 +212,51 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
             out.append(("warn", text + "（超過 5 分鐘）", "校正系統時間（開網路校時）"))
         else:
             out.append(("ok", f"時鐘和 hub 只差 {int(gap.total_seconds())} 秒", ""))
+    return out
+
+
+def expiry_checks(cfg, state, now):
+    """Reminders about age: the owner key's, and the dates the owner wrote in credentials.toml for the OAuth client secret and
+    the Access service token (sampan cannot know those; without a date nothing is said and nothing is guessed)."""
+    from . import keyring
+    from .connect import load_keys
+    from .hubhttp import load_credentials
+    out, today = [], now.date()
+    key = remote.key_path(cfg)
+    keys = load_keys(key)
+    if keys:
+        chosen = state.get(keyring.SIGN_KEY)
+        kid = chosen if chosen in keys else keyring.default_kid(keys)
+        made = dict(keyring.entries(key)).get(kid)
+        if made is None:
+            out.append(("info", f"owner key {kid} 的建立日期不明，算不出年齡", f"在 {key} 那一行上面加 # created=YYYY-MM-DD"))
+        else:
+            days = keyring.age_days(made, today)
+            if days >= KEY_FAIL_DAYS:
+                out.append(("fail", f"owner key {kid} 已經 {days} 天沒換（超過 {KEY_FAIL_DAYS} 天）", "sampan connect keygen --rotate，步驟見 docs/hub.md 的「金鑰輪替」"))
+            elif days >= KEY_WARN_DAYS:
+                out.append(("warn", f"owner key {kid} 已經 {days} 天沒換（超過 {KEY_WARN_DAYS} 天）", "sampan connect keygen --rotate，步驟見 docs/hub.md 的「金鑰輪替」"))
+            else:
+                out.append(("ok", f"owner key {kid} 建立 {days} 天", ""))
+    creds = load_credentials(remote.credentials_path(cfg)) if remote.credentials_path(cfg).exists() else None
+    if isinstance(creds, dict):
+        from datetime import date
+        for field, label in EXPIRY_FIELDS:
+            raw = creds.get(field)
+            if raw is None:
+                continue
+            try:
+                when = raw if isinstance(raw, date) else date.fromisoformat(str(raw))
+            except ValueError:
+                out.append(("warn", f"credentials.toml 的 {field} 不是日期（要 YYYY-MM-DD）", ""))
+                continue
+            left = (when - today).days
+            if left < 0:
+                out.append(("fail", f"{label} 已經過期 {-left} 天（{field} = {when.isoformat()}）", "到身分提供者／反向代理換新的，更新 credentials.toml（含這個日期）"))
+            elif left <= SECRET_WARN_DAYS:
+                out.append(("warn", f"{label} 還有 {left} 天到期（{field} = {when.isoformat()}）", "到身分提供者／反向代理換新的，更新 credentials.toml（含這個日期）"))
+            else:
+                out.append(("ok", f"{label} 還有 {left} 天到期", ""))
     return out
 
 
@@ -249,7 +300,7 @@ def host_checks(db_path, run, *, now, platform, uid, skews, rows=None, deep=Fals
         if st.st_uid != uid:
             bad.append(f"{path} 的擁有者不是目前的使用者")
     if denied:
-        out.append(("info", "hub 資料夾與檔案的權限、擁有者：無法判斷（不是 hub 專屬使用者，讀不到）", "用 hub 的使用者跑：sudo -u <hub 使用者> sampan hub status --host"))
+        out.append(("info", "hub 資料夾與檔案的權限、擁有者：無法判斷（不是 hub 專屬使用者，讀不到）", "用 hub 的使用者跑：sudo -u <hub 使用者> env -i HOME=<hub 家目錄> PATH=/usr/bin:/bin <hub 家目錄>/.local/bin/sampan hub status --host"))
     elif bad:
         out.extend(("fail", b, "chmod／chown 修正（hub 的資料夾 700、檔案 600，屬於 hub 專屬使用者）") for b in bad)
     else:

@@ -1,0 +1,101 @@
+"""The hub drills (scripts/hub-drill): `--self-test` runs the whole drill against a throwaway hub and two machines in a temp
+folder; it must pass, leave nothing behind, never touch the real HOME, and never print a key, token or secret."""
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+DRILL = Path(__file__).resolve().parent.parent / "scripts" / "hub-drill"
+SRC = Path(__file__).resolve().parent.parent / "src"
+
+
+def run_drill(test, name, extra=()):
+    home = Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, home, True)
+    tmpdir = Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, tmpdir, True)
+    wrapper = home / "sampan"
+    wrapper.write_text(f'#!/bin/sh\nPYTHONPATH="{SRC}" exec "{sys.executable}" -m sampan "$@"\n')
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "TMPDIR": str(tmpdir), "SAMPAN_BIN": str(wrapper),
+           "SAMPAN_DRILL_PY": sys.executable, "PYTHONPATH": str(SRC)}
+    done = subprocess.run(["sh", str(DRILL / name), "--self-test", *extra], env=env, capture_output=True, text=True, timeout=240,
+                          stdin=subprocess.DEVNULL)
+    return done, home, tmpdir
+
+
+class DrillTest(unittest.TestCase):
+    def check(self, name, must_say):
+        done, home, tmpdir = run_drill(self, name)
+        text = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 0, text)
+        self.assertIn("演練通過", done.stdout)
+        self.assertNotIn("FAIL", done.stdout)
+        for line in must_say:
+            self.assertIn(line, done.stdout)
+        self.assertEqual(list(tmpdir.iterdir()), [], "the drill left its temp folder behind")
+        self.assertEqual([p.name for p in home.iterdir()], ["sampan"], "the drill wrote into HOME")
+        # nothing that looks like a key, a token or a secret (32+ characters of base64url) was printed
+        self.assertIsNone(re.search(r"[A-Za-z0-9_-]{32,}", text), "a long secret-looking string was printed")
+        self.assertNotIn("stub.", text)
+
+    def test_the_revoke_drill_passes_and_leaves_nothing_behind(self):
+        self.check("revoke.sh", ["撤銷後 desktop 的下一次 hello 就被拒", "重新登記後 laptop → desktop 又送得到"])
+
+    def test_the_rotate_drill_passes_including_the_unknown_kid_mistake(self):
+        self.check("rotate.sh", ["desktop 丟掉它：unknown-kid", "退役後 laptop → desktop 仍通", "兩台都只剩 k2"])
+
+    def test_the_scripts_refuse_without_a_mode(self):
+        for name in ("revoke.sh", "rotate.sh"):
+            done = subprocess.run(["sh", str(DRILL / name)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(done.returncode, 2, name)
+            self.assertIn("usage", done.stderr)
+
+    def test_the_real_mode_of_revoke_needs_the_machine_name(self):
+        done = subprocess.run(["sh", str(DRILL / "revoke.sh"), "--real"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 2)
+
+
+class StubIdpTest(unittest.TestCase):
+    def test_the_stub_hands_out_a_token_only_for_a_right_secret(self):
+        import json
+        import subprocess as sp
+        import time
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "clients").write_text("client-a s3cret\n")
+        proc = sp.Popen([sys.executable, "-I", str(DRILL / "stubidp.py"), str(d / "clients"), str(d / "port")])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.terminate)
+        for _ in range(50):
+            if (d / "port").exists() and (d / "port").read_text():
+                break
+            time.sleep(0.1)
+        url = f"http://127.0.0.1:{(d / 'port').read_text()}/token"
+
+        def call(secret):
+            data = urllib.parse.urlencode({"client_id": "client-a", "client_secret": secret}).encode()
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=5) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+        status, body = call("s3cret")
+        self.assertEqual((status, body["access_token"]), (200, "stub.client-a.sub-client-a"))
+        self.assertEqual(call("wrong")[0], 401)
+        self.assertEqual(call("")[0], 401)
+        (d / "clients").write_text("client-a other\n")  # read again on every request
+        self.assertEqual(call("s3cret")[0], 401)
+        self.assertEqual(call("other")[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

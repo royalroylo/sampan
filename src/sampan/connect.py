@@ -63,12 +63,15 @@ def load_keys(path):
     return {k: v for k, v in keys.items() if len(v) >= 16}
 
 
-def write_key(path, key_text=None, kid=KEY_KID):
+def write_key(path, key_text=None, kid=KEY_KID, created=None):
     """Create the owner key file (0600) with a fresh key; the text to copy to the owner's other machines is returned.
-    Refuses to overwrite an existing file."""
+    `created` (a date) is written as a `# created=` line above the key, so the key's age can be watched. Refuses to
+    overwrite an existing file."""
     key_text = key_text or hp.new_key()
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        if created is not None:
+            fh.write(f"# created={created.isoformat()}\n")
         fh.write(f"{kid}:{key_text}\n")
     return f"{kid}:{key_text}"
 
@@ -87,10 +90,12 @@ def file_problem(path):
 
 
 class Connector:
-    def __init__(self, store, transport, hooks, *, machine_id, machine_name, version, keys, kid=KEY_KID, clock):
+    def __init__(self, store, transport, hooks, *, machine_id, machine_name, version, keys, kid=KEY_KID, clock, key_path=None):
         self.store, self.transport, self.hooks = store, transport, hooks
         self.machine_id, self.machine_name, self.version = machine_id, machine_name, version
         self.keys, self.kid, self.clock = keys, kid, clock
+        self.key_path, self._use_cache = key_path, {}
+        self._key_sig = self._key_file_sig()
         self.state = store.get("machine_state", "unknown")  # unknown | pending | active | revoked | unsupported
         self.code = store.get("verification_code", "")
         self._last_hello = None
@@ -121,11 +126,44 @@ class Connector:
 
     # ---------- signing ----------
 
+    def _key_file_sig(self):
+        try:
+            st = os.stat(self.key_path) if self.key_path else None
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_ino, st.st_size) if st else None
+
+    def reload_keys(self):
+        """Read the owner key file again when it changed (a key was added, retired or copied here by hand), so a running
+        daemon signs and verifies with the file as it is now. A file that is gone, too open or has no good key is ignored:
+        the keys already loaded stay."""
+        sig = self._key_file_sig()
+        if self.key_path is None or sig is None or sig == self._key_sig:
+            return
+        self._key_sig = sig
+        if file_problem(self.key_path):
+            return
+        keys = load_keys(self.key_path)
+        if keys:
+            self.keys = keys
+            if self.kid not in keys:
+                self.kid = KEY_KID if KEY_KID in keys else sorted(keys)[0]
+            self.hooks.log("owner key 檔變了：已重新讀取（" + "、".join(sorted(keys)) + "）")
+
+    def _sign_kid(self):
+        """The kid to sign with: the one `connect keys use` chose (kept in remote.db) while the file still has it."""
+        from . import keyring
+        chosen = self.store.get(keyring.SIGN_KEY)
+        return chosen if chosen in self.keys else self.kid
+
     def sign(self, env):
         """The envelope with this machine's signature (the owner key); a machine without a key cannot send."""
-        if self.kid not in self.keys:
+        from . import keyring
+        kid = self._sign_kid()
+        if kid not in self.keys:
             raise Rejected("沒有 owner key（~/.config/sampan/hub/owner.key），不能簽章")
-        return hp.sign(env, self.keys, self.kid, self.machine_id)
+        keyring.note_use(self.store, kid, "signed", self.clock(), self._use_cache)
+        return hp.sign(env, self.keys, kid, self.machine_id)
 
     # ---------- hello ----------
 
@@ -245,7 +283,11 @@ class Connector:
             return None if env.get("phase") in HUB_PHASES and hp.is_id(env.get("ref")) else "bad-envelope"
         if env.get("kind") not in hp.KINDS or not stamp.get("sender_machine"):
             return "bad-envelope"
-        return hp.verify_reason(env, self.keys, stamp["sender_machine"])  # None, "unknown-kid" or "bad-signature"
+        reason = hp.verify_reason(env, self.keys, stamp["sender_machine"])  # None, "unknown-kid" or "bad-signature"
+        if reason is None:
+            from . import keyring
+            keyring.note_use(self.store, env["sig"]["kid"], "verified", now, self._use_cache)  # retiring a key checks this
+        return reason
 
     def pull(self, wait=0):
         """Take what the hub has for this machine and apply it. Returns counts. An envelope whose hook raises is left
@@ -302,6 +344,7 @@ class Connector:
         """hello (when due), send, take. Nothing is sent or taken until the hub says this machine is approved.
         A pass that got any answer from the hub (a refusal too) counts as reachable; only a network failure is "down"."""
         out = {"state": self.state}
+        self.reload_keys()
         if self.hello_due() or self.state != "active":
             try:
                 self.hello()

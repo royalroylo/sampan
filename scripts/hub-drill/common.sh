@@ -1,0 +1,107 @@
+# Shared by revoke.sh and rotate.sh (sourced, POSIX sh). Standard library and sh only.
+# Nothing here prints a key, a token, a client secret or a message text.
+DRILL_DIR=$(cd "$(dirname "$0")" && pwd)
+SAMPAN=${SAMPAN_BIN:-sampan}
+fails=0
+tmp=""
+pids=""
+
+say() { printf '%s\n' "$*"; }
+step() { printf '\n=== %s\n' "$*"; }
+ok() { printf '  ok   %s\n' "$1"; }
+bad() { printf '  FAIL %s\n' "$1"; fails=$((fails + 1)); }
+expect_in() {  # expect_in <what> <text> <needle>: the needle must be in the text
+    case "$2" in *"$3"*) ok "$1" ;; *) bad "$1 (wanted: $3; got: $2)" ;; esac
+}
+expect_not_in() {
+    case "$2" in *"$3"*) bad "$1 (found: $3)" ;; *) ok "$1" ;; esac
+}
+
+find_python() {  # the Python sampan is installed in (its script's first line), unless SAMPAN_DRILL_PY says otherwise
+    if [ -n "${SAMPAN_DRILL_PY:-}" ]; then PY=$SAMPAN_DRILL_PY; return; fi
+    bin=$(command -v "$SAMPAN" 2>/dev/null) || { say "找不到 sampan（SAMPAN_BIN 可以指定）" >&2; exit 2; }
+    PY=$(head -n 1 "$bin" | sed -n 's/^#!\(.*\)$/\1/p')
+    [ -x "$PY" ] || PY=python3
+}
+
+probe() { "$PY" -I "$DRILL_DIR/probe.py" "$@"; }
+
+cleanup() {
+    [ -n "$tmp" ] && [ -s "$tmp/hub/pid" ] && kill "$(cat "$tmp/hub/pid")" 2>/dev/null
+    for p in $pids; do kill "$p" 2>/dev/null; done
+    [ -n "$tmp" ] && rm -rf "$tmp"
+}
+
+# ---------- the self-test world: a loopback hub (--dev), a stub token endpoint, two machines in a temp folder ----------
+
+free_port() { "$PY" -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+
+new_secret() { "$PY" -I -c 'import secrets; print(secrets.token_urlsafe(24))'; }
+
+mach() {  # mach <name> <command...>: run sampan for that machine (its own config, state and home; no real tmux)
+    name=$1; shift
+    ( SAMPAN_CONFIG="$tmp/$name/config.toml"; SAMPAN_STATE_DIR="$tmp/$name/state"; TMUX_TMPDIR="$tmp/tmux"; HOME="$tmp/home"
+      export SAMPAN_CONFIG SAMPAN_STATE_DIR TMUX_TMPDIR HOME
+      "$@" )
+}
+
+write_creds() {  # write_creds <machine> <client id> <secret>
+    f="$tmp/$1/hub/credentials.toml"
+    ( umask 077
+      printf 'hub_url = "http://127.0.0.1:%s"\ntoken_url = "http://127.0.0.1:%s/token"\nclient_id = "%s"\nclient_secret = "%s"\n' \
+          "$hub_port" "$idp_port" "$2" "$3" > "$f" )
+}
+
+selftest_world() {
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/sampan-drill.XXXXXX") || exit 2
+    chmod 700 "$tmp"
+    trap cleanup EXIT INT TERM
+    mkdir -p "$tmp/home" "$tmp/tmux" "$tmp/hub"
+    chmod 700 "$tmp/tmux"
+    unset TMUX
+    find_python
+    : > "$tmp/clients"; chmod 600 "$tmp/clients"
+    for m in hubhost laptop desktop; do
+        mkdir -p "$tmp/$m/hub" "$tmp/$m/state"
+        chmod 700 "$tmp/$m" "$tmp/$m/hub" "$tmp/$m/state"
+        printf 'version = 1\n\n[profiles.drill]\nconfig_dir = "%s/claude"\ndefault = true\n\n[codex]\nenabled = false\n\n[mcp]\nconfirm = false\n' \
+            "$tmp/$m" > "$tmp/$m/config.toml"
+        [ "$m" = hubhost ] && continue
+        s=$(new_secret)
+        printf 'client-%s %s\n' "$m" "$s" >> "$tmp/clients"
+        eval "secret_$m=\$s"
+    done
+    "$PY" -I "$DRILL_DIR/stubidp.py" "$tmp/clients" "$tmp/idp.port" & pids="$pids $!"
+    i=0; while [ ! -s "$tmp/idp.port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    idp_port=$(cat "$tmp/idp.port")
+    hub_port=$(free_port)
+    mach hubhost sh -c 'echo $$ > "$0"; exec "$@"' "$tmp/hub/pid" "$SAMPAN" hub serve --dev --listen "127.0.0.1:$hub_port" \
+        --db "$tmp/hub/hub.db" >"$tmp/hub/out.log" 2>&1 &
+    pids="$pids $!"
+    i=0; until "$PY" -I -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:$hub_port/health', timeout=1)" 2>/dev/null; do
+        sleep 0.2; i=$((i + 1))
+        [ $i -lt 50 ] || { say "hub 沒有起來：$(tail -n 3 "$tmp/hub/out.log")" >&2; exit 2; }
+    done
+    mach laptop "$SAMPAN" machine --name laptop >/dev/null
+    mach desktop "$SAMPAN" machine --name desktop >/dev/null
+    mach laptop "$SAMPAN" connect keygen >/dev/null
+    cp "$tmp/laptop/hub/owner.key" "$tmp/desktop/hub/owner.key"; chmod 600 "$tmp/desktop/hub/owner.key"
+    write_creds laptop client-laptop "$secret_laptop"
+    write_creds desktop client-desktop "$secret_desktop"
+}
+
+hub_admin() { mach hubhost "$SAMPAN" hub "$@" --db "$tmp/hub/hub.db"; }
+
+approve() {  # approve <name>: read the pending machine's code from the hub's own list, as an administrator compares it
+    code=$(mach "$1" probe hello | sed -n 's/.* code=\([A-Za-z0-9-]*\).*/\1/p')
+    [ -n "$code" ] || { bad "$1 沒有拿到驗證碼"; return 1; }
+    hub_admin approve "$1" --code "$code" >/dev/null
+}
+
+result() { printf '%s' "$1" | sed -n 's/^RESULT //p' | tail -n 1; }
+
+finish() {
+    step "結果"
+    if [ "$fails" -eq 0 ]; then say "演練通過"; else say "演練有 $fails 項沒過"; fi
+    [ "$fails" -eq 0 ]
+}

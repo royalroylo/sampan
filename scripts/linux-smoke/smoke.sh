@@ -158,11 +158,23 @@ out=$(sampan connect install --print 2>&1); rc=$?; echo "$out" | head -20
 expect "connect install --print exits 0" test "$rc" = 0
 expect "it names the service program" has "connect --service" "$out"
 expect "no unit file was written" test ! -e "$HOME/.config/systemd/user/sampan-connect.service"
-out=$(sampan hub install --print --user hubuser 2>&1); rc=$?
+hub_flags=(--user hubuser --issuer https://idp.example.com --audience hub --jwks-url https://idp.example.com/certs)
+out=$(sampan hub install --print "${hub_flags[@]}" 2>&1); rc=$?
 expect "hub install --print exits 0" test "$rc" = 0
 expect "it prints a LaunchDaemon for that user" has "<key>UserName</key>" "$out"
-out=$(sampan hub install --user hubuser 2>&1); rc=$?
+expect "its PATH has no Homebrew" bash -c '! grep -q "opt/homebrew" <<<"$0"' "$out"
+out=$(sampan hub install --print --user hubuser 2>&1); rc=$?
+expect "hub install --print without issuer, audience and jwks-url is refused" test "$rc" = 2
+expect "and prints no plist" bash -c '! grep -q "<plist" <<<"$0"' "$out"
+out=$(sampan hub install "${hub_flags[@]}" 2>&1); rc=$?
 expect "hub install without --print is refused" test "$rc" = 2
+
+step "hub drills: revoke and rotate (a throwaway hub and two machines in a temp folder)"
+for drill in revoke rotate; do
+    out=$(sh "$(dirname "$0")/../hub-drill/$drill.sh" --self-test 2>&1); rc=$?; echo "$out" | tail -8
+    expect "$drill drill exits 0" test "$rc" = 0
+    expect "$drill drill says it passed" has "演練通過" "$out"
+done
 
 step "cleanup (sessions of this container only)"
 sampan stop --timeout 30 >/dev/null

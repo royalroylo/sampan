@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-03
+
+Upgrading: nothing to do. A machine that does not use a hub sees no change. On a machine that does, `owner.key` keeps its format and `hub.db` its schema; the new commands only add. The hub host's `hub install --print` now needs `--issuer`, `--audience` and `--jwks-url` (a plist without them could not start).
+
+### Added
+
+- **Owner key rotation.** `sampan connect keygen --rotate` adds the next key (`k2`…) to the existing file without changing what this machine signs with; `sampan connect keys` lists the keys (kid, created date and age, which one signs, when this machine last signed and verified with it; never a key); `keys use <kid>` chooses the signing key (kept in `remote.db`, so copying the file between machines does not change it; a running `sampan connect` switches on its next pass); `keys retire <kid>` removes one and refuses the signing key, the last key and a key whose signed envelopes were verified in the last 16 days unless `--force`. A new key file gets a `# created=YYYY-MM-DD` line above its key; older files still work. A running `sampan connect` rereads the key file when it changes.
+- A message signed with a key the receiver does not have is refused with `unknown-kid` (not `bad-signature`), so the sender's `dispatch_result` says the other side does not have the new key yet.
+- **Reminders** in `doctor` and `connect status`: the owner key warns at 150 days and fails at 180 (reminder only); `credentials.toml` takes optional `client_secret_expires` and `access_secret_expires` dates (`YYYY-MM-DD`) that warn within 30 days and fail once past. Nothing is checked or guessed for a date that is not there; no secret is ever printed.
+- **Drill scripts** in `scripts/hub-drill/`: `revoke.sh` and `rotate.sh`, each with `--self-test` (a throwaway `--dev` hub, a fake token endpoint and two machines in a temp folder, touching nothing real; also part of the Linux smoke) and `--real` (read-only checks around steps you do by hand).
+- `docs/hub.md` (and the English page): key rotation, the order, the emergency case, the reminders and the drills.
+
+### Changed
+
+- `sampan connect install --print` on Linux no longer asks `systemctl` whether systemd is usable: it only prints.
+- The LaunchDaemon that `sampan hub install --print` prints has `PATH=/usr/bin:/bin:/usr/sbin:/sbin` (no `/opt/homebrew/bin`, no `/usr/local/bin`), and `sampan hub install --print` refuses (exit 2, no plist) when `--issuer`, `--audience` or `--jwks-url` is missing.
+- The docs write the hub admin commands as `sudo -u <hub user> env -i HOME=<hub home> PATH=/usr/bin:/bin <hub home>/.local/bin/sampan hub …`, say that `approve` needs `--code`, and warn that when the package manager on the hub host belongs to the agents' user the hub should be installed with a root-owned uv, `UV_PYTHON_PREFERENCE=only-managed`, a `PATH` of system directories and a checked tag commit.
+
 ## [0.29.1] - 2026-12-01
 
 Upgrading: nothing to do; no code change, only tests, the Docker check and version references. v0.29.0 itself is not touched.
@@ -763,6 +781,9 @@ First public release. Versions up to 0.5.3 were released privately under the nam
 - Credentials in git URLs are no longer shown in output.
 
 [Unreleased]: https://github.com/royalroylo/sampan/compare/v0.28.3...HEAD
+[0.30.0]: https://github.com/royalroylo/sampan/releases/tag/v0.30.0
+[0.29.1]: https://github.com/royalroylo/sampan/releases/tag/v0.29.1
+[0.29.0]: https://github.com/royalroylo/sampan/releases/tag/v0.29.0
 [0.28.3]: https://github.com/royalroylo/sampan/releases/tag/v0.28.3
 [0.28.2]: https://github.com/royalroylo/sampan/releases/tag/v0.28.2
 [0.28.1]: https://github.com/royalroylo/sampan/releases/tag/v0.28.1

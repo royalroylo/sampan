@@ -16,7 +16,7 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
 ## 設定
 
 **每台機器：**
-1. 在第一台：`sampan connect keygen`。它建立 `~/.config/sampan/hub/owner.key`（權限 600）並印出一行；用你自己的方式（不要貼進對話、記憶或 hub）放到其他機器的同一個位置，權限 600。
+1. 在第一台：`sampan connect keygen`。它建立 `~/.config/sampan/hub/owner.key`（權限 600，前面有一行 `# created=日期` 記建立日）並印出一行；用你自己的方式（不要貼進對話、記憶或 hub）放到其他機器的同一個位置，權限 600。
 2. 放 `~/.config/sampan/hub/credentials.toml`（權限 600，不然 sampan 拒絕用）：
    ```toml
    hub_url = "https://hub.example.com"
@@ -26,6 +26,9 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
    # 選填：前面有 Cloudflare Access 時，這台機器的 service token
    access_client_id = "…"
    access_client_secret = "…"
+   # 選填：到期日（YYYY-MM-DD）。sampan 不知道外部密碼什麼時候到期，你填了 doctor 才會提醒，沒填就不檢查
+   client_secret_expires = "2027-06-30"
+   access_secret_expires = "2027-06-30"
    ```
    憑證不要放進環境變數或 launchd plist。
 3. `sampan hub publish <session> [--as 別名]`：**預設沒有任何 session 被其他機器看見**，要明確發布。
@@ -70,7 +73,15 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
 - 機器 **2 分鐘沒有任何請求**就「看起來離線」：`sampan hub machines`、`sampan hub peers`（以及 MCP `list_sessions` 的 `remote`）都會顯示；訊息照原本的規則排隊，最久 7 天。`dispatch_result` 在 hub 連不上時顯示「待送出」。
 - 客戶端被撤銷、等核准或版本不相容時，不再每 15 秒敲一次 hub：各自退避（等核准 15→60 秒、版本不相容 5→30 分鐘、被撤銷 10→60 分鐘，各加 ±20% 抖動），日誌只在狀態改變時寫一行；`credentials.toml` 一改就立刻重試。
 
-**允許清單與常駐的 hub**：`sampan hub serve --clients-file <檔>`：一行一個 OAuth client id（`#` 開頭是註解），檔案權限要 600，**改了就生效、不用重啟**；檔案讀不到時沿用上一份（不會變成全開）。可以和 `--client` 併用。`sampan hub install --print --user <hub 使用者> [--clients-file …]` 只印出一份 LaunchDaemon（不寫檔、不需要 root）；放進 `/Library/LaunchDaemons` 與 `launchctl bootstrap system …` 由有權限的人做。管理指令（`approve`、`revoke`、`audit`、`status --host`）直接開 hub 的資料庫，用 `sudo -u <hub 使用者> sampan hub …` 執行；**sudoers 不要設 `NOPASSWD`**，否則同一帳號底下的 agent 也能執行。
+**允許清單與常駐的 hub**：`sampan hub serve --clients-file <檔>`：一行一個 OAuth client id（`#` 開頭是註解），檔案權限要 600，**改了就生效、不用重啟**；檔案讀不到時沿用上一份（不會變成全開）。可以和 `--client` 併用。`sampan hub install --print --user <hub 使用者> [--clients-file …]` 只印出一份 LaunchDaemon（不寫檔、不需要 root）；放進 `/Library/LaunchDaemons` 與 `launchctl bootstrap system …` 由有權限的人做。管理指令（`approve`、`revoke`、`audit`、`status --host`）直接開 hub 的資料庫，用 hub 使用者執行，並且把環境清乾淨、指令寫完整路徑：
+
+```sh
+sudo -u <hub 使用者> env -i HOME=<hub 家目錄> PATH=/usr/bin:/bin <hub 家目錄>/.local/bin/sampan hub approve <名稱> --code <驗證碼>
+```
+
+`approve` 一定要帶 `--code`（那台機器 `sampan connect` 印的碼，跟 `hub machines` 列的相同才核准）。**sudoers 不要設 `NOPASSWD`**，否則同一帳號底下的 agent 也能執行。
+
+**通用提醒（hub 主機上有 agent 的使用者擁有套件管理器時）**：如果 hub 主機上的 Homebrew 等套件管理器屬於 agent 所在的使用者，那個使用者就能換掉 hub 會用到的程式。安裝 hub 時：用 root 擁有的 uv 安裝（不要用 agent 使用者擁有的）、設 `UV_PYTHON_PREFERENCE=only-managed`、`PATH` 只放系統路徑（`/usr/bin:/bin:/usr/sbin:/sbin`），並核對安裝用的 tag 的 commit SHA 與你在發行頁看到的一致。`sampan hub install --print` 印出的 plist 的 `PATH` 也只有系統路徑。
 
 **掛掉了怎麼辦**（症狀 → 先看 → 恢復）
 | 掛的是 | 症狀 | 恢復順序 |
@@ -80,3 +91,31 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
 | 身分提供者 | 客戶端「拿不到 token」或 401；已拿到 token 的最多撐 15 分鐘 | 恢復身分提供者；hub 的公鑰快取最多沿用 24 小時 |
 | hub 主機（斷電、重開機） | 全部機器連不上；FileVault 要有人解鎖 | 解鎖後 LaunchDaemon 自己起來；計畫性重開機用 `fdesetup authrestart`；過期的訊息不補發 |
 | 這台機器的 `sampan connect` | `sampan doctor`：沒有在執行／服務沒載入 | `sampan connect install` 重新載入，看 `connect.err.log` |
+
+## 金鑰輪替與演練（0.30）
+
+兩種「金鑰」要分開：**owner key**（簽信封的 HMAC 金鑰，hub 看不到）sampan 自己能輪替；**OAuth client secret 與 Access service token** 在身分提供者與反向代理那邊，sampan 不能也不該換，只能提醒你。
+
+**owner key 的格式**：一行一把 `kid:金鑰`，`#` 開頭是註解；金鑰上一行的 `# created=YYYY-MM-DD` 是建立日（舊檔沒有就視為不明，`doctor` 只提醒補日期）。這台機器**用哪一把簽章**記在 `remote.db`，不在檔案裡（所以在機器之間複製檔案不會改掉各機的選擇）；沒選過就用 `k1`，沒有 `k1` 用排序第一個。驗章時檔案裡每一把都收。
+
+**指令**（都只由你自己執行，agent 被拒；這是防呆，不是安全邊界）：
+- `sampan connect keygen --rotate`：在現有的檔案加下一把（`k2`…），**不改現在簽章用的**，印出要複製到其他機器的兩行（建立日與金鑰）。這是金鑰唯一的明文出口，不寫進任何日誌。
+- `sampan connect keys`：列每把的 kid、建立日與年齡、哪把是簽章用的、這台最近一次用它簽章與驗章的時間（只列時間，不列金鑰）。
+- `sampan connect keys use <kid>`：這台之後用那把簽章（會問你其他機器是不是都放好了；沒有終端機要加 `--yes`）。執行中的 `sampan connect` 下一輪就會換，不用重啟。
+- `sampan connect keys retire <kid>`：從檔案移除。拒絕移除現在簽章用的、最後一把，以及**最近 16 天內還驗過用它簽的信封**的（16 天是信封最久能在途的時間）；確定要移除才加 `--force`。
+
+**輪替順序**
+1. 一台機器 `sampan connect keygen --rotate`，得到 `k2`。
+2. 用你自己的方式（不要經過 hub、不要貼進對話或記憶）把那兩行加到每台機器的 `owner.key`（權限 600）。**這時兩把都收，簽章仍用 `k1`**，所以不會有任何訊息被丟；執行中的 `sampan connect` 看到檔案變了會自己重讀。
+3. 每台機器 `sampan connect keys use k2`。
+4. 等 16 天（舊信封都過期），每台 `sampan connect keys retire k1`。
+
+**如果太早 `use k2`**（對方還沒放 `k2`）：對方會丟掉那些信封並回原因 **`unknown-kid`**，寄件端的 `dispatch_result` 與客戶端日誌看得到「對方還沒放新金鑰」。把 `k2` 補到對方，之後送的就通了；已經被丟的那幾則要重送。
+
+**金鑰可能被盜（緊急輪替）**：在乾淨的機器 `keygen --rotate`、放到每台**可信的**機器、每台 `keys use k2`，然後**馬上** `keys retire k1 --force`（接受仍在途的信封被丟）。被盜的機器同時要 `sampan hub revoke`。
+
+**提醒**：owner key 建立滿 150 天 `doctor` 警告、滿 180 天算錯誤（只提醒，不擋任何事）；`credentials.toml` 的 `client_secret_expires`、`access_secret_expires` 距今 30 天內警告、過期算錯誤。沒填的不檢查，sampan 不猜。輸出裡只有日期，沒有密碼。
+
+**演練腳本**（`scripts/hub-drill/`，只用 sh 與標準函式庫）：
+- `revoke.sh --self-test`、`rotate.sh --self-test`：在暫存資料夾起一個測試用 hub（`--dev`）、一個假的 token 端點和兩台機器，走完整個撤銷／重新登記或輪替（含太早 `use` 的錯誤示範），結束碼 0 才算通過；不碰真實的設定、登記表、tmux 與服務。
+- `revoke.sh --real <機器名稱>`、`rotate.sh --real`：給專門建來演練的機器。步驟由你在 hub 主機與身分提供者手動做，腳本只在前後各做一次唯讀的檢查（hello 的結果與耗時、`connect status`、`connect keys`），並提示你去 hub 主機看對應的稽核事件。
