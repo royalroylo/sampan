@@ -94,7 +94,7 @@ class Connector:
         self.store, self.transport, self.hooks = store, transport, hooks
         self.machine_id, self.machine_name, self.version = machine_id, machine_name, version
         self.keys, self.kid, self.clock = keys, kid, clock
-        self.key_path, self._use_cache = key_path, {}
+        self.key_path, self._use_cache, self._key_problem = key_path, {}, None
         self._key_sig = self._key_file_sig()
         self.state = store.get("machine_state", "unknown")  # unknown | pending | active | revoked | unsupported
         self.code = store.get("verification_code", "")
@@ -127,28 +127,35 @@ class Connector:
     # ---------- signing ----------
 
     def _key_file_sig(self):
+        """What identifies the key file as it is now: when, which file, how big, and its mode (a chmod must count as a change)."""
         try:
             st = os.stat(self.key_path) if self.key_path else None
         except OSError:
             return None
-        return (st.st_mtime_ns, st.st_ino, st.st_size) if st else None
+        return (st.st_mtime_ns, st.st_ino, st.st_size, st.st_mode) if st else None
 
     def reload_keys(self):
         """Read the owner key file again when it changed (a key was added, retired or copied here by hand), so a running
-        daemon signs and verifies with the file as it is now. A file that is gone, too open or has no good key is ignored:
-        the keys already loaded stay."""
+        daemon signs and verifies with the file as it is now. A file that is gone, too open or has no good key is not used and
+        is looked at again on the next pass (a change only counts as seen once it was loaded); the keys already loaded stay
+        meanwhile, so a mistake in the file cannot stop the daemon."""
         sig = self._key_file_sig()
         if self.key_path is None or sig is None or sig == self._key_sig:
             return
-        self._key_sig = sig
-        if file_problem(self.key_path):
+        if (problem := file_problem(self.key_path)):
+            if sig != self._key_problem:  # said once per state of the file, not on every pass
+                self._key_problem = sig
+                self.hooks.log(f"owner key 檔不能用，繼續用已讀進來的金鑰：{problem}")
             return
         keys = load_keys(self.key_path)
-        if keys:
-            self.keys = keys
-            if self.kid not in keys:
-                self.kid = KEY_KID if KEY_KID in keys else sorted(keys)[0]
-            self.hooks.log("owner key 檔變了：已重新讀取（" + "、".join(sorted(keys)) + "）")
+        if not keys:
+            return
+        self._key_sig = sig
+        self._key_problem = None
+        self.keys = keys
+        if self.kid not in keys:
+            self.kid = KEY_KID if KEY_KID in keys else sorted(keys)[0]
+        self.hooks.log("owner key 檔變了：已重新讀取（" + "、".join(sorted(keys)) + "）")
 
     def _sign_kid(self):
         """The kid to sign with: the one `connect keys use` chose (kept in remote.db) while the file still has it."""

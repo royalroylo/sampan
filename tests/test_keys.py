@@ -184,14 +184,18 @@ class SigningTest(unittest.TestCase):
         self.assertEqual(set(conn.keys), {"k1", "k2"})
         self.assertTrue(any("重新讀取" in line and "k2" in line for line in logs))
         self.assertFalse(any(KEY_B in line or KEY_A in line for line in logs))
-        os.chmod(path, 0o644)  # too open: ignored, the keys already loaded stay
         keyring.remove_key(path, "k2")
-        os.chmod(path, 0o644)
+        os.chmod(path, 0o644)  # changed and too open: not used, the keys already loaded stay, and it is said once
+        conn.reload_keys()
         conn.reload_keys()
         self.assertEqual(set(conn.keys), {"k1", "k2"})
+        self.assertEqual(sum("不能用" in line for line in logs), 1)
+        os.chmod(path, 0o600)  # made private again, content unchanged: now it is read (a chmod alone counts)
+        conn.reload_keys()
+        self.assertEqual(set(conn.keys), {"k1"})
         path.unlink()
         conn.reload_keys()
-        self.assertEqual(set(conn.keys), {"k1", "k2"})
+        self.assertEqual(set(conn.keys), {"k1"})
 
 
 class CommandTest(Case):
