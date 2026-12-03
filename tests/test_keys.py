@@ -306,6 +306,9 @@ class CommandTest(Case):
         self.assertEqual(self.keys("use", "k2", yes=True), 0)
         store = self.store()
         keyring.note_use(store, "k1", "verified", NOW - timedelta(days=keyring.RETIRE_SAFE_DAYS, seconds=1), {})
+        self.assertEqual(self.keys("retire", "k1"), 2)  # it only just stopped signing with k1: its envelopes may be in flight
+        self.assertIn("才換了簽章用的金鑰", self.text())
+        store.put(keyring.SWITCHED_KEY, hp.iso(NOW - timedelta(days=keyring.RETIRE_SAFE_DAYS, seconds=1)))
         store.close()
         self.assertEqual(self.keys("retire", "k1"), 0)
         self.assertEqual(set(load_keys(self.path)), {"k2"})
@@ -318,6 +321,17 @@ class CommandTest(Case):
         os.chmod(self.path, 0o640)
         self.assertEqual(self.keys(), 2)
         self.assertEqual(self.keys("use", "k1", yes=True), 2)
+
+    def test_a_symlinked_key_file_is_not_rewritten(self):
+        write_key(self.path, KEY_A, created=date(2026, 6, 1))
+        real = self.path.parent / "real.key"
+        self.path.rename(real)
+        self.path.symlink_to(real)
+        before = real.read_text()
+        self.assertEqual(hubcmd.cmd_keygen(self.cfg, self.out, rotate=True, today=TODAY), 2)
+        self.assertIn("符號連結", self.text())
+        self.assertTrue(self.path.is_symlink())
+        self.assertEqual(real.read_text(), before)
 
     def test_a_wrong_usage_is_refused(self):
         self.two()

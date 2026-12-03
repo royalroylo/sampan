@@ -16,6 +16,7 @@ KID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 RETIRE_SAFE_DAYS = 16  # an envelope lives at most this long (the hub's replay table keeps ids this long)
 USE_KEY = "kid_use"  # remote.db state: {kid: {"signed": iso, "verified": iso}}
 SIGN_KEY = "sign_kid"
+SWITCHED_KEY = "sign_kid_changed"  # remote.db state: when `keys use` last changed the signing key
 USE_WRITE_EVERY = 60  # seconds: the "last used" times are written at most this often per key
 
 
@@ -70,6 +71,11 @@ def next_kid(kids):
     return f"k{top + 1}"
 
 
+def link_problem(path):
+    """A symlinked key file cannot be rewritten in place (the link would be replaced by a regular file): say so."""
+    return f"{path} 是符號連結：sampan 不改寫它，請改成一般檔案" if os.path.islink(path) else None
+
+
 def _write_atomic(path, text):
     """The file replaced in one step (a temp file made with O_EXCL, 0600), so a reader sees the old file or the new one."""
     tmp = f"{path}.new"
@@ -81,6 +87,8 @@ def _write_atomic(path, text):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -150,6 +158,10 @@ def retire_problem(store, path, kid, now, *, force=False):
         return f"{kid} 是這台機器現在簽章用的：先 sampan connect keys use <另一把>"
     if len(keys) == 1:
         return "這是最後一把金鑰"
+    switched = hp.parse_time(store.get(SWITCHED_KEY) or "") if store.get(SWITCHED_KEY) else None
+    if switched is not None and not force and (now - switched).total_seconds() < RETIRE_SAFE_DAYS * 86400:
+        return (f"這台 {int((now - switched).total_seconds() // 86400)} 天前才換了簽章用的金鑰：它寄出的舊信封可能還在途"
+                f"（要隔 {RETIRE_SAFE_DAYS} 天）；確定要移除就加 --force")
     seen = last_used(store, kid, "verified")
     if seen is not None and not force and (now - seen).total_seconds() < RETIRE_SAFE_DAYS * 86400:
         days = int((now - seen).total_seconds() // 86400)

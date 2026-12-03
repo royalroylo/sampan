@@ -39,7 +39,7 @@ def cmd_keygen(cfg, out, *, rotate=False, today=None):
         if not load_keys(path):
             out(f"❌ 還沒有 owner key（{path}）：先 sampan connect keygen（輪替是在已有的金鑰上加下一把）")
             return 2
-        if (p := file_problem(path)):
+        if (p := file_problem(path) or keyring.link_problem(path)):
             out(f"❌ {p}")
             return 2
         kid, block = keyring.add_key(path, today)
@@ -110,10 +110,11 @@ def cmd_keys(cfg, out, sub=None, kid=None, *, force=False, yes=False, now=None, 
                     out("已取消")
                     return 0
             store.put(keyring.SIGN_KEY, kid)
+            store.put(keyring.SWITCHED_KEY, hp.iso(now))
             actionlog.append(cfg, "hub", [f"簽章金鑰改用 {kid}"])
             out(f"✔ 這台機器之後用 {kid} 簽章（執行中的 sampan connect 下一輪就會換）")
             return 0
-        problem = keyring.retire_problem(store, path, kid, now, force=force)
+        problem = keyring.link_problem(path) or keyring.retire_problem(store, path, kid, now, force=force)
         if problem:
             out(f"❌ {problem}")
             return 2

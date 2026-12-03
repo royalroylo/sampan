@@ -14,14 +14,17 @@ expect_in() {  # expect_in <what> <text> <needle>: the needle must be in the tex
     case "$2" in *"$3"*) ok "$1" ;; *) bad "$1 (wanted: $3; got: $2)" ;; esac
 }
 expect_not_in() {
-    case "$2" in *"$3"*) bad "$1 (found: $3)" ;; *) ok "$1" ;; esac
+    case "$2" in *"$3"*) bad "$1 (found; not shown)" ;; *) ok "$1" ;; esac
 }
 
 find_python() {  # the Python sampan is installed in (its script's first line), unless SAMPAN_DRILL_PY says otherwise
     if [ -n "${SAMPAN_DRILL_PY:-}" ]; then PY=$SAMPAN_DRILL_PY; return; fi
     bin=$(command -v "$SAMPAN" 2>/dev/null) || { say "找不到 sampan（SAMPAN_BIN 可以指定）" >&2; exit 2; }
     PY=$(head -n 1 "$bin" | sed -n 's/^#!\(.*\)$/\1/p')
-    [ -x "$PY" ] || PY=python3
+    for cand in "$PY" python3; do  # the first one that can import sampan
+        if [ -x "$(command -v "$cand" 2>/dev/null)" ] && "$cand" -I -c 'import sampan' 2>/dev/null; then PY=$cand; return; fi
+    done
+    say "找不到裝了 sampan 的 Python（SAMPAN_DRILL_PY 可以指定）" >&2; exit 2
 }
 
 probe() { "$PY" -I "$DRILL_DIR/probe.py" "$@"; }
@@ -55,7 +58,8 @@ write_creds() {  # write_creds <machine> <client id> <secret>
 selftest_world() {
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/sampan-drill.XXXXXX") || exit 2
     chmod 700 "$tmp"
-    trap cleanup EXIT INT TERM
+    trap cleanup EXIT
+    trap 'cleanup; exit 130' INT TERM
     mkdir -p "$tmp/home" "$tmp/tmux" "$tmp/hub"
     chmod 700 "$tmp/tmux"
     unset TMUX

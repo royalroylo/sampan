@@ -98,7 +98,7 @@ Two kinds of "key" are different: the **owner key** (the HMAC key that signs env
 
 **The owner key file**: one `kid:key` per line, `#` starts a comment; a `# created=YYYY-MM-DD` line right above a key is its creation date (an older file without one has an unknown age, and `doctor` only asks you to add the date). **Which key this machine signs with** is kept in `remote.db`, not in the file (so copying the file between machines never changes a machine's choice); until one is chosen it is `k1`, or the first in sort order when there is no `k1`. Every key in the file is accepted when verifying.
 
-**Commands** (you run them yourself; an agent is refused, which guards against accidents and is not a security boundary):
+**Commands** (you run them yourself; while `[mcp] confirm` is on an agent is refused, which guards against accidents and is not a security boundary):
 - `sampan connect keygen --rotate`: adds the next key (`k2`…) to the existing file and **does not change what this machine signs with**; it prints the two lines to copy to your other machines (the date and the key). That is the only place the key appears in clear text, and it is written to no log.
 - `sampan connect keys`: lists each kid with its creation date and age, which one signs, and when this machine last signed and last verified with it (times only, never keys).
 - `sampan connect keys use <kid>`: this machine signs with that key from now on (it asks whether all your other machines have it; with no terminal add `--yes`). A running `sampan connect` switches on its next pass, no restart.
@@ -108,9 +108,9 @@ Two kinds of "key" are different: the **owner key** (the HMAC key that signs env
 1. On one machine run `sampan connect keygen --rotate` to get `k2`.
 2. Add those two lines to every machine's `owner.key` your own way (not through the hub, not in a chat or a memory), mode 600. **Now every machine accepts both keys and still signs with `k1`**, so nothing is dropped; a running `sampan connect` rereads the file when it changes.
 3. On every machine: `sampan connect keys use k2`.
-4. After 16 days (the old envelopes have expired), on every machine: `sampan connect keys retire k1`.
+4. After 16 days (the old envelopes have expired; `retire` refuses within 16 days of this machine switching its signing key, and while it verified an envelope signed with `k1` in the last 16 days), and **once you are sure every machine has done `use k2`**, on every machine: `sampan connect keys retire k1` (sampan cannot see another machine's state, so that check is yours; a machine that was offline for more than 16 days should come online and take its mail first).
 
-**If `use k2` comes too early** (the other machine does not have `k2` yet): it drops those envelopes and answers with the reason **`unknown-kid`**; the sender's `dispatch_result` and the client log show "the other side does not have the new key yet". Add `k2` there and what is sent afterwards goes through; the ones already dropped have to be sent again.
+**If `use k2` comes too early** (the other machine does not have `k2` yet): it drops those envelopes and answers with the reason **`unknown-kid`**; the sender's `dispatch_result` shows "對方機器拒收：unknown-kid" and the client log has "拒收信封 …：unknown-kid", which means the other side does not have the new key yet. Add `k2` there and what is sent afterwards goes through; the ones already dropped have to be sent again.
 
 **A key that may have been stolen (emergency rotation)**: run `keygen --rotate` on a clean machine, put it on every **trusted** machine, `keys use k2` on each, then retire at once: `keys retire k1 --force` (envelopes still in flight are dropped, and that is accepted). Also `sampan hub revoke` the stolen machine.
 

@@ -45,7 +45,7 @@ self_test() {
 real() {
     name=$1
     find_python
-    own=$("$SAMPAN" machine 2>/dev/null | sed -n 's/^name[: ]*//p' | head -n 1)
+    own=$("$SAMPAN" machine 2>/dev/null | sed -n 's/^名稱[：:] *//p' | head -n 1)
     say "這是真實演練：只讀。請用「專門建來演練」的機器 client，不要用平常在用的。"
     say "這台機器：${own:-（讀不到）}；要演練的機器：$name"
     [ "$own" = "$name" ] || { say "❌ 這台機器的名稱不是 $name：在演練那台機器上跑，或先 sampan machine --name $name" >&2; exit 2; }

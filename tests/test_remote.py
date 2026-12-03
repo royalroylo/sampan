@@ -107,6 +107,18 @@ class SendTest(Setup):
         self.assertIn("sig", env)
         self.assertEqual(d.reason, remote.PHASES["outbox"])
 
+    def test_a_user_message_is_signed_with_the_key_keys_use_chose(self):
+        from sampan import keyring
+        keyring.add_key(remote.key_path(self.a.cfg), NOW.date())
+        first = self.send()
+        self.assertEqual(first.extra[remote.REMOTE]["env"]["sig"]["kid"], "k1")
+        self.a.store.put(keyring.SIGN_KEY, "k2")
+        second = self.send()
+        self.assertEqual(second.extra[remote.REMOTE]["env"]["sig"]["kid"], "k2")
+        self.assertIsNotNone(keyring.last_used(self.a.store, "k2", "signed"))
+        keyring.remove_key(remote.key_path(self.a.cfg), "k1")  # k1 retired: sending still works with k2
+        self.assertEqual(self.send().extra[remote.REMOTE]["env"]["sig"]["kid"], "k2")
+
     def test_the_session_can_be_named_by_its_alias(self):
         self.assertEqual(self.send("desktop/main").extra[remote.REMOTE]["session"], "proj-a")
 

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import actionlog, dispatch, machine
 from . import hubproto as hp
-from .connect import KEY_FILE, KEY_KID, Hooks, Rejected, load_keys
+from .connect import KEY_FILE, Hooks, Rejected, load_keys
 from .deliver import compose
 from .remote_store import RemoteStore
 from .status import State, status_rows_light
@@ -115,12 +115,15 @@ def submit_remote(cfg, caller, to, message, *, notify, now, store=None, raw=Fals
     peer, session = found
     if own.id and peer["machine_id"] == own.id:
         return f"「{peer['name']}」就是這台機器：本機的 session 直接寫名稱"
+    from . import keyring
     keys = load_keys(key_path(cfg))
-    if KEY_KID not in keys:
+    kid = keyring.current_kid(key_path(cfg), store) if keys else None  # the key `connect keys use` chose
+    if kid is None:
         return f"沒有 owner key（{key_path(cfg)}）：sampan connect keygen，再把那一行手動放到你其他的機器"
     label = send.caller_label(caller)
     env = hp.sign(hp.new_envelope("message", peer["machine_id"], session, text, now=now, from_session=label),
-                  keys, KEY_KID, own.id)
+                  keys, kid, own.id)
+    keyring.note_use(store, kid, "signed", now, {})
     remote = {"role": OUT, "id": env["id"], "phase": "outbox", "machine": peer["machine_id"], "machine_name": peer["name"],
               "session": session, "expires": env["expires"], "env": env}
     try:

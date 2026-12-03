@@ -98,7 +98,7 @@ sudo -u <hub 使用者> env -i HOME=<hub 家目錄> PATH=/usr/bin:/bin <hub 家�
 
 **owner key 的格式**：一行一把 `kid:金鑰`，`#` 開頭是註解；金鑰上一行的 `# created=YYYY-MM-DD` 是建立日（舊檔沒有就視為不明，`doctor` 只提醒補日期）。這台機器**用哪一把簽章**記在 `remote.db`，不在檔案裡（所以在機器之間複製檔案不會改掉各機的選擇）；沒選過就用 `k1`，沒有 `k1` 用排序第一個。驗章時檔案裡每一把都收。
 
-**指令**（都只由你自己執行，agent 被拒；這是防呆，不是安全邊界）：
+**指令**（都只由你自己執行，`[mcp] confirm` 開著時 agent 被拒；這是防呆，不是安全邊界）：
 - `sampan connect keygen --rotate`：在現有的檔案加下一把（`k2`…），**不改現在簽章用的**，印出要複製到其他機器的兩行（建立日與金鑰）。這是金鑰唯一的明文出口，不寫進任何日誌。
 - `sampan connect keys`：列每把的 kid、建立日與年齡、哪把是簽章用的、這台最近一次用它簽章與驗章的時間（只列時間，不列金鑰）。
 - `sampan connect keys use <kid>`：這台之後用那把簽章（會問你其他機器是不是都放好了；沒有終端機要加 `--yes`）。執行中的 `sampan connect` 下一輪就會換，不用重啟。
@@ -108,9 +108,9 @@ sudo -u <hub 使用者> env -i HOME=<hub 家目錄> PATH=/usr/bin:/bin <hub 家�
 1. 一台機器 `sampan connect keygen --rotate`，得到 `k2`。
 2. 用你自己的方式（不要經過 hub、不要貼進對話或記憶）把那兩行加到每台機器的 `owner.key`（權限 600）。**這時兩把都收，簽章仍用 `k1`**，所以不會有任何訊息被丟；執行中的 `sampan connect` 看到檔案變了會自己重讀。
 3. 每台機器 `sampan connect keys use k2`。
-4. 等 16 天（舊信封都過期），每台 `sampan connect keys retire k1`。
+4. 等 16 天（舊信封都過期；`retire` 在這台換掉簽章金鑰後 16 天內、或最近 16 天內還驗過 `k1` 簽的信封時會拒絕），而且**確定每一台都已經 `use k2`** 之後，每台 `sampan connect keys retire k1`（sampan 看不到別台的狀態，這一點要你自己確認；機器離線超過 16 天也要先讓它上線收完信）。
 
-**如果太早 `use k2`**（對方還沒放 `k2`）：對方會丟掉那些信封並回原因 **`unknown-kid`**，寄件端的 `dispatch_result` 與客戶端日誌看得到「對方還沒放新金鑰」。把 `k2` 補到對方，之後送的就通了；已經被丟的那幾則要重送。
+**如果太早 `use k2`**（對方還沒放 `k2`）：對方會丟掉那些信封並回原因 **`unknown-kid`**，寄件端的 `dispatch_result` 顯示「對方機器拒收：unknown-kid」、客戶端日誌有「拒收信封 …：unknown-kid」，意思是對方還沒放新金鑰。把 `k2` 補到對方，之後送的就通了；已經被丟的那幾則要重送。
 
 **金鑰可能被盜（緊急輪替）**：在乾淨的機器 `keygen --rotate`、放到每台**可信的**機器、每台 `keys use k2`，然後**馬上** `keys retire k1 --force`（接受仍在途的信封被丟）。被盜的機器同時要 `sampan hub revoke`。
 
