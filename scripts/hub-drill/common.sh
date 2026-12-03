@@ -29,6 +29,8 @@ find_python() {  # the Python sampan is installed in (its script's first line), 
     say "找不到裝了 sampan 的 Python（SAMPAN_DRILL_PY 可以指定）" >&2; exit 2
 }
 
+# probe.py runs with -P -s (not -I) so that a PYTHONPATH the caller set, for a checkout that is not installed, still works;
+# that also means a PYTHONPATH pointing at another sampan would be the one probed
 probe() { "$PY" -P -s "$DRILL_DIR/probe.py" "$@"; }
 
 cleanup() {
@@ -41,11 +43,11 @@ cleanup() {
 
 wait_for() {  # wait_for <seconds> <what> <pid that must stay alive> <command...>: until the command succeeds, up to that long
     limit=$1; what=$2; pid=$3; shift 3
-    waited=0
+    started=$(date +%s)  # real seconds, not loop turns: each check may itself take a while on a slow machine
     until "$@" 2>/dev/null; do
         kill -0 "$pid" 2>/dev/null || { say "$what 自己結束了，沒有起來" >&2; return 1; }
-        [ "$waited" -lt $((limit * 5)) ] || { say "$what 等了 ${limit} 秒還沒起來" >&2; return 1; }
-        sleep 0.2; waited=$((waited + 1))
+        [ $(( $(date +%s) - started )) -lt "$limit" ] || { say "$what 等了 ${limit} 秒還沒起來" >&2; return 1; }
+        sleep 0.2
     done
 }
 

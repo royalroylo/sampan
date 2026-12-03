@@ -51,8 +51,8 @@ class DrillTest(unittest.TestCase):
         self.check("rotate.sh", ["desktop 丟掉它：unknown-kid", "退役後 laptop → desktop 仍通", "兩台都只剩 k2"])
 
     def test_a_slow_start_of_the_stub_and_the_hub_is_waited_for_not_raced(self):
-        # the fake token endpoint and the hub each start 4 seconds late (a CI runner is slow, and its resolver can be slower)
-        self.check("revoke.sh", ["重新登記後 laptop → desktop 又送得到"], env_extra={"SAMPAN_DRILL_START_DELAY": "4"})
+        # the fake token endpoint and the hub each start 11 seconds late: longer than the 5 and 10 seconds v0.30.0 waited
+        self.check("revoke.sh", ["重新登記後 laptop → desktop 又送得到"], env_extra={"SAMPAN_DRILL_START_DELAY": "11"})
 
     def test_the_scripts_refuse_without_a_mode(self):
         for name in ("revoke.sh", "rotate.sh"):
@@ -77,7 +77,7 @@ class StubIdpTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, True)
         (d / "clients").write_text("client-a s3cret\n")
         proc = sp.Popen([sys.executable, "-I", str(DRILL / "stubidp.py"), str(d / "clients"), str(d / "port")],
-                        env={**os.environ, "SAMPAN_DRILL_START_DELAY": "2"})
+                        env={**os.environ, "SAMPAN_DRILL_START_DELAY": "6"})
         self.addCleanup(proc.wait)
         self.addCleanup(proc.terminate)
         for _ in range(600):  # up to a minute: a slow runner must not decide this test

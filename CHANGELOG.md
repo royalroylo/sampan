@@ -11,9 +11,9 @@ Upgrading: nothing to do; no code change in `src/`, only the drill scripts, thei
 
 ### Fixed
 
-- The drill tests (`tests/test_drill_scripts.py`) failed on GitHub's macOS runners: the fake token endpoint of `scripts/hub-drill/` did not write its port within the five seconds the drill and the test waited (Python's `HTTPServer` asks the resolver for the host's full name when it binds, which can take longer than that on a slow runner). The endpoint no longer does that, and the drill and the test wait up to a minute for the endpoint and the hub (and stop at once with a message if one of them exits), instead of five or ten seconds.
+- The drill tests (`tests/test_drill_scripts.py`) failed on GitHub's macOS runners: the fake token endpoint of `scripts/hub-drill/` did not write its port within the five (the test) or ten (the drill) seconds they waited (Python's `HTTPServer` asks the resolver for the host's full name when it binds, which can take longer than that on a slow runner). The endpoint no longer does that, and the drill and the test wait up to a minute for the endpoint and the hub (and stop at once with a message if one of them exits), instead of five or ten seconds.
 - The drill scripts ran `probe.py` with `python -I`, which ignores `PYTHONPATH`, so a checkout that is not installed (`PYTHONPATH=src python3 -m unittest …`) always failed the two drill tests. They now use `-P -s` and honour `PYTHONPATH`.
-- A test (`SAMPAN_DRILL_START_DELAY`) starts the endpoint and the hub four seconds late, to show nothing depends on how fast they start.
+- A test (`SAMPAN_DRILL_START_DELAY`) starts the endpoint and the hub eleven seconds late, to show nothing depends on how fast they start.
 
 ## [0.30.0] - 2026-12-03
 
@@ -790,7 +790,7 @@ First public release. Versions up to 0.5.3 were released privately under the nam
 ### Security
 - Credentials in git URLs are no longer shown in output.
 
-[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.28.3...HEAD
+[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.30.1...HEAD
 [0.30.1]: https://github.com/royalroylo/sampan/releases/tag/v0.30.1
 [0.30.0]: https://github.com/royalroylo/sampan/releases/tag/v0.30.0
 [0.29.1]: https://github.com/royalroylo/sampan/releases/tag/v0.29.1
