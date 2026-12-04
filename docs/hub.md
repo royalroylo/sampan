@@ -137,7 +137,7 @@ sampan 只做標準的 OAuth／OIDC，不替你決定前面放什麼。下面分
 - socket 預設權限 600，建立時就是 600（先設 umask 再綁定，不會有一瞬間更寬；`--socket-mode` 最寬 660，更寬的 hub 不會啟動）。反向代理或 Tunnel 的程式要**用同一個使用者**連它，這是最簡單的做法。如果它必須是另一個使用者：建專用群組、`--socket-mode 660`、資料夾 750、socket 不能放在 700 的家目錄裡；最寬只允許 660（其他人永遠不行）；不建議。
 - 同一個路徑同時只能有一個 hub：hub 在 socket 旁邊用一個鎖檔（`hub.sock.lock`，停止時一起移除）擋住第二個。
 - 啟動時：路徑上已經有**活著**的 socket（有東西在回應）就拒絕啟動，不會搶；上次當掉留下的**失效** socket 會自己清掉再綁；路徑上是一般檔案或符號連結就拒絕，不動它。停止時只移除自己建的那個 socket。
-- 接法（通用）：Tunnel 的 ingress 或反向代理的上游寫成 `unix:/絕對路徑/hub.sock`（例如 nginx 的 `proxy_pass http://unix:/絕對路徑/hub.sock;`）。代理比 hub 先起來時，請求會回 502，hub 起來、socket 出現後就恢復，不用重啟代理。`sampan hub install --print --user <hub 使用者> --socket [路徑]` 印出的 plist 用這個位址（不給路徑＝hub 資料夾裡的 `hub.sock`）；`sampan hub status --host --listen unix:<路徑>` 會檢查 socket 的擁有者、權限和它的資料夾，並經由 socket 問 `/health`。
+- 接法（通用）：Tunnel 的 ingress 或反向代理的上游寫成 `unix:/絕對路徑/hub.sock`（例如 nginx 的 `proxy_pass http://unix:/絕對路徑/hub.sock;`）。代理比 hub 先起來時，請求會回 502，hub 起來、socket 出現後就恢復，不用重啟代理。`sampan hub install --print --user <hub 使用者> --socket [路徑]` 印出的 plist 執行的是 hub 使用者自己裝的 sampan（`<家目錄>/.local/bin/sampan`，用 `--program` 改），並用這個位址（不給路徑＝hub 資料夾裡的 `hub.sock`）；`sampan hub status --host --listen unix:<路徑>` 會檢查 socket 的擁有者、權限和它的資料夾，並經由 socket 問 `/health`。
 
 **你（部署者）要選的**
 - **`/health` 要不要對外**：hub 的 `/health` 不需要登入，只回 `{"ok": true, "proto": 1}`，不含別的。它方便監控，但也讓外人知道有 hub 在。要擋就在反向代理或 Tunnel 擋掉 `/health`（hub 主機本機仍然看得到）；要留就留著，那是它唯一公開的路徑。

@@ -24,6 +24,7 @@ Upgrading: nothing to do for a machine that does not use a hub. For a hub host: 
 - Connections that have not shown who they are are limited separately (16 at a time, 5 seconds to send the request line and headers), so a flood of bad requests cannot fill the 64 places signed-in long polls need. Counting failed logins no longer waits for the core's lock.
 - A token request to the identity provider carries only what OAuth needs: the access gateway's service token (`access_client_id` / `access_client_secret`, optional) goes to the hub only. A token endpoint behind a gateway that needs that token is not supported.
 - `HubServer` no longer calls `socket.getfqdn` when it binds (a slow resolver could hold the start up for many seconds). Messages no longer name a product (the redirect hint, the revoke reminder).
+- `sampan hub install --print` writes the hub user's own sampan (`<home>/.local/bin/sampan`, or `--program`) as the program to run, not the sampan of whoever prints it.
 - The hub sets its umask to 077 when it starts. Every HTTP method and malformed request gets the same small JSON, not the standard library's error page. A hub on a Unix socket also keeps a lock file (`<socket>.lock`) so a second hub, or a restart that overlaps the first, cannot take over a live socket. `typ` in the header may be written `application/at+jwt`. The limit on unknown connections guards the threads only: a per-source rate limit in front is required (docs).
 
 ## [0.30.1] - 2026-12-03

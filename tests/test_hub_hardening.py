@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -569,6 +570,12 @@ class CommandTest(Case):
         self.assertNotIn("/opt/homebrew", text)
         self.assertNotIn("--dev", text)
         self.assertIn("Unix socket", text)
+        # the hub runs the hub user's own sampan, not the one of whoever prints this
+        self.assertRegex(text, r"<string>/(Users|home)/hubuser/\.local/bin/sampan</string>")
+        self.assertNotIn(sys.executable, text)
+        out = []
+        self.assertEqual(hubcmd.cmd_hub_install(None, self.args(socket="/srv/hub/hub.sock", program="/opt/hub/bin/sampan", **base), out.append), 0)
+        self.assertIn("<string>/opt/hub/bin/sampan</string>", "\n".join(out))
         out = []
         self.assertEqual(hubcmd.cmd_hub_install(None, self.args(socket="/srv/hub/hub.sock", socket_mode="660", **base), out.append), 0)
         text = "\n".join(out)

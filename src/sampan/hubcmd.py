@@ -287,7 +287,6 @@ def cmd_hub_install(cfg, args, out):
     import sys
 
     from . import service
-    from .doctor import current_sampan
     if not getattr(args, "print_only", False):
         out("❌ sampan hub install 只印不寫：加 --print，把印出的 plist 由有權限的人放進 /Library/LaunchDaemons")
         return 2
@@ -339,7 +338,10 @@ def cmd_hub_install(cfg, args, out):
     if kind == "unix" and mode != "600":
         extra += ["--socket-mode", mode]
     extra += ["--log-file", str(getattr(args, "log_file", None) or state / "hub.log")]  # rotated: 5 MB, 3 old files
-    out(service.hub_plist_text(current_sampan(), state, user, listen, extra).rstrip())
+    # the program the hub runs is the hub user's own install (`uv tool install` as that user), not the sampan of whoever prints
+    # this: an administrator's or an agent's sampan would be a program the hub user does not own and cannot trust
+    program = getattr(args, "program", None) or str(Path(folder) / ".local" / "bin" / "sampan")
+    out(service.hub_plist_text(program, state, user, listen, extra).rstrip())
     out("")
     out(f"# 放在 /Library/LaunchDaemons/{service.HUB_LABEL}.plist（擁有者 root:wheel、權限 644），然後（需要 sudo）：")
     out(f"#   sudo launchctl bootstrap system /Library/LaunchDaemons/{service.HUB_LABEL}.plist")
