@@ -655,7 +655,8 @@ def _cmd_hub(cfg, run, args):
             try:
                 caller = lookup_caller(cfg, run, os.getpid())
             except CallerUnsure as e:
-                caller = unsure_caller(e) if len(e.args) > 1 and e.args[1] else None
+                # only a process the service manager started itself (parent is init/launchd) gets the benefit of the doubt
+                caller = unsure_caller(e) if (len(e.args) > 1 and e.args[1]) or os.getppid() != 1 else None
         else:
             caller = command_caller(cfg, run, os.getpid())
         if _agent_refused(cfg, caller, out):

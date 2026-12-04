@@ -79,9 +79,13 @@ class NoConfig(unittest.TestCase):
     def test_serve_with_an_unreadable_process_table_is_not_refused(self):
         from sampan.send import CallerUnsure
         with mock.patch("sampan.send.lookup_caller", side_effect=CallerUnsure("讀不到行程表", "")):
-            rc, text = self.run_cli(["hub", "serve"])
-        self.assertNotIn("MCP", text)  # not the agent refusal: serve's own missing-option message
-        self.assertIn("--issuer", text)
+            with mock.patch("os.getppid", return_value=1):  # started by the service manager
+                rc, text = self.run_cli(["hub", "serve"])
+            self.assertNotIn("MCP", text)  # not the agent refusal: serve's own missing-option message
+            self.assertIn("--issuer", text)
+            rc, text = self.run_cli(["hub", "serve"])  # started from a shell: no benefit of the doubt
+            self.assertEqual(rc, 2)
+            self.assertNotIn("--issuer", text)
         with mock.patch("sampan.send.lookup_caller", side_effect=CallerUnsure("讀不到 tmux", "claude")):
             rc, text = self.run_cli(["hub", "serve"])
         self.assertEqual(rc, 2)
