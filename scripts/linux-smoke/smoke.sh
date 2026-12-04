@@ -171,9 +171,11 @@ expect "hub install without --print is refused" test "$rc" = 2
 
 step "hub drills: revoke and rotate (a throwaway hub and two machines in a temp folder)"
 for drill in revoke rotate; do
-    out=$(sh "$(dirname "$0")/../hub-drill/$drill.sh" --self-test 2>&1); rc=$?; echo "$out" | tail -8
-    expect "$drill drill exits 0" test "$rc" = 0
-    expect "$drill drill says it passed" has "演練通過" "$out"
+    for mode in "" --unix; do
+        out=$(sh "$(dirname "$0")/../hub-drill/$drill.sh" --self-test $mode 2>&1); rc=$?; echo "$out" | tail -8
+        expect "$drill drill $mode exits 0" test "$rc" = 0
+        expect "$drill drill $mode says it passed" has "演練通過" "$out"
+    done
 done
 
 step "cleanup (sessions of this container only)"

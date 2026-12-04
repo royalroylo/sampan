@@ -1,6 +1,7 @@
 #!/bin/sh
 # Drill: revoke a machine, check it is refused at once, and register it again with a new OAuth client.
 #   revoke.sh --self-test        a throwaway hub (--dev), a stub token endpoint and two machines, all in a temp folder
+#   revoke.sh --self-test --unix the same with the hub on a Unix socket and a small forwarder in place of a tunnel
 #   revoke.sh --real NAME        you do the steps on the hub host and at the identity provider; this checks what the machine
 #                                NAME (a client made for the drill, this machine's config) sees before and after
 # Standard library and sh only. It never prints a key, a token, a client secret or a message text.
@@ -69,7 +70,7 @@ real() {
 }
 
 case "${1:-}" in
-    --self-test) self_test ;;
+    --self-test) [ "${2:-}" = "--unix" ] && DRILL_UNIX=1; self_test ;;
     --real) [ -n "${2:-}" ] || usage; real "$2" ;;
     *) usage ;;
 esac

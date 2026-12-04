@@ -5,6 +5,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-04
+
+Upgrading: nothing to do for a machine that does not use a hub. For a hub host: the protocol, `hub.db` and the clients are unchanged (older clients keep working). What a stranger sees changes (below), and `sampan hub install --print` now needs `--issuer`, `--audience` and `--jwks-url` (as in 0.30.0) and prints a rotated `--log-file`.
+
+### Added
+
+- **The hub can listen on a Unix socket**: `sampan hub serve --listen unix:/absolute/path/hub.sock` (TCP on loopback still works), `--socket-mode` (default 600, never wider than 660). The socket is 600 from the moment it exists; the folder must be real, owned by the hub's user and not writable by others; a live socket is never taken over, a dead one left by a crash is removed, a regular file or a symlink at the path is refused; only the socket the server made is removed at the end. `sampan hub install --print --socket [path]` prints a plist for it, `sampan hub status --host --listen unix:<path>` checks the socket and asks `/health` through it. The drill scripts take `--self-test --unix` (the hub on a socket, a small forwarder in place of a tunnel).
+- `sampan hub serve --log-file <file>` (5 MB a file, 3 old files, mode 600) and `--max-unauth` (default 16).
+- Docs (zh and en): hardening and what the deployer chooses: whether `/health` is public, an extra door in front, suggested rate limits, a Unix socket behind a tunnel or reverse proxy, log rotation.
+
+### Changed
+
+- **Before login every refusal is the same plain 401** (no token, a bad token, the wrong user agent, a `--dev` hub behind a proxy, no keys to check with, a token without `azp`, a path that does not exist); the reason goes to the log only. After login, an unknown path is still a 404. The `Server` header says only `hub`. The hub does not interpret `..` or `%2e%2e`.
+- Only access tokens pass: a `typ` in the payload must be `Bearer` (any case), a `typ` in the header must be `JWT` or `at+jwt`; a provider that sets none is accepted as before.
+- The log writes a path only when this hub serves it or the caller is signed in (otherwise `-`), cut to 100 characters with control characters and non-ASCII escaped.
+- Connections that have not shown who they are are limited separately (16 at a time, 5 seconds to send the request line and headers), so a flood of bad requests cannot fill the 64 places signed-in long polls need. Counting failed logins no longer waits for the core's lock.
+- A token request to the identity provider carries only what OAuth needs: the access gateway's service token (`access_client_id` / `access_client_secret`, optional) goes to the hub only. A token endpoint behind a gateway that needs that token is not supported.
+- `HubServer` no longer calls `socket.getfqdn` when it binds (a slow resolver could hold the start up for many seconds). Messages no longer name a product (the redirect hint, the revoke reminder).
+- The hub sets its umask to 077 when it starts.
+
 ## [0.30.1] - 2026-12-03
 
 Upgrading: nothing to do; no code change in `src/`, only the drill scripts, their tests and version references. v0.30.0 itself is not touched.
@@ -790,7 +810,8 @@ First public release. Versions up to 0.5.3 were released privately under the nam
 ### Security
 - Credentials in git URLs are no longer shown in output.
 
-[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.30.1...HEAD
+[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/royalroylo/sampan/releases/tag/v0.31.0
 [0.30.1]: https://github.com/royalroylo/sampan/releases/tag/v0.30.1
 [0.30.0]: https://github.com/royalroylo/sampan/releases/tag/v0.30.0
 [0.29.1]: https://github.com/royalroylo/sampan/releases/tag/v0.29.1

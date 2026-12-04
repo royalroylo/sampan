@@ -33,9 +33,12 @@ find_python() {  # the Python sampan is installed in (its script's first line), 
 # that also means a PYTHONPATH pointing at another sampan would be the one probed
 probe() { "$PY" -P -s "$DRILL_DIR/probe.py" "$@"; }
 
+sockdir=""
+
 cleanup() {
     [ -n "$tmp" ] && [ -s "$tmp/hub/pid" ] && kill "$(cat "$tmp/hub/pid")" 2>/dev/null
     for p in $pids; do kill "$p" 2>/dev/null; done
+    [ -n "$sockdir" ] && rm -rf "$sockdir"
     [ -n "$tmp" ] && rm -rf "$tmp"
 }
 
@@ -93,9 +96,24 @@ selftest_world() {
     wait_for 60 "假的 token 端點" "$idp_pid" test -s "$tmp/idp.port" || exit 2
     idp_port=$(cat "$tmp/idp.port")
     hub_port=$(free_port)
-    mach hubhost sh -c 'echo $$ > "$0"; sleep "${SAMPAN_DRILL_START_DELAY:-0}"; exec "$@"' "$tmp/hub/pid" "$SAMPAN" hub serve --dev --listen "127.0.0.1:$hub_port" \
+    if [ "${DRILL_UNIX:-0}" = 1 ]; then
+        # the hub listens on a Unix socket in a short private folder (socket paths are limited to about 100 bytes); a
+        # small forwarder on the loopback port stands in for the tunnel that would carry the clients to it
+        sockdir=$(mktemp -d /tmp/sampan-drill-sock.XXXXXX) || exit 2
+        chmod 700 "$sockdir"
+        listen="unix:$sockdir/hub.sock"
+    else
+        listen="127.0.0.1:$hub_port"
+    fi
+    mach hubhost sh -c 'echo $$ > "$0"; sleep "${SAMPAN_DRILL_START_DELAY:-0}"; exec "$@"' "$tmp/hub/pid" "$SAMPAN" hub serve --dev --listen "$listen" \
         --db "$tmp/hub/hub.db" >"$tmp/hub/out.log" 2>&1 &
     hub_pid=$!; pids="$pids $hub_pid"
+    if [ -n "$sockdir" ]; then
+        wait_for 60 "hub 的 Unix socket" "$hub_pid" test -S "$sockdir/hub.sock" || { say "hub 的輸出：$(tail -n 3 "$tmp/hub/out.log" 2>/dev/null)" >&2; exit 2; }
+        "$PY" -I "$DRILL_DIR/unixfwd.py" "$sockdir/hub.sock" "$hub_port" & fwd_pid=$!; pids="$pids $fwd_pid"
+        mode=$(ls -l "$sockdir/hub.sock" | cut -c1-10)
+        [ "$mode" = "srw-------" ] && say "  hub 聽在 Unix socket（權限 ${mode}），轉送程式代替 Tunnel" || { say "socket 的權限不是 600：$mode" >&2; exit 2; }
+    fi
     wait_for 60 "hub" "$hub_pid" "$PY" -I -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$hub_port/health', timeout=1)" \
         || { say "hub 的輸出：$(tail -n 3 "$tmp/hub/out.log" 2>/dev/null)" >&2; exit 2; }
     mach laptop "$SAMPAN" machine --name laptop >/dev/null

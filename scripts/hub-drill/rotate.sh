@@ -1,6 +1,7 @@
 #!/bin/sh
 # Drill: rotate the owner key (k1 → k2) across two machines, including the mistake (using k2 before the other machine has it).
 #   rotate.sh --self-test        a throwaway hub (--dev), a stub token endpoint and two machines, all in a temp folder
+#   rotate.sh --self-test --unix the same with the hub on a Unix socket and a small forwarder in place of a tunnel
 #   rotate.sh --real             step by step on your own machines (a pair made for the drill): you copy the new key by hand;
 #                                this machine's `connect keys` is checked at each step
 # Standard library and sh only. It never prints a key, a token, a client secret or a message text.
@@ -81,7 +82,7 @@ real() {
 kids_here() { "$SAMPAN" connect keys | sed -n 's/^  \(k[0-9]*\).*/\1/p' | tr '\n' ' ' | sed 's/ $//'; }
 
 case "${1:-}" in
-    --self-test) self_test ;;
+    --self-test) [ "${2:-}" = "--unix" ] && DRILL_UNIX=1; self_test ;;
     --real) real ;;
     *) usage ;;
 esac

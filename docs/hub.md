@@ -23,7 +23,7 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
    token_url = "https://idp.example.com/realms/work/protocol/openid-connect/token"
    client_id = "sampan-laptop"
    client_secret = "…"
-   # 選填：前面有 Cloudflare Access 時，這台機器的 service token
+   # 選填：前面有存取閘道時，這台機器的 service token（只送給 hub，不送給身分提供者的 token 端點）
    access_client_id = "…"
    access_client_secret = "…"
    # 選填：到期日（YYYY-MM-DD）。sampan 不知道外部密碼什麼時候到期，你填了 doctor 才會提醒，沒填就不檢查
@@ -119,3 +119,28 @@ sudo -u <hub 使用者> env -i HOME=<hub 家目錄> PATH=/usr/bin:/bin <hub 家�
 **演練腳本**（`scripts/hub-drill/`，只用 sh 與標準函式庫）：
 - `revoke.sh --self-test`、`rotate.sh --self-test`：在暫存資料夾起一個測試用 hub（`--dev`）、一個假的 token 端點和兩台機器，走完整個撤銷／重新登記或輪替（含太早 `use` 的錯誤示範），結束碼 0 才算通過；不碰真實的設定、登記表、tmux 與服務。
 - `revoke.sh --real <機器名稱>`、`rotate.sh --real`：給專門建來演練的機器。步驟由你在 hub 主機與身分提供者手動做，腳本只在前後各做一次唯讀的檢查（hello 的結果與耗時、`connect status`、`connect keys`），並提示你去 hub 主機看對應的稽核事件。
+
+## 對外加固與部署者的取捨（0.31）
+
+sampan 只做標準的 OAuth／OIDC，不替你決定前面放什麼。下面分成「hub 自己做了什麼」和「你（部署者）要選什麼」。
+
+**hub 自己做的**
+- **認證之前，每一種不對都是同一個 401**：沒帶 token、token 壞了、user agent 不對、`--dev` 的 hub 前面有代理、拿不到公鑰、token 沒有 `azp`、路徑不存在，回的本文與標頭完全一樣，不透露原因；原因（一個短代碼）只寫在 hub 的日誌。登入之後，不存在的路徑才回 404。`Server` 標頭只寫 `hub`，不報產品名、版本或 Python 版本。hub 不解讀路徑裡的 `..`、`%2e%2e`：不是它服務的路徑一律不處理。
+- **只收存取 token**：token 的 `typ`（payload）若存在，必須是 `Bearer`（不分大小寫），擋掉同一個身分提供者簽的 ID token 與 refresh token；header 的 `typ` 若存在，只收 `JWT` 或 `at+jwt`；沒有 `typ` 的身分提供者照常通過。
+- **日誌不照抄別人打來的東西**：路徑只有「這個 hub 提供的路徑」或「已登入的呼叫者」才會寫進日誌，其他一律寫 `-`；寫的路徑最多 100 字元，控制字元與非 ASCII 寫成 `\xNN`，不能偽造一行。日誌不記標頭、本文、token。`--log-file <檔>`：寫到檔案、5 MB 換檔、留 3 份、權限 600（不給就印到標準輸出，交給 launchd 或 systemd 的日誌處理；`hub install --print` 印出的 plist 預設用 `--log-file`）。
+- **還沒認證的連線另設上限**：同時最多 `--max-unauth`（預設 16）條還沒證明自己是誰的連線，且要在 5 秒內送完請求行與標頭；已登入的長輪詢不算在裡面，所以一陣亂打的連線塞不滿合法客戶端的位子（總上限仍是 64）。被拒的一方收到 503，最多影響新的連線幾秒。驗證失敗的計數有自己的鎖，不會拖慢真正的請求；稽核仍是每分鐘第一次一行、其餘合併。
+- **token 請求只帶 OAuth 需要的東西**：`credentials.toml` 的 `access_client_id`／`access_client_secret`（存取閘道的 service token，選填）只送給 hub，**不會**送給身分提供者的 token 端點。如果你的 token 端點本身也在需要那個 token 的閘道後面，這個版本不支援（把 token 端點放在不需要它的位置，或用一般的網路控制限制來源）。
+- **hub 啟動不問解析器自己的全名**（不再呼叫 `getfqdn`），所以解析器慢的機器上不會卡著起不來。
+
+**Unix socket（選用）**：`sampan hub serve --listen unix:/絕對路徑/hub.sock`，TCP 的 `127.0.0.1:埠` 照舊可用。好處：hub 沒在跑的時候，同一台機器上的其他使用者**占不到**一個埠假冒 hub；socket 的擁有者與權限由 sampan 控制。
+- socket 放在 hub 專屬使用者的資料夾（建議就是放資料庫的那個，權限 700）。資料夾必須是真正的資料夾（不是符號連結）、屬於執行 hub 的使用者、群組與其他人不能寫；不符合就拒絕啟動。路徑最多 103 位元組（macOS 的 `sun_path` 上限），不含空白，要是絕對路徑。
+- socket 預設權限 600，建立時就是 600（先設 umask 再綁定，不會有一瞬間更寬）。反向代理或 Tunnel 的程式要**用同一個使用者**連它，這是最簡單的做法。如果它必須是另一個使用者：建專用群組、`--socket-mode 660`、資料夾 750、socket 不能放在 700 的家目錄裡；最寬只允許 660（其他人永遠不行）；不建議。
+- 啟動時：路徑上已經有**活著**的 socket（有東西在回應）就拒絕啟動，不會搶；上次當掉留下的**失效** socket 會自己清掉再綁；路徑上是一般檔案或符號連結就拒絕，不動它。停止時只移除自己建的那個 socket。
+- 接法（通用）：Tunnel 的 ingress 或反向代理的上游寫成 `unix:/絕對路徑/hub.sock`（例如 nginx 的 `proxy_pass http://unix:/絕對路徑/hub.sock;`）。代理比 hub 先起來時，請求會回 502，hub 起來、socket 出現後就恢復，不用重啟代理。`sampan hub install --print --user <hub 使用者> --socket [路徑]` 印出的 plist 用這個位址（不給路徑＝hub 資料夾裡的 `hub.sock`）；`sampan hub status --host --listen unix:<路徑>` 會檢查 socket 的擁有者、權限和它的資料夾，並經由 socket 問 `/health`。
+
+**你（部署者）要選的**
+- **`/health` 要不要對外**：hub 的 `/health` 不需要登入，只回 `{"ok": true, "proto": 1}`，不含別的。它方便監控，但也讓外人知道有 hub 在。要擋就在反向代理或 Tunnel 擋掉 `/health`（hub 主機本機仍然看得到）；要留就留著，那是它唯一公開的路徑。
+- **前面要不要再加一道門**：hub 的驗證是 OIDC token ＋ 允許清單 ＋ 人工核准，不依賴前面還有別的東西。想多一層：在反向代理加存取控制（來源 IP、mTLS、閘道的 service token，後者 sampan 會替客戶端帶給 hub，見上），或只放行 `/v1/*` 與 `/health` 兩種路徑。
+- **速率限制的建議值**（在前面的代理或 WAF 做，hub 本身只做連線數上限）：`/v1/*` 每個來源每分鐘 60～120 個請求；長輪詢每台機器同時只有 1 條（hub 也會讓新的取代舊的）；同一個來源 1 分鐘內超過 10～20 次 401 就暫時封鎖。這些是起點，依機器數調整。
+- **日誌輪替**：用 `--log-file`（5 MB × 3 份，權限 600）就不用另外設；用標準輸出的話，讓 launchd／systemd 或系統的日誌輪替處理，並確認檔案權限是 600。稽核檔 `audit.log` 另外自己會在 5 MB 換檔。
+- **身分提供者與 token 端點**：sampan 不綁特定產品，只要是標準的 OIDC（RS256、client credentials）就行；token 端點不需要任何閘道標頭。

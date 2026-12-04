@@ -14,7 +14,7 @@ DRILL = Path(__file__).resolve().parent.parent / "scripts" / "hub-drill"
 SRC = Path(__file__).resolve().parent.parent / "src"
 
 
-def run_drill(test, name, extra=(), env_extra=None):
+def run_drill(test, name, extra=(), env_extra=None):  # extra: more arguments after --self-test
     home = Path(tempfile.mkdtemp())
     test.addCleanup(shutil.rmtree, home, True)
     tmpdir = Path(tempfile.mkdtemp())
@@ -49,6 +49,15 @@ class DrillTest(unittest.TestCase):
 
     def test_the_rotate_drill_passes_including_the_unknown_kid_mistake(self):
         self.check("rotate.sh", ["desktop 丟掉它：unknown-kid", "退役後 laptop → desktop 仍通", "兩台都只剩 k2"])
+
+    def test_both_drills_also_pass_with_the_hub_on_a_unix_socket(self):
+        for name in ("revoke.sh", "rotate.sh"):
+            done, home, tmpdir = run_drill(self, name, extra=("--unix",))
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("演練通過", done.stdout)
+            self.assertIn("Unix socket（權限 srw-------）", done.stdout)
+            self.assertEqual(sorted(Path("/tmp").glob("sampan-drill-sock.*")), [], "the socket folder was left behind")
+            self.assertEqual(list(tmpdir.iterdir()), [])
 
     def test_a_slow_start_of_the_stub_and_the_hub_is_waited_for_not_raced(self):
         # the fake token endpoint and the hub each start 11 seconds late: longer than the 5 and 10 seconds v0.30.0 waited
