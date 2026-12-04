@@ -279,7 +279,7 @@ def _stat(path):
         return None, "denied"
 
 
-def host_checks(db_path, run, *, now, platform, uid, skews, rows=None, deep=False, health=None):
+def host_checks(db_path, run, *, now, platform, uid, skews, rows=None, deep=False, health=None, socket_path=None):
     """The hub host's side. rows: {"machines": [...], "stuck": n, "events": {...}} read from the database by the caller (so
     this module needs no hub import); skews: {machine: seconds}; health: the parsed answer of GET /health or None."""
     out = []
@@ -318,6 +318,8 @@ def host_checks(db_path, run, *, now, platform, uid, skews, rows=None, deep=Fals
     else:
         out.append(("info", "資料庫完整性：未檢查（sampan hub status --host 才會檢查）" if not deep else "資料庫完整性：未檢查（讀不到）", ""))
     out.extend(backup_checks(run, (("hub 資料夾", folder),), platform))
+    if socket_path:
+        out.extend(socket_checks(socket_path, uid))
     # --- the clock: told by the machines, not by the hub itself
     ahead = [v for v in skews.values()]
     if not ahead:
@@ -355,6 +357,31 @@ def host_checks(db_path, run, *, now, platform, uid, skews, rows=None, deep=Fals
             out.append(("fail", "/health 回了不該有的內容：" + "、".join(sorted(extra)) if extra else "/health 沒有回 ok", ""))
     else:
         out.append(("info", "/health：沒有檢查（hub 不在 --listen 的位址，或沒有在跑）", ""))
+    return out
+
+
+def socket_checks(path, uid):
+    """The hub's Unix socket: there, a socket, owned by the hub's user, and not open to anyone else; its folder private."""
+    out = []
+    st, why = _stat(path)
+    if why == "denied":
+        return [("info", f"Unix socket {path}：無法判斷（不是 hub 專屬使用者，讀不到）", "")]
+    if st is None:
+        return [("fail", f"Unix socket {path} 不存在", "hub 沒在跑，或 --listen 給的路徑不是它在用的那個")]
+    if not stat.S_ISSOCK(st.st_mode):
+        return [("fail", f"{path} 不是 socket", "")]
+    problems = []
+    if st.st_uid != uid:
+        problems.append("擁有者不是目前的使用者")
+    if st.st_mode & 0o007:
+        problems.append(f"權限是 {st.st_mode & 0o777:o}，其他人讀寫得到（最寬 660）")
+    fst, _ = _stat(Path(path).parent)
+    if fst is not None and fst.st_mode & 0o022:
+        problems.append(f"資料夾的權限是 {fst.st_mode & 0o777:o}，群組或其他人寫得進去")
+    if problems:
+        out.extend(("fail", f"Unix socket {path}：{p}", "chmod／chown 修正（socket 600，資料夾 700）") for p in problems)
+    else:
+        out.append(("ok", f"Unix socket {path} 的擁有者與權限正確（{st.st_mode & 0o777:o}）", ""))
     return out
 
 

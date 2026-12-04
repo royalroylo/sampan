@@ -36,12 +36,15 @@ class OidcTest(unittest.TestCase):
     def verifier(self, **kw):
         return OidcVerifier(ISS, AUD, JWKS, fetch=self.jwks, clock=lambda: self.now[0], **kw)
 
-    def token(self, kid="k1", alg="RS256", key=None, **claims):
+    def token(self, kid="k1", alg="RS256", key=None, header_typ=None, **claims):
         real = time.time()
         base = {"iss": ISS, "aud": [AUD, "account"], "sub": "svc-laptop", "azp": "client-laptop", "exp": real + 900, "iat": real - 5}
         base.update(claims)
         base = {k: v for k, v in base.items() if v is not None}
-        return self.jwt.encode(base, key or self.keys[kid], algorithm=alg, headers={"kid": kid})
+        headers = {"kid": kid}
+        if header_typ is not None:
+            headers["typ"] = header_typ
+        return self.jwt.encode(base, key or self.keys[kid], algorithm=alg, headers=headers)
 
     def code(self, verifier, token):
         try:
@@ -49,6 +52,29 @@ class OidcTest(unittest.TestCase):
         except hp.ProtoError as e:
             return e.code
         return None
+
+    def test_only_an_access_token_passes_by_its_typ(self):
+        v = self.verifier()
+        for typ in ("Bearer", "bearer", "BEARER"):
+            self.assertIsNone(self.code(v, self.token(typ=typ)), typ)
+        for typ in ("ID", "Refresh", "Offline", "Serialized-ID", "", 7):
+            self.assertEqual(self.code(v, self.token(typ=typ)), "unauthorized", typ)
+        self.assertIsNone(self.code(v, self.token()))  # a provider that puts no typ in the claims is not turned away
+
+    def test_the_typ_header_when_there_is_one_must_be_an_access_token_type(self):
+        v = self.verifier()
+        for typ in ("JWT", "jwt", "at+jwt", "AT+JWT"):
+            self.assertIsNone(self.code(v, self.token(header_typ=typ)), typ)
+        for typ in ("refresh+jwt", "id+jwt", "JWE"):
+            self.assertEqual(self.code(v, self.token(header_typ=typ)), "unauthorized", typ)
+
+    def test_every_refusal_is_a_plain_unauthorized_with_a_short_reason_for_the_log_only(self):
+        v = self.verifier()
+        for token in (self.token(typ="ID"), self.token(azp=None), "garbage"):
+            with self.assertRaises(hp.ProtoError) as e:
+                v(token)
+            self.assertEqual(e.exception.code, "unauthorized")
+            self.assertIn(e.exception.detail, ("", "token-type", "no-client", "no-keys"))
 
     def test_a_good_token_gives_the_client_and_subject(self):
         who = self.verifier()(self.token())

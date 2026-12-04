@@ -1,7 +1,7 @@
 """The client's HTTPS transport to the hub, and where its token comes from. Standard library only (urllib).
 
-Every request carries the custom User-Agent (Cloudflare answers 403 to Python's default one), never follows a redirect (a
-Cloudflare Access login page is not the hub), and goes over plain http only to a loopback address (tests, a hub on the same
+Every request carries the custom User-Agent (some gateways answer 403 to Python's default one), never follows a redirect (a
+gateway's login page is not the hub), and goes over plain http only to a loopback address (tests, a hub on the same
 machine). Network trouble and server errors are TransportError (the caller tries again later); an error the hub answered
 with is the hubproto.ProtoError it names.
 """
@@ -61,7 +61,7 @@ def request_json(url, *, method="GET", body=None, headers=None, timeout=40, open
     except (urllib.error.URLError, OSError, socket.timeout) as e:
         raise TransportError(f"{type(e).__name__}: {getattr(e, 'reason', e)}") from e
     if status in (301, 302, 303, 307, 308):
-        raise TransportError(f"被導向別處（HTTP {status}），像是 Cloudflare Access 的登入頁：檢查 service token")
+        raise TransportError(f"被導向別處（HTTP {status}），像是前面的存取閘道的登入頁：檢查 service token（credentials.toml 的 access_*）")
     if status >= 500:
         raise TransportError(f"HTTP {status}")
     if status == 204 or not raw:
@@ -142,7 +142,7 @@ class HttpTransport:
 
 def load_credentials(path):
     """The credentials file (TOML) as a dict, or a problem string. Required: hub_url, token_url, client_id, client_secret;
-    optional: access_client_id and access_client_secret (a Cloudflare Access service token for this machine)."""
+    optional: access_client_id and access_client_secret (an access gateway's service token for this machine: sent to the hub only, never to the token endpoint)."""
     problem = file_problem(path)
     if problem:
         return problem
@@ -159,7 +159,7 @@ def load_credentials(path):
 
 
 def access_headers(creds):
-    """The Cloudflare Access service token headers for this machine (none when the file has no such token)."""
+    """The access gateway's service token headers for this machine (sent to the hub, not to the identity provider) (none when the file has no such token)."""
     if creds.get("access_client_id") and creds.get("access_client_secret"):
         return {"CF-Access-Client-Id": creds["access_client_id"], "CF-Access-Client-Secret": creds["access_client_secret"]}
     return {}
@@ -167,7 +167,7 @@ def access_headers(creds):
 
 def transport_from_credentials(creds, *, clock, version, opener=None):
     ua = hp.user_agent(version)
-    extra = access_headers(creds)
-    token = TokenSource(creds["token_url"], creds["client_id"], creds["client_secret"], clock=clock, ua=ua,
-                        extra_headers=extra, opener=opener)
-    return HttpTransport(creds["hub_url"], token, ua=ua, extra_headers=extra, opener=opener)
+    # The access service token (when the file has one) goes to the hub only. The identity provider's token endpoint gets
+    # what OAuth needs and nothing more: a gateway token meant for the hub has no business at another party.
+    token = TokenSource(creds["token_url"], creds["client_id"], creds["client_secret"], clock=clock, ua=ua, opener=opener)
+    return HttpTransport(creds["hub_url"], token, ua=ua, extra_headers=access_headers(creds), opener=opener)

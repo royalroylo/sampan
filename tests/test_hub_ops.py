@@ -75,7 +75,7 @@ class BurstTest(unittest.TestCase):
         for _ in range(50):
             hub.note_auth_failed()
         self.assertEqual([a["action"] for a in hub.audit_log()].count("auth-failed"), 1)
-        hub._bursts["auth-failed"][0] -= AUTH_FAILED_WINDOW + 1  # the window is over
+        hub._auth_start -= AUTH_FAILED_WINDOW + 1  # the window is over
         hub.tick()
         actions = [a["action"] for a in hub.audit_log()]
         self.assertIn("auth-failed-count", actions)

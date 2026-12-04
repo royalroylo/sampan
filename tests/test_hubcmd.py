@@ -241,7 +241,7 @@ class HostTest(unittest.TestCase):
         self.run_cmd(hubcmd.cmd_approve, code=self.hub.machines()[0]["code"])
         rc, text = self.run_cmd(hubcmd.cmd_revoke)
         self.assertEqual(rc, 0)
-        self.assertIn("Keycloak", text)
+        self.assertIn("OAuth client", text)
         self.assertEqual(self.hub.machines()[0]["state"], "revoked")
         rc, text = self.run_cmd(hubcmd.cmd_audit)
         self.assertIn("machine-revoked", text)

@@ -70,8 +70,8 @@ class EndpointTest(HttpCase):
 
     def test_the_wrong_user_agent_is_refused(self):
         status, body = self.raw("/v1/peers", headers={"User-Agent": "Python-urllib/3.12", "Authorization": "Bearer stub.client-laptop.x"})
-        self.assertEqual(status, 400)
-        self.assertEqual(json.loads(body)["error"], "bad-request")
+        self.assertEqual(status, 401)  # a stranger is not told what the hub wants from a user agent
+        self.assertEqual(json.loads(body), {"error": "unauthorized", "message": hp.ERRORS["unauthorized"][1]})
 
     def test_unknown_paths_and_methods(self):
         h = {"User-Agent": UA, "Authorization": "Bearer stub.client-laptop.x"}
@@ -206,7 +206,7 @@ class HardeningTest(unittest.TestCase):
             req = (f"GET /v1/peers HTTP/1.0\r\nUser-Agent: {UA}\r\nAuthorization: Bearer stub.client-laptop.s\r\n{header}: 1.2.3.4\r\n\r\n").encode()
             out = self.raw(srv, req)
             self.assertTrue(out.startswith(b"HTTP/1.0 401"), (header, out[:40]))
-            self.assertIn(b"--dev", out)
+            self.assertNotIn(b"--dev", out)  # the reason is for the log, not for whoever asked
         direct = self.raw(srv, "GET /health HTTP/1.0\r\nCF-Connecting-IP: 1.1.1.1\r\n\r\n".encode())
         self.assertTrue(direct.startswith(b"HTTP/1.0 200"))  # /health says nothing, whoever asks
 
@@ -273,15 +273,32 @@ class TransportTest(HttpCase):
         self.assertTrue(all(r["ua"] == UA for r in self.idp.requests))
         self.assertTrue(all("Python-urllib" not in r["ua"] for r in self.idp.requests))
 
-    def test_the_access_service_token_headers_go_to_the_token_endpoint_and_the_hub(self):
+    def test_the_access_service_token_headers_go_to_the_hub_and_never_to_the_token_endpoint(self):
         creds = {"hub_url": self.server.url, "token_url": self.idp.url, "client_id": "client-laptop", "client_secret": "s1",
                  "access_client_id": "abc.access", "access_client_secret": "shh"}
         self.assertEqual(access_headers(creds), {"CF-Access-Client-Id": "abc.access", "CF-Access-Client-Secret": "shh"})
-        t = transport_from_credentials(creds, clock=self.clock, version="0.26.0")
+        seen = []
+
+        class Recording:
+            def open(self, req, timeout=None):
+                seen.append((req.full_url, {k.lower(): v for k, v in req.header_items()}))
+                return urllib.request.build_opener().open(req, timeout=timeout)
+        t = transport_from_credentials(creds, clock=self.clock, version="0.26.0", opener=Recording())
         t.hello(hello_payload("laptop"))
+        token_calls = [h for u, h in seen if u == self.idp.url]
+        hub_calls = [h for u, h in seen if u.startswith(self.server.url)]
+        self.assertTrue(token_calls and hub_calls)
+        for headers in token_calls:  # the identity provider gets what OAuth needs and nothing of the gateway's
+            self.assertNotIn("cf-access-client-id", headers)
+            self.assertNotIn("cf-access-client-secret", headers)
         sent = {k.lower(): v for k, v in self.idp.requests[0]["headers"].items()}
-        self.assertEqual((sent.get("cf-access-client-id"), sent.get("cf-access-client-secret")), ("abc.access", "shh"))
+        self.assertNotIn("cf-access-client-id", sent)
+        for headers in hub_calls:
+            self.assertEqual((headers.get("cf-access-client-id"), headers.get("cf-access-client-secret")), ("abc.access", "shh"))
+
+    def test_without_an_access_token_no_request_carries_one(self):
         self.assertEqual(access_headers({"client_id": "x"}), {})
+        self.assertEqual(access_headers({"access_client_id": "only-half"}), {})
 
     def test_the_token_is_reused_until_shortly_before_it_runs_out(self):
         self.idp.expires_in = 900
@@ -333,7 +350,7 @@ class TransportTest(HttpCase):
         self.idp.mode = "redirect"
         with self.assertRaises(TransportError) as e:
             request_json(self.idp.url, method="POST", body=b"x=1")
-        self.assertIn("Cloudflare Access", str(e.exception))
+        self.assertIn("登入頁", str(e.exception))
 
 
 class CredentialsTest(unittest.TestCase):

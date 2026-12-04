@@ -72,6 +72,7 @@ class HubCore:
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._pollers = {}  # machine id → the poll that is waiting for it (a newer one replaces it)
+        self._auth_lock, self._auth_start, self._auth_held = threading.Lock(), None, 0  # see note_auth_failed
         self._bursts = {}  # key → [window start (monotonic), events held back since the last line]
         self.audit_file = AuditFile(os.path.join(os.path.dirname(os.path.abspath(self.path)), "audit.log"))
         self._open()
@@ -159,9 +160,30 @@ class HubCore:
 
     def note_auth_failed(self):
         """A request whose token did not verify. Nothing about who (a token that did not verify names nobody), so one
-        global burst: the first failure of each minute gets a line, the rest are counted."""
+        global burst: the first failure of each minute gets a line, the rest are counted. The count has its own small lock:
+        a flood of bad tokens must not queue up on the lock every real request needs."""
+        now = time.monotonic()
+        with self._auth_lock:
+            if self._auth_start is not None and now - self._auth_start < AUTH_FAILED_WINDOW:
+                self._auth_held += 1
+                return
+            held, self._auth_held, self._auth_start = self._auth_held, 0, now
+        with self._lock:  # the first of a window: its line, and the count the last window held back
+            if held:
+                self.audit("-", "auth-failed-count", "", f"{held} more within {AUTH_FAILED_WINDOW} s")
+            self.audit("-", "auth-failed", "", "auth-failed")
+            self.db.commit()
+
+    def flush_auth_failed(self):
+        """Write the held-back count of a window that is over (called from tick, so a quiet minute still reports)."""
+        now = time.monotonic()
+        with self._auth_lock:
+            if not self._auth_held or self._auth_start is None or now - self._auth_start < AUTH_FAILED_WINDOW:
+                return
+            held, self._auth_held, self._auth_start = self._auth_held, 0, None
         with self._lock:
-            self.burst("auth-failed", AUTH_FAILED_WINDOW, "-", "auth-failed")
+            self.audit("-", "auth-failed-count", "", f"{held} more within {AUTH_FAILED_WINDOW} s")
+            self.db.commit()
 
     # ---------- machines ----------
 
@@ -470,6 +492,7 @@ class HubCore:
         """Expiry and cleaning; run about once a minute. Returns counts."""
         with self._lock:
             self.flush_bursts()
+            self.flush_auth_failed()
             now = self._now()
             t = self._t(now)
             expired = purged = 0

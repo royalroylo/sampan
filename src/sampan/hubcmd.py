@@ -300,26 +300,46 @@ def cmd_hub_install(cfg, args, out):
     if missing:
         out(f"❌ 缺 {'、'.join(missing)}：hub serve 沒有這些起不來，不印一份啟動就退出的 plist")
         return 2
-    listen = getattr(args, "listen", None) or "127.0.0.1:8787"
-    host = listen.rpartition(":")[0].strip("[]")
-    if host not in ("127.0.0.1", "::1", "localhost"):
-        out("❌ hub 只聽本機（127.0.0.1）；對外請走 Tunnel／反向代理")
+    folder = f"/Users/{user}" if sys.platform == "darwin" else f"/home/{user}"
+    state = Path(folder) / ".local" / "state" / "sampan-hub"
+    if getattr(args, "db", None):
+        state = Path(args.db).parent
+    socket_arg = getattr(args, "socket", None)
+    listen = getattr(args, "listen", None)
+    if socket_arg is not None:
+        if listen:
+            out("❌ --socket 和 --listen 只能給一個")
+            return 2
+        listen = f"unix:{socket_arg or state / 'hub.sock'}"
+    listen = listen or "127.0.0.1:8787"
+    kind, where = parse_listen(listen)
+    if kind is None:
+        out(f"❌ {where}")
         return 2
+    if kind == "unix":
+        from .hub.server import SOCKET_PATH_MAX
+        if not os.path.isabs(where) or len(os.fsencode(where)) > SOCKET_PATH_MAX or any(c.isspace() for c in where):
+            out(f"❌ socket 的路徑要是絕對路徑、不含空白、最多 {SOCKET_PATH_MAX} 位元組：{where}")
+            return 2
     extra = []
     for flag, value in (("--issuer", getattr(args, "issuer", None)), ("--audience", getattr(args, "audience", None)),
                         ("--jwks-url", getattr(args, "jwks_url", None)), ("--clients-file", getattr(args, "clients_file", None))):
         if value:
             extra += [flag, str(value)]
-    folder = f"/Users/{user}" if sys.platform == "darwin" else f"/home/{user}"
-    state = Path(folder) / ".local" / "state" / "sampan-hub"
     if getattr(args, "db", None):
-        state = Path(args.db).parent
         extra += ["--db", str(args.db)]
+    mode = str(getattr(args, "socket_mode", None) or "600")
+    if kind == "unix" and mode != "600":
+        extra += ["--socket-mode", mode]
+    extra += ["--log-file", str(getattr(args, "log_file", None) or state / "hub.log")]  # rotated: 5 MB, 3 old files
     out(service.hub_plist_text(current_sampan(), state, user, listen, extra).rstrip())
     out("")
     out(f"# 放在 /Library/LaunchDaemons/{service.HUB_LABEL}.plist（擁有者 root:wheel、權限 644），然後（需要 sudo）：")
     out(f"#   sudo launchctl bootstrap system /Library/LaunchDaemons/{service.HUB_LABEL}.plist")
-    out(f"# 資料夾 {state} 要先由 {user} 建好（權限 700），hub 的資料庫與稽核檔都在裡面；憑證不放在這個 plist。")
+    out(f"# 資料夾 {state} 要先由 {user} 建好（權限 700），hub 的資料庫、稽核檔、日誌與 socket 都在裡面；憑證不放在這個 plist。")
+    if kind == "unix":
+        out(f"# Unix socket：{where}（權限 {mode}，擁有者 {user}）。反向代理或 Tunnel 要用同一個使用者連它（service 寫成 unix:{where}）；")
+        out("#   hub 沒在跑時沒有 socket，所以同一台機器上別的使用者占不到它；舊的失效 socket 啟動時會自己清掉，仍有人在用的會拒絕啟動。")
     out("# 重開機後：LaunchDaemon 在登入前就會起來（FileVault 解鎖之後）；計畫性重開機用 sudo fdesetup authrestart。")
     home = f"/Users/{user}" if sys.platform == "darwin" else f"/home/{user}"
     out(f"# 管理指令（approve／revoke…）：sudo -u {user} env -i HOME={home} PATH=/usr/bin:/bin {home}/.local/bin/sampan hub …（approve 要 --code）；")
@@ -572,7 +592,7 @@ def cmd_revoke(args, out):
         out(f"{args.name} 已經是撤銷的（沒有再做什麼）")
         return 0
     out(f"✔ 已撤銷 {args.name}：hub 在跑的話 1 秒內生效（不等 token 過期）；等它的訊息已丟掉")
-    out("  還要由有權限的人做：停用它的 OAuth client（例如 Keycloak）與 Access service token（例如 Cloudflare Access）；")
+    out("  還要由有權限的人做：停用它的 OAuth client 與（有用的話）service token；")
     out("  如果那台機器可能被盜：owner key 也要換（它另外存在那台機器上，撤銷擋不住它仍持有的金鑰）。")
     out(f"  同一台機器要重新登記：換新的 OAuth client 與 credentials.toml，把新 client 加進允許清單，sampan connect 會自己重連，"
         f"再 sampan hub approve {args.name} --code <新的驗證碼>")
@@ -602,6 +622,15 @@ def _health(listen, fetch=None):
     """The parsed answer of GET /health on the address the hub was given, or None when nothing answers there."""
     import json
     import urllib.request
+    kind, where = parse_listen(listen)
+    if kind == "unix":
+        url = f"unix:{where}"
+        try:
+            if fetch is not None:
+                return fetch(url)
+            return _unix_health(where)
+        except (OSError, ValueError):
+            return None
     host, _, port = (listen or "127.0.0.1:8787").rpartition(":")
     url = f"http://{host if host not in ('', '::1') else '127.0.0.1'}:{port}/health"
     try:
@@ -611,6 +640,26 @@ def _health(listen, fetch=None):
             return json.loads(r.read(4096))
     except (OSError, ValueError):
         return None
+
+
+def _unix_health(path):
+    """GET /health over a Unix socket (urllib cannot): the parsed answer, or an OSError / ValueError."""
+    import http.client
+    import json
+    import socket
+
+    class Conn(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(2)
+            self.sock.connect(path)
+    conn = Conn("localhost", timeout=2)
+    try:
+        conn.request("GET", "/health")
+        resp = conn.getresponse()
+        return json.loads(resp.read(4096))
+    finally:
+        conn.close()
 
 
 def cmd_hub_status(args, out, *, run=None, now=None, platform=None, uid=None, fetch=None):
@@ -641,21 +690,67 @@ def cmd_hub_status(args, out, *, run=None, now=None, platform=None, uid=None, fe
         core.close()
     else:
         out("機器與信封：讀不到資料庫（不是 hub 專屬使用者？）")
+    kind, where = parse_listen(getattr(args, "listen", None))
     checks = hubcheck.host_checks(path, run or default_run, now=now, platform=platform or sys.platform, uid=uid if uid is not None else os.getuid(),
-                                  skews=skews, rows=rows, deep=True, health=_health(getattr(args, "listen", None), fetch))
+                                  skews=skews, rows=rows, deep=True, health=_health(getattr(args, "listen", None), fetch),
+                                  socket_path=where if kind == "unix" else None)
     _print_checks(out, checks)
     return 1 if any(c[0] == "fail" for c in checks) else 0
 
 
+def _rotating_log(path, max_bytes=5 * 1024 * 1024):
+    """A line logger writing to `path` (mode 600), 5 MB a file and 3 old files kept; every file it makes is 600 too."""
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    class Private(RotatingFileHandler):
+        def _open(self):
+            fd = os.open(self.baseFilename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            os.fchmod(fd, 0o600)
+            return os.fdopen(fd, "a", encoding="utf-8")
+
+    handler = Private(path, maxBytes=max_bytes, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%dT%H:%M:%S%z"))
+    logger = logging.getLogger(f"sampan.hub.{path}")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    logger.handlers[:] = [handler]
+    return logger.info
+
+
+def parse_listen(listen):
+    """("tcp", (host, port)) or ("unix", path) from a --listen value, or (None, why not)."""
+    listen = listen or "127.0.0.1:8787"
+    if listen.startswith("unix:"):
+        return "unix", listen[5:]
+    host, _, port = listen.rpartition(":")
+    if host.strip("[]") not in ("127.0.0.1", "::1", "localhost"):
+        return None, "hub 只聽本機（127.0.0.1）或 Unix socket（unix:<路徑>）；對外請走 Tunnel／反向代理"
+    try:
+        return "tcp", (host, int(port))
+    except ValueError:
+        return None, f"--listen 的埠不對：{listen}"
+
+
 def cmd_serve(args, out):
-    """Run the hub: http.server on the given loopback address. Tokens: --dev takes the stub identity provider's (never for
-    real use); otherwise OIDC (RS256) with --issuer, --audience and --jwks-url, which needs the sampan[hub] extra."""
+    """Run the hub: http.server on the given loopback address or Unix socket. Tokens: --dev takes the stub identity
+    provider's (never for real use); otherwise OIDC (RS256) with --issuer, --audience and --jwks-url, which needs the
+    sampan[hub] extra."""
     from .hub.auth import OidcVerifier, StubVerifier, fetch_json
     from .hub.core import HubCore
-    from .hub.server import HubServer
-    host, _, port = (args.listen or "127.0.0.1:8787").rpartition(":")
-    if host not in ("127.0.0.1", "::1", "localhost"):
-        out("❌ hub 只聽本機（127.0.0.1）；對外請走 Tunnel／反向代理")
+    from .hub.server import HubServer, UnixSocketError
+    kind, where = parse_listen(args.listen)
+    if kind is None:
+        out(f"❌ {where}")
+        return 2
+    address = where if kind == "unix" else (where[0], where[1])
+    try:
+        socket_mode = int(str(getattr(args, "socket_mode", "600") or "600"), 8)
+    except ValueError:
+        out("❌ --socket-mode 要是八進位的權限（例如 600、660）")
+        return 2
+    if kind == "unix" and socket_mode & 0o007:
+        out("❌ --socket-mode 不能讓「其他人」讀寫（最寬 660）")
         return 2
     if args.dev:
         verifier = StubVerifier()
@@ -683,10 +778,28 @@ def cmd_serve(args, out):
         except RuntimeError as e:
             out(f"❌ {e}")
             return 2
+    os.umask(0o077)  # nothing this process makes (database, audit file, log, socket) is ever readable by anyone else
     path = _hub_db(args)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log = print_flush = (lambda line: print(line, flush=True))
+    if getattr(args, "log_file", None):
+        try:
+            log = _rotating_log(args.log_file)
+        except OSError as e:
+            out(f"❌ 日誌檔 {args.log_file} 不能用：{type(e).__name__}")
+            return 2
     core = HubCore(path)
-    server = HubServer((host, int(port)), core, verifier, log=lambda line: print(line, flush=True), reject_proxied=bool(args.dev))
+    try:
+        server = HubServer(address, core, verifier, log=log, reject_proxied=bool(args.dev), socket_mode=socket_mode,
+                           max_unauth=max(1, int(getattr(args, "max_unauth", 16) or 16)))
+    except UnixSocketError as e:
+        core.close()
+        out(f"❌ {e}")
+        return 2
+    except OSError as e:
+        core.close()
+        out(f"❌ 聽不起來（{e.strerror or type(e).__name__}）：{args.listen or '127.0.0.1:8787'}")
+        return 2
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
@@ -698,7 +811,7 @@ def cmd_serve(args, out):
             try:
                 core.tick()
             except Exception as e:  # noqa: BLE001
-                print(f"tick 失敗：{type(e).__name__}", flush=True)
+                print_flush(f"tick 失敗：{type(e).__name__}")
     t = threading.Thread(target=janitor, daemon=True)
     t.start()
     try:

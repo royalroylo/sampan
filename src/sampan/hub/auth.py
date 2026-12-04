@@ -15,6 +15,7 @@ JWKS_TTL = 3600  # seconds a fetched key set is trusted without asking again
 JWKS_STALE = 24 * 3600  # how long the last key set is still used when asking again fails
 JWKS_MIN_GAP = 30  # seconds between two fetches triggered by an unknown key id
 LEEWAY = 60  # seconds of clock difference tolerated for exp and nbf
+HEADER_TYPES = ("jwt", "at+jwt")  # the `typ` header of an access token (RFC 9068), when there is one
 ALGORITHMS = ("RS256",)  # nothing else: not "none", and never HS256 (the public key must not be usable as a secret)
 
 
@@ -80,9 +81,9 @@ class OidcVerifier:
                     self._keys, self._fetched = keys, now
                     have = keys
                 elif not have or now - fetched > JWKS_STALE:
-                    raise hp.ProtoError("unauthorized", "拿不到公鑰")
+                    raise hp.ProtoError("unauthorized", "no-keys")
         elif not have:
-            raise hp.ProtoError("unauthorized", "拿不到公鑰")
+            raise hp.ProtoError("unauthorized", "no-keys")
         key = have.get(kid)
         if key is None:
             raise hp.ProtoError("unauthorized")
@@ -94,15 +95,19 @@ class OidcVerifier:
             header = jwt.get_unverified_header(token)
             if header.get("alg") not in ALGORITHMS or not header.get("kid"):
                 raise hp.ProtoError("unauthorized")
+            if "typ" in header and str(header["typ"]).lower() not in HEADER_TYPES:
+                raise hp.ProtoError("unauthorized", "token-type")
             claims = jwt.decode(token, self._key(header["kid"]), algorithms=list(ALGORITHMS), audience=self.audience,
                                 issuer=self.issuer, leeway=LEEWAY, options={"require": ["exp", "iss", "aud", "sub"]})
         except hp.ProtoError:
             raise
         except Exception:  # noqa: BLE001  expired, wrong audience or issuer, bad signature, garbage: all just "no"
             raise hp.ProtoError("unauthorized") from None
+        if "typ" in claims and str(claims["typ"]).lower() != "bearer":
+            raise hp.ProtoError("unauthorized", "token-type")  # an ID or refresh token from the same provider is not an access token
         client = claims.get("azp") or claims.get("client_id")
         if not isinstance(client, str) or not client:
-            raise hp.ProtoError("unauthorized", "token 沒有 azp")
+            raise hp.ProtoError("unauthorized", "no-client")
         if self.allowed_clients is not None and client not in self.allowed_clients:
             raise hp.ProtoError("unauthorized")
         return Principal(client, str(claims["sub"]))
