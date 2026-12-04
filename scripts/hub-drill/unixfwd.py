@@ -1,5 +1,5 @@
 """A stand-in for a tunnel or reverse proxy in the drills: listens on a loopback TCP port and passes every connection to a
-Unix socket (what `cloudflared` does with a `unix:` service). Standard library only. Never for real use.
+Unix socket (what a tunnel or reverse proxy does with a `unix:` upstream). Standard library only. Never for real use.
 
 usage: python3 -I unixfwd.py SOCKET_PATH TCP_PORT
 """

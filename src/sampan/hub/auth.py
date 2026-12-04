@@ -95,7 +95,7 @@ class OidcVerifier:
             header = jwt.get_unverified_header(token)
             if header.get("alg") not in ALGORITHMS or not header.get("kid"):
                 raise hp.ProtoError("unauthorized")
-            if "typ" in header and str(header["typ"]).lower() not in HEADER_TYPES:
+            if "typ" in header and str(header["typ"]).lower().removeprefix("application/") not in HEADER_TYPES:
                 raise hp.ProtoError("unauthorized", "token-type")
             claims = jwt.decode(token, self._key(header["kid"]), algorithms=list(ALGORITHMS), audience=self.audience,
                                 issuer=self.issuer, leeway=LEEWAY, options={"require": ["exp", "iss", "aud", "sub"]})

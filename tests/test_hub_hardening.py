@@ -121,6 +121,79 @@ class StrangerTest(Case):
         self.assertTrue(ok.startswith(b"HTTP/1.0 200"))
 
 
+class UniformTest(Case):
+    def test_every_method_and_every_malformed_request_gets_a_small_json_not_the_standard_pages(self):
+        srv = self.server()
+        for method in ("HEAD", "PUT", "DELETE", "PATCH", "OPTIONS", "GET", "POST"):
+            out = talk(srv.server_address[:2], f"{method} /v1/peers HTTP/1.0\r\nUser-Agent: {UA}\r\n\r\n".encode())
+            self.assertTrue(out.startswith(b"HTTP/1.0 401"), (method, out[:40]))
+            self.assertNotIn(b"Python", out)
+            self.assertNotIn(b"<html", out.lower())
+        # HEAD gets headers only
+        head = talk(srv.server_address[:2], b"HEAD /health HTTP/1.0\r\n\r\n")
+        self.assertTrue(head.startswith(b"HTTP/1.0 401"))
+        self.assertEqual(head.partition(b"\r\n\r\n")[2], b"")
+        for raw in (b"GARBAGE\r\n\r\n", b"GET /x HTTP/9.9\r\n\r\n", b"GET /" + b"a" * 70000 + b" HTTP/1.0\r\n\r\n",
+                    b"GET /x HTTP/1.0\r\n" + b"X: 1\r\n" * 150 + b"\r\n", b"GET <script>alert(1)</script> HTTP/1.0\r\n\r\n"):
+            out = talk(srv.server_address[:2], raw)
+            self.assertNotIn(b"Python", out)
+            self.assertNotIn(b"<script", out)
+            self.assertNotIn(b"<html", out.lower())
+            self.assertNotIn(b"Error response", out)
+            head, sep, body = out.partition(b"\r\n\r\n")
+            if sep:  # (a request line with one word is read as HTTP/0.9, which has no headers: the bare body is all there is)
+                self.assertIn(b"application/json", head)
+            else:
+                body = out
+            keys = set(json.loads(body))
+            self.assertTrue({"error"} <= keys <= {"error", "message"}, keys)
+
+    def test_a_target_urlsplit_cannot_parse_is_a_401_to_a_stranger(self):
+        srv = self.server()
+        out = talk(srv.server_address[:2], f"GET http://[x HTTP/1.1\r\nUser-Agent: {UA}\r\nHost: x\r\n\r\n".encode())
+        self.assertTrue(out.startswith(b"HTTP/1.0 401") or out.startswith(b"HTTP/1.1 401"), out[:40])
+        self.hub.hello(hub_principal("laptop"), hello("laptop"))
+        out = talk(srv.server_address[:2], f"GET http://[x HTTP/1.1\r\n{GOOD}Host: x\r\n\r\n".encode())
+        self.assertIn(b" 404 ", out.split(b"\r\n")[0] + b" ")
+
+    def test_a_failing_audit_write_does_not_turn_a_401_into_a_500(self):
+        srv = self.server()
+        with mock.patch.object(self.hub, "note_auth_failed", side_effect=OSError("disk full")):
+            out = talk(srv.server_address[:2], f"GET /v1/peers HTTP/1.0\r\nUser-Agent: {UA}\r\nAuthorization: Bearer nope\r\n\r\n".encode())
+        self.assertTrue(out.startswith(b"HTTP/1.0 401"), out[:30])
+
+
+class ClockTest(Case):
+    def test_verifying_who_it_is_is_not_held_to_the_short_clock(self):
+        def slow(token):  # a key set being fetched, say
+            time.sleep(1.5)
+            return hub_principal("laptop")
+        srv = self.server(verifier=slow, preauth_timeout=0.5, request_timeout=10)
+        self.hub.hello(hub_principal("laptop"), hello("laptop"))
+        out = talk(srv.server_address[:2], f"GET /v1/peers HTTP/1.0\r\n{GOOD}\r\n".encode(), wait=8)
+        self.assertTrue(out.startswith(b"HTTP/1.0 403") or out.startswith(b"HTTP/1.0 200"), out[:40])  # answered, not cut
+
+    def test_a_clock_that_was_replaced_does_nothing_when_it_fires(self):
+        handler = hub_server._Handler.__new__(hub_server._Handler)
+        handler.connection = mock.Mock()
+        handler._gen = 2
+        handler._cut_off(1)
+        handler.connection.shutdown.assert_not_called()
+        handler._cut_off(2)
+        handler.connection.shutdown.assert_called_once()
+
+    def test_the_places_come_back_when_no_thread_can_be_started(self):
+        srv = self.server(max_connections=2, max_unauth=2)
+        with mock.patch("socketserver.ThreadingMixIn.process_request", side_effect=RuntimeError("can't start new thread")):
+            s = socket.create_connection(srv.server_address[:2])
+            time.sleep(0.3)
+            s.close()
+        self.assertEqual(srv._unauth_held, set())
+        out = talk(srv.server_address[:2], b"GET /health HTTP/1.0\r\n\r\n")
+        out2 = talk(srv.server_address[:2], b"GET /health HTTP/1.0\r\n\r\n")
+        self.assertTrue(out.startswith(b"HTTP/1.0 200") and out2.startswith(b"HTTP/1.0 200"))
+
+
 def hub_principal(name):
     from sampan.hub.core import Principal
     return Principal(f"client-{name}", f"sub-{name}")
@@ -313,6 +386,46 @@ class SocketTest(Case):
         out = talk(path, b"GET /health HTTP/1.0\r\n\r\n", family=socket.AF_UNIX)  # the first one is untouched
         self.assertTrue(out.startswith(b"HTTP/1.0 200"))
         first.stop()
+
+    def test_a_second_hub_is_refused_by_the_lock_even_when_the_probe_says_nobody_answers(self):
+        d = self.folder()
+        path = str(d / "hub.sock")
+        first = self.server(path)
+        self.assertTrue(os.path.exists(path + ".lock"))
+        real = socket.socket.connect
+
+        def refused(self_, addr, *a, **kw):
+            if addr == path:
+                raise ConnectionRefusedError  # what a live socket with a full backlog answers on macOS
+            return real(self_, addr, *a, **kw)
+        with mock.patch.object(socket.socket, "connect", refused):
+            with self.assertRaises(UnixSocketError) as e:
+                HubServer(path, self.hub, StubVerifier())
+        self.assertIn("鎖檔", str(e.exception))
+        out = talk(path, b"GET /health HTTP/1.0\r\n\r\n", family=socket.AF_UNIX)
+        self.assertTrue(out.startswith(b"HTTP/1.0 200"), "the first hub lost its socket")
+        first.stop()
+        self.assertFalse(os.path.exists(path + ".lock"), "the lock file is removed with the server")
+        again = self.server(path)  # and the path can be used again
+        again.stop()
+
+    def test_a_widest_mode_of_660_is_enforced_not_only_documented(self):
+        from sampan import hubcmd
+        d = self.folder()
+        for mode in ("670", "770", "700", "666", "601", "777"):
+            out = []
+            args = CommandTest.args(self, listen=f"unix:{d / 'x.sock'}", socket_mode=mode, db=str(d / "hub.db"))
+            self.assertEqual(hubcmd.cmd_serve(args, out.append), 2, mode)
+            self.assertIn("660", "\n".join(out))
+        out = []
+        args = CommandTest.args(self, socket="/srv/hub.sock", socket_mode="770", issuer="https://i.example.com", audience="a", jwks_url="https://i.example.com/k")
+        self.assertEqual(hubcmd.cmd_hub_install(None, args, out.append), 2)
+        self.assertNotIn("<plist", "\n".join(out))
+
+    def test_a_path_with_a_space_is_refused_by_the_hub_itself(self):
+        d = self.folder()
+        with self.assertRaises(UnixSocketError):
+            prepare_socket(str(d / "a b.sock"))
 
     def test_a_dead_socket_left_by_a_crash_is_cleared_and_the_hub_starts(self):
         d = self.folder()

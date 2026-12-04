@@ -63,7 +63,7 @@ class OidcTest(unittest.TestCase):
 
     def test_the_typ_header_when_there_is_one_must_be_an_access_token_type(self):
         v = self.verifier()
-        for typ in ("JWT", "jwt", "at+jwt", "AT+JWT"):
+        for typ in ("JWT", "jwt", "at+jwt", "AT+JWT", "application/at+jwt", "Application/JWT"):
             self.assertIsNone(self.code(v, self.token(header_typ=typ)), typ)
         for typ in ("refresh+jwt", "id+jwt", "JWE"):
             self.assertEqual(self.code(v, self.token(header_typ=typ)), "unauthorized", typ)

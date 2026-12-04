@@ -29,12 +29,12 @@ class UnixSocketError(Exception):
     """The Unix socket path cannot be used; the message says why (it is shown to whoever starts the hub)."""
 
 
-def prepare_socket(path):
+def prepare_socket(path, check_only=False):
     """Check that `path` can be bound as the hub's Unix socket and clear a dead one left by a crashed hub. Raises
     UnixSocketError. Refuses: a path that is not absolute or too long; a folder that is a link, not owned by this user or
     writable by anyone else; a path that is a link or not a socket; a socket something still answers on."""
-    if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path:
-        raise UnixSocketError("socket 的路徑要是絕對路徑")
+    if not isinstance(path, str) or not os.path.isabs(path) or any(c.isspace() or c == "\0" for c in path):
+        raise UnixSocketError("socket 的路徑要是絕對路徑，不含空白")
     if len(os.fsencode(path)) > SOCKET_PATH_MAX:
         raise UnixSocketError(f"socket 的路徑太長（上限 {SOCKET_PATH_MAX} 位元組）：換短一點的資料夾")
     folder = os.path.dirname(path)
@@ -56,6 +56,8 @@ def prepare_socket(path):
         raise UnixSocketError(f"{path} 是符號連結：不跟隨，請先移除")
     if not stat.S_ISSOCK(st.st_mode):
         raise UnixSocketError(f"{path} 已經存在而且不是 socket：不覆蓋")
+    if check_only:
+        return
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     probe.settimeout(2)
     try:
@@ -70,9 +72,35 @@ def prepare_socket(path):
     raise UnixSocketError(f"{path} 已經有 hub 在用（有東西在那個 socket 上回應）：不啟動第二個")
 
 
+def lock_socket_path(path):
+    """One hub per socket path: an exclusive lock on `<path>.lock`, held for as long as the server lives. Returns the open
+    file, or raises UnixSocketError when another hub holds it. This is what tells two hubs starting at once, or a live hub
+    whose backlog is full, from a dead socket. The lock file is removed with the server (after taking the lock, the file
+    must still be the one at that path, or another starter has replaced it and we try again)."""
+    import fcntl
+    lock = path + ".lock"
+    for _ in range(5):
+        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fh = os.fdopen(fd, "w")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fh.close()
+            raise UnixSocketError(f"{path} 已經有 hub 在用（鎖檔 {lock} 被另一個 hub 持有）：不啟動第二個") from None
+        try:
+            same = os.fstat(fh.fileno()).st_ino == os.stat(lock).st_ino
+        except OSError:
+            same = False
+        if same:
+            return fh
+        fh.close()
+    raise UnixSocketError(f"{lock} 一直在被換掉：有別的 hub 同時在啟動，稍後再試")
+
+
 class HubServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128  # a burst must wait in the queue, not be refused (a refused connect also looks like "nobody home")
 
     def __init__(self, address, core, verifier, *, max_poll_wait=hp.POLL_WAIT, require_ua=True, log=None,
                  request_timeout=REQUEST_TIMEOUT, max_connections=MAX_CONNECTIONS, reject_proxied=False,
@@ -80,10 +108,21 @@ class HubServer(ThreadingHTTPServer):
         """address: (host, port), or the path of a Unix socket (a str): then the socket is made with mode `socket_mode`."""
         self.unix_path = address if isinstance(address, str) else None
         self.socket_mode = socket_mode
+        self._socket_lock = None
         if self.unix_path is not None:
             self.address_family = socket.AF_UNIX
-            prepare_socket(self.unix_path)
-        super().__init__(address, _Handler)
+            prepare_socket(self.unix_path, check_only=True)  # the cheap refusals first (nothing is made or removed)
+            self._socket_lock = lock_socket_path(self.unix_path)
+            try:
+                prepare_socket(self.unix_path)
+            except BaseException:
+                self._drop_lock()
+                raise
+        try:
+            super().__init__(address, _Handler)
+        except BaseException:
+            self._drop_lock()
+            raise
         self.core, self.verifier, self.max_poll_wait = core, verifier, max_poll_wait
         self.require_ua, self.log = require_ua, log or (lambda line: None)
         self.request_timeout = request_timeout  # seconds a client has to send its request (reading); a long poll waits elsewhere
@@ -92,6 +131,15 @@ class HubServer(ThreadingHTTPServer):
         self._slots = threading.BoundedSemaphore(max_connections)
         self._unauth = threading.BoundedSemaphore(max(1, min(max_unauth, max_connections)))
         self._unauth_lock, self._unauth_held = threading.Lock(), set()
+
+    def _drop_lock(self):
+        if self._socket_lock is not None:
+            try:
+                os.unlink(self.unix_path + ".lock")
+            except OSError:
+                pass
+            self._socket_lock.close()
+            self._socket_lock = None
 
     def server_bind(self):
         # not HTTPServer.server_bind: it asks the resolver for this host's full name (getfqdn), which can take many seconds
@@ -121,6 +169,7 @@ class HubServer(ThreadingHTTPServer):
                     os.unlink(self.unix_path)
             except OSError:
                 pass
+        self._drop_lock()  # the lock goes only after the socket is gone
 
     def process_request(self, request, client_address):
         """One thread per connection, at most max_connections at once, and at most max_unauth of them still unknown (nobody
@@ -133,7 +182,12 @@ class HubServer(ThreadingHTTPServer):
             return self._refuse(request)
         with self._unauth_lock:
             self._unauth_held.add(request)
-        super().process_request(request, client_address)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:  # no thread could be started: the places go back, and the connection is closed
+            self.release_unauth(request)
+            self._slots.release()
+            raise
 
     def _refuse(self, request):
         try:
@@ -193,17 +247,22 @@ class _Handler(BaseHTTPRequestHandler):
         # ...and the whole request (line, headers, body) has this long in total: a client that sends a byte just before
         # each read would give up would otherwise hold its connection, and so one of the few slots, for ever
         self._authed = False
-        self._watchdog = None
-        self._arm(self.server.preauth_timeout)  # until someone has proved who they are the clock is shorter
+        self._watchdog, self._gen = None, 0
+        self._arm(self.server.preauth_timeout)  # reading the request line and headers has the shorter clock
 
     def _arm(self, seconds):
+        """(Re)start the clock: when it runs out the connection is cut. A clock that was already running when it was replaced
+        does nothing (it carries the number of the one it belongs to)."""
         if self._watchdog is not None:
             self._watchdog.cancel()
-        self._watchdog = threading.Timer(seconds, self._cut_off)
+        self._gen += 1
+        self._watchdog = threading.Timer(seconds, self._cut_off, args=(self._gen,))
         self._watchdog.daemon = True
         self._watchdog.start()
 
-    def _cut_off(self):
+    def _cut_off(self, gen=None):
+        if gen is not None and gen != self._gen:
+            return
         try:
             self.connection.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -211,9 +270,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _request_read(self):
         """The request has been read in full: stop the clock (a long poll that waits for mail is not a slow client)."""
+        self._gen += 1
         self._watchdog.cancel()
 
     def finish(self):
+        self._gen += 1
         self._watchdog.cancel()
         self.server.release_unauth(self.request)
         super().finish()
@@ -243,14 +304,14 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         self.server.release_unauth(self.request)
         note = getattr(self, "_note", "")
-        self.server.log(f"{self.command} {self._log_path()} {status}" + (f" ({note})" if note else ""))
+        self.server.log(f"{self.command or '-'} {self._log_path()} {status}" + (f" ({note})" if note else ""))
 
     def _log_path(self):
         """The path as it goes in the log: only what this hub serves, or anything once the caller is signed in; to someone
         who is not, an unknown path is `-` (it is theirs to make up). Cut to 100 characters, with anything that is not plain
         printable ASCII written as \\xNN, so a path cannot forge a log line."""
         try:
-            path = urlsplit(self.path).path
+            path = urlsplit(getattr(self, "path", "") or "").path  # a request line that did not parse has no path
         except ValueError:
             return "-"
         if path not in KNOWN_PATHS and not self._authed:
@@ -289,7 +350,10 @@ class _Handler(BaseHTTPRequestHandler):
             who = self.server.verifier(auth[7:].strip())
         except hp.ProtoError as e:
             if e.code == "unauthorized":
-                self.server.core.note_auth_failed()  # a count, never what was sent
+                try:
+                    self.server.core.note_auth_failed()  # a count, never what was sent
+                except Exception:  # noqa: BLE001  a full disk is the operator's problem, not a different answer for a stranger
+                    pass
             raise
         self._authed = True
         self.server.release_unauth(self.request)  # known now: the long poll that follows is not one of the unknown few
@@ -297,11 +361,12 @@ class _Handler(BaseHTTPRequestHandler):
         return who
 
     def _route(self):
+        self._arm(self.server.request_timeout)  # the headers are in: verifying who it is (a key set to fetch) is not "slow"
         try:
             parts = urlsplit(self.path)
+            path, query = parts.path, parse_qs(parts.query)
         except ValueError:
-            return self._send(400, {"error": "bad-request", "message": hp.ERRORS["bad-request"][1], "detail": ""})
-        path, query = parts.path, parse_qs(parts.query)
+            path, query = "\0unparsable", {}  # not a path this hub serves: a 401 to a stranger, a 404 after login
         if path == "/health" and self.command == "GET":
             return self._send(200, {"ok": True, "proto": hp.PROTO})
         try:
@@ -321,13 +386,18 @@ class _Handler(BaseHTTPRequestHandler):
         except hp.ProtoError as e:
             return self._error(e)
         except Exception:  # noqa: BLE001  never leak what went wrong, only that it did
-            self.server.log(f"{self.command} {self._log_path()} 500")
             return self._send(500, {"error": "internal"})
         if result is None:
             return self._send(204)
         return self._send(202 if path == "/v1/send" else 200, result)
 
-    do_GET = do_POST = _route
+    do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _route
+
+    def send_error(self, code, message=None, explain=None):
+        """The standard library's error page names Python and repeats what the client sent; every error it would make (a bad
+        request line, too long a header) is the same small JSON instead."""
+        self.close_connection = True
+        self._send(code, {"error": "bad-request" if code < 500 else "internal"})
 
 
 def _hello(server, who, body, query):

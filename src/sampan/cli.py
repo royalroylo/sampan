@@ -82,7 +82,7 @@ def build_parser():
     hb.add_argument("--code", help="approve：那台機器 sampan connect 印的驗證碼（給了才核准）")
     hb.add_argument("--listen", help="serve／status：位址，只能是本機（預設 127.0.0.1:8787），或 unix:<socket 路徑>")
     hb.add_argument("--socket", nargs="?", const="", help="install --print：用 Unix socket（不給路徑＝hub 資料夾裡的 hub.sock）")
-    hb.add_argument("--socket-mode", dest="socket_mode", default="600", help="serve：Unix socket 的權限（預設 600；cloudflared 等不同使用者時才放寬，見 docs/hub.md）")
+    hb.add_argument("--socket-mode", dest="socket_mode", default="600", help="serve：Unix socket 的權限（預設 600；反向代理或 Tunnel 的程式用不同使用者時才放寬，見 docs/hub.md）")
     hb.add_argument("--log-file", dest="log_file", help="serve：日誌寫到這個檔（5 MB 換檔、留 3 份、權限 600）；不給＝印到標準輸出")
     hb.add_argument("--max-unauth", dest="max_unauth", type=int, default=16, help="serve：還沒認證的連線同時最多幾條（預設 16）")
     hb.add_argument("--dev", action="store_true", help="serve：用測試用 token（只給開發）")

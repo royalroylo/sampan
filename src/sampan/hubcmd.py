@@ -329,6 +329,13 @@ def cmd_hub_install(cfg, args, out):
     if getattr(args, "db", None):
         extra += ["--db", str(args.db)]
     mode = str(getattr(args, "socket_mode", None) or "600")
+    if kind == "unix":
+        try:
+            if int(mode, 8) & ~0o660:
+                raise ValueError
+        except ValueError:
+            out("❌ --socket-mode 要是八進位的權限，最寬 660（hub 不會用更寬的啟動）")
+            return 2
     if kind == "unix" and mode != "600":
         extra += ["--socket-mode", mode]
     extra += ["--log-file", str(getattr(args, "log_file", None) or state / "hub.log")]  # rotated: 5 MB, 3 old files
@@ -749,8 +756,8 @@ def cmd_serve(args, out):
     except ValueError:
         out("❌ --socket-mode 要是八進位的權限（例如 600、660）")
         return 2
-    if kind == "unix" and socket_mode & 0o007:
-        out("❌ --socket-mode 不能讓「其他人」讀寫（最寬 660）")
+    if kind == "unix" and socket_mode & ~0o660:
+        out("❌ --socket-mode 最寬 660（其他人不能讀寫；也不給執行位元）")
         return 2
     if args.dev:
         verifier = StubVerifier()

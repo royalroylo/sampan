@@ -267,10 +267,10 @@ def out_has_fail(checks):
 # ---------- the hub host ----------
 
 
-def _stat(path):
+def _stat(path, follow=True):
     """(stat, None), (None, "missing") or (None, "denied"): whether this user may look at the path at all."""
     try:
-        return os.stat(path), None
+        return (os.stat(path) if follow else os.lstat(path)), None
     except FileNotFoundError:
         return None, "missing"
     except PermissionError:
@@ -363,17 +363,17 @@ def host_checks(db_path, run, *, now, platform, uid, skews, rows=None, deep=Fals
 def socket_checks(path, uid):
     """The hub's Unix socket: there, a socket, owned by the hub's user, and not open to anyone else; its folder private."""
     out = []
-    st, why = _stat(path)
+    st, why = _stat(path, follow=False)  # a link is not the socket (the hub refuses to start on one)
     if why == "denied":
         return [("info", f"Unix socket {path}：無法判斷（不是 hub 專屬使用者，讀不到）", "")]
     if st is None:
         return [("fail", f"Unix socket {path} 不存在", "hub 沒在跑，或 --listen 給的路徑不是它在用的那個")]
     if not stat.S_ISSOCK(st.st_mode):
-        return [("fail", f"{path} 不是 socket", "")]
+        return [("fail", f"{path} 不是 socket（或是符號連結）", "")]
     problems = []
     if st.st_uid != uid:
         problems.append("擁有者不是目前的使用者")
-    if st.st_mode & 0o007:
+    if stat.S_IMODE(st.st_mode) & ~0o660:
         problems.append(f"權限是 {st.st_mode & 0o777:o}，其他人讀寫得到（最寬 660）")
     fst, _ = _stat(Path(path).parent)
     if fst is not None and fst.st_mode & 0o022:
