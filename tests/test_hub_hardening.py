@@ -131,6 +131,15 @@ class StrangerTest(Case):
             out = talk(srv.server_address[:2], f"{method} {path} HTTP/1.0\r\nUser-Agent: {UA}\r\nContent-Length: 0\r\n\r\n".encode())
             self.assertTrue(out.startswith(b"HTTP/1.0 401"), (method, path, out[:30]))
 
+    def test_an_absolute_form_target_or_a_doubled_leading_slash_is_not_a_route(self):
+        srv = self.server()
+        self.hub.hello(hub_principal("laptop"), hello("laptop"))
+        for target in ("http://x/v1/peers", "http://x/health"):  # (the standard library itself turns a leading // into /)
+            stranger = talk(srv.server_address[:2], f"GET {target} HTTP/1.0\r\nUser-Agent: {UA}\r\n\r\n".encode())
+            self.assertTrue(stranger.startswith(b"HTTP/1.0 401"), (target, stranger[:30]))
+            known = talk(srv.server_address[:2], f"GET {target} HTTP/1.0\r\n{GOOD}\r\n".encode())
+            self.assertTrue(known.startswith(b"HTTP/1.0 404"), (target, known[:30]))
+
     def test_traversal_in_a_path_is_not_interpreted(self):
         srv = self.server()
         for path in ("/v1/../health", "/v1/%2e%2e/health", "/v1/./peers/../peers"):
@@ -149,7 +158,10 @@ class UniformTest(Case):
             self.assertNotIn(b"Python", out)
             self.assertNotIn(b"<html", out.lower())
         # HEAD gets headers only
-        head = talk(srv.server_address[:2], b"HEAD /health HTTP/1.0\r\n\r\n")
+        head = talk(srv.server_address[:2], b"HEAD /health HTTP/1.0\r\n\r\n")  # a load balancer's probe: headers only
+        self.assertTrue(head.startswith(b"HTTP/1.0 200"))
+        self.assertEqual(head.partition(b"\r\n\r\n")[2], b"")
+        head = talk(srv.server_address[:2], f"HEAD /v1/peers HTTP/1.0\r\nUser-Agent: {UA}\r\n\r\n".encode())
         self.assertTrue(head.startswith(b"HTTP/1.0 401"))
         self.assertEqual(head.partition(b"\r\n\r\n")[2], b"")
         for raw in (b"GARBAGE\r\n\r\n", b"GET /x HTTP/9.9\r\n\r\n", b"GET /" + b"a" * 70000 + b" HTTP/1.0\r\n\r\n",
@@ -587,6 +599,32 @@ class CommandTest(Case):
             out = []
             self.assertEqual(hubcmd.cmd_hub_install(None, self.args(**{**base, **kw}), out.append), 2, kw)
             self.assertNotIn("<plist", "\n".join(out))
+
+    def test_install_print_refuses_a_program_that_is_not_absolute_and_a_dotted_user(self):
+        from sampan import hubcmd
+        base = dict(issuer="https://idp.example.com", audience="hub", jwks_url="https://idp.example.com/certs")
+        for kw in ({"program": "sampan"}, {"program": "/opt/my hub/sampan"}, {"user": ".."}, {"user": "."}, {"user": "usér"}):
+            out = []
+            self.assertEqual(hubcmd.cmd_hub_install(None, self.args(**{**base, **kw}), out.append), 2, kw)
+            self.assertNotIn("<plist", "\n".join(out))
+
+    def test_a_lock_file_that_is_not_ours_stops_the_start_with_a_clear_reason(self):
+        d = self.folder() if hasattr(self, "folder") else None
+        d = Path(tempfile.mkdtemp(prefix="hs"))
+        d.chmod(0o700)
+        self.addCleanup(lambda: [p.unlink() for p in d.glob("*")] and None)
+        self.addCleanup(lambda: d.rmdir() if d.exists() and not any(d.iterdir()) else None)
+        path = str(d / "hub.sock")
+        os.mkfifo(path + ".lock")  # would hang a blocking open for ever
+        with self.assertRaises(UnixSocketError) as e:
+            HubServer(path, self.hub, StubVerifier())
+        self.assertIn("鎖檔", str(e.exception))  # a FIFO cannot be opened without waiting: refused, not hung
+        os.unlink(path + ".lock")
+        os.symlink("/nonexistent", path + ".lock")
+        with self.assertRaises(UnixSocketError) as e:
+            HubServer(path, self.hub, StubVerifier())
+        self.assertIn("鎖檔", str(e.exception))
+        os.unlink(path + ".lock")
 
     def test_install_print_without_a_socket_still_listens_on_loopback_and_logs_to_a_rotated_file(self):
         from sampan import hubcmd

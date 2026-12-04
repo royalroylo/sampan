@@ -291,7 +291,7 @@ def cmd_hub_install(cfg, args, out):
         out("❌ sampan hub install 只印不寫：加 --print，把印出的 plist 由有權限的人放進 /Library/LaunchDaemons")
         return 2
     user = getattr(args, "user", None)
-    if not user or not all(c.isalnum() or c in "_-." for c in user):
+    if not user or user in (".", "..") or not all((c.isascii() and c.isalnum()) or c in "_-." for c in user):
         out("❌ 要用 --user 給 hub 專屬 OS 使用者的名稱（英數、底線、減號）")
         return 2
     missing = [flag for flag, key in (("--issuer", "issuer"), ("--audience", "audience"), ("--jwks-url", "jwks_url"))
@@ -341,10 +341,14 @@ def cmd_hub_install(cfg, args, out):
     # the program the hub runs is the hub user's own install (`uv tool install` as that user), not the sampan of whoever prints
     # this: an administrator's or an agent's sampan would be a program the hub user does not own and cannot trust
     program = getattr(args, "program", None) or str(Path(folder) / ".local" / "bin" / "sampan")
+    if not os.path.isabs(program) or any(c.isspace() for c in program):
+        out("❌ --program 要是絕對路徑、不含空白")
+        return 2
     out(service.hub_plist_text(program, state, user, listen, extra).rstrip())
     out("")
     out(f"# 放在 /Library/LaunchDaemons/{service.HUB_LABEL}.plist（擁有者 root:wheel、權限 644），然後（需要 sudo）：")
     out(f"#   sudo launchctl bootstrap system /Library/LaunchDaemons/{service.HUB_LABEL}.plist")
+    out(f"# {program} 要先由 {user} 自己裝好（以 {user} 的身分 uv tool install；這台的家目錄是 {folder}，不是這個位置就用 --program）；plist 裡執行的是它，不是印這份的人的 sampan。")
     out(f"# 資料夾 {state} 要先由 {user} 建好（權限 700），hub 的資料庫、稽核檔、日誌與 socket 都在裡面；憑證不放在這個 plist。")
     if kind == "unix":
         out(f"# Unix socket：{where}（權限 {mode}，擁有者 {user}）。反向代理或 Tunnel 要用同一個使用者連它（service 寫成 unix:{where}）；")

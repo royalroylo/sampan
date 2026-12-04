@@ -80,7 +80,14 @@ def lock_socket_path(path):
     import fcntl
     lock = path + ".lock"
     for _ in range(5):
-        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)  # never wait on a FIFO
+        except OSError as e:
+            raise UnixSocketError(f"鎖檔 {lock} 打不開（{e.strerror or type(e).__name__}）：是不是別的使用者（例如 root）留下的？") from None
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+            os.close(fd)
+            raise UnixSocketError(f"鎖檔 {lock} 不是這個使用者的一般檔案：移除它再啟動")
         fh = os.fdopen(fd, "w")
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -135,7 +142,8 @@ class HubServer(ThreadingHTTPServer):
     def _drop_lock(self):
         if self._socket_lock is not None:
             try:
-                os.unlink(self.unix_path + ".lock")
+                if os.stat(self.unix_path + ".lock").st_ino == os.fstat(self._socket_lock.fileno()).st_ino:  # only its own file
+                    os.unlink(self.unix_path + ".lock")
             except OSError:
                 pass
             self._socket_lock.close()
@@ -367,7 +375,10 @@ class _Handler(BaseHTTPRequestHandler):
             path, query = parts.path, parse_qs(parts.query)
         except ValueError:
             path, query = "\0unparsable", {}  # not a path this hub serves: a 401 to a stranger, a 404 after login
-        if path == "/health" and self.command == "GET":
+        raw = getattr(self, "path", "") or ""
+        if not raw.startswith("/") or raw.startswith("//"):  # an absolute-form target or a doubled slash is not a path we serve
+            path, query = "\0unparsable", {}
+        if path == "/health" and self.command in ("GET", "HEAD"):
             return self._send(200, {"ok": True, "proto": hp.PROTO})
         try:
             # who is asking comes first, and every refusal before it is the same plain 401 (the reason only in the log):
