@@ -342,6 +342,16 @@ def load_config(path, *, home=None, state_dir=None):
     )
 
 
+def bare_config(path, *, home=None, state_dir=None):
+    """The configuration of a machine that never ran `sampan init` (a hub host): no profiles, no Codex; the agent gate ([mcp] confirm) stays on, as its default. Only for
+    the commands that read nothing from it (see cli.HUB_HOST_ACTIONS)."""
+    path = Path(path)
+    home = Path(home) if home else Path.home()
+    return Config(version=1, marketplaces={}, profiles={}, codex=CodexConfig(False, home / ".codex"), recent_days=7,
+                  start_dir_setting=None, home=home, state_dir=Path(state_dir) if state_dir else path.parent / "state",
+                  path=path, all_profiles={}, implicit_codex=False)
+
+
 def _load_limits(raw, table):
     if raw is None:
         return Limits()

@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-04
+
+Upgrading: nothing to do for a machine that has run `sampan init`. A hub host (the deployer's machine, with its own OS user) no longer needs `sampan init` or a `config.toml`.
+
+### Fixed
+- `sampan hub serve`, `hub install --print`, `hub status --host`, `hub machines`, `hub approve`, `hub revoke` and `hub audit` stopped with "config file not found" (exit 2) on a machine without `~/.config/sampan/config.toml`, so a LaunchDaemon running `hub serve` as the hub user restarted forever. They now run without a config file (they read nothing from it). Every other command still needs one. A config file that exists but is broken is still reported, for these commands too, as before; the agent gate (`[mcp] confirm`) is on by default when there is no file.
+
 ## [0.31.0] - 2026-12-04
 
 Upgrading: nothing to do for a machine that does not use a hub. For a hub host: the protocol, `hub.db` and the clients are unchanged (older clients keep working). What a stranger sees changes (below), and `sampan hub install --print` now needs `--issuer`, `--audience` and `--jwks-url` (as in 0.30.0) and prints a rotated `--log-file`.
@@ -813,6 +820,7 @@ First public release. Versions up to 0.5.3 were released privately under the nam
 - Credentials in git URLs are no longer shown in output.
 
 [Unreleased]: https://github.com/royalroylo/sampan/compare/v0.31.0...HEAD
+[0.31.1]: https://github.com/royalroylo/sampan/releases/tag/v0.31.1
 [0.31.0]: https://github.com/royalroylo/sampan/releases/tag/v0.31.0
 [0.30.1]: https://github.com/royalroylo/sampan/releases/tag/v0.30.1
 [0.30.0]: https://github.com/royalroylo/sampan/releases/tag/v0.30.0

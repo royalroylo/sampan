@@ -122,6 +122,8 @@ Two kinds of "key" are different: the **owner key** (the HMAC key that signs env
 
 ## Hardening and what the deployer chooses (0.31)
 
+**A hub host does not need `sampan init`** (since 0.31.1): the hub's own OS user can run `hub serve`, `install --print`, `status --host`, `machines`, `approve`, `revoke` and `audit` without `~/.config/sampan/config.toml`; every other command still needs one. A config file that exists but is broken is still reported.
+
 sampan speaks standard OAuth / OIDC and does not decide what sits in front of it. Below: what the hub does by itself, then what you, who deploy it, choose.
 
 **What the hub does**

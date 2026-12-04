@@ -122,6 +122,8 @@ sudo -u <hub 使用者> env -i HOME=<hub 家目錄> PATH=/usr/bin:/bin <hub 家�
 
 ## 對外加固與部署者的取捨（0.31）
 
+**hub 主機不需要 `sampan init`**（0.31.1 起）：hub 專屬使用者沒有 `~/.config/sampan/config.toml` 也能跑 `hub serve`、`install --print`、`status --host`、`machines`、`approve`、`revoke`、`audit`；其他指令仍要設定檔。設定檔存在但壞掉時照舊報錯。
+
 sampan 只做標準的 OAuth／OIDC，不替你決定前面放什麼。下面分成「hub 自己做了什麼」和「你（部署者）要選什麼」。
 
 **hub 自己做的**

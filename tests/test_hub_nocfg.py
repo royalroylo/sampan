@@ -1,0 +1,106 @@
+"""A hub host is the deployer's machine: it never ran `sampan init`, so the commands that run there must not need a config file (0.31.1)."""
+import io
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from sampan import cli
+from sampan.send import TERMINAL
+
+NOCFG = "找不到設定檔"
+INSTALL = ["hub", "install", "--print", "--user", "hubu", "--issuer", "https://id.example.com", "--audience", "sampan-hub",
+           "--jwks-url", "https://id.example.com/jwks", "--socket"]
+
+
+class NoConfig(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        env = {"HOME": str(self.home), "SAMPAN_CONFIG": str(self.home / ".config" / "sampan" / "config.toml"),
+               "SAMPAN_STATE_DIR": str(self.home / ".local" / "state" / "sampan")}
+        p = mock.patch.dict(os.environ, env)
+        p.start()
+        self.addCleanup(p.stop)
+        q = mock.patch("sampan.send.command_caller", return_value=TERMINAL)
+        q.start()
+        self.addCleanup(q.stop)
+
+    def run_cli(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli.main(argv)
+        return rc, out.getvalue() + err.getvalue()
+
+    def test_install_print_works_without_a_config_and_prints_the_plist(self):
+        rc, text = self.run_cli(INSTALL)
+        self.assertEqual(rc, 0, text)
+        self.assertNotIn(NOCFG, text)
+        self.assertIn("<plist", text)
+        self.assertIn("unix:", text)
+        self.assertIn("/.local/bin/sampan", text)
+
+    def test_install_print_is_the_same_with_a_config(self):
+        _, bare = self.run_cli(INSTALL)
+        cfg = Path(os.environ["SAMPAN_CONFIG"])
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('version = 1\n[profiles.work]\nconfig_dir = "~/.claude"\ndefault = true\n')
+        rc, with_cfg = self.run_cli(INSTALL)
+        self.assertEqual(rc, 0, with_cfg)
+        self.assertEqual(bare, with_cfg)
+
+    def test_the_other_hub_host_commands_do_not_ask_for_a_config(self):
+        db = str(self.home / "hub.db")
+        for argv in (["hub", "machines", "--db", db], ["hub", "audit", "--db", db], ["hub", "status", "--host", "--db", db],
+                     ["hub", "approve", "laptop", "--code", "123456", "--db", db], ["hub", "revoke", "laptop", "--db", db],
+                     ["hub", "serve", "--db", db]):
+            rc, text = self.run_cli(argv)
+            self.assertNotIn(NOCFG, text, argv)
+            self.assertNotIn("sampan init", text, argv)
+        self.assertEqual(self.run_cli(["hub", "machines", "--db", db])[0], 2)  # the database is not there: its own message
+
+    def test_hub_status_host_checks_run(self):
+        sock = str(self.home / "hub.sock")
+        rc, text = self.run_cli(["hub", "status", "--host", "--listen", f"unix:{sock}"])
+        self.assertNotIn(NOCFG, text)
+
+    def test_serve_reaches_its_own_checks(self):
+        rc, text = self.run_cli(["hub", "serve"])  # no issuer: serve's own refusal, not the missing config
+        self.assertNotEqual(rc, 0)
+        self.assertNotIn(NOCFG, text)
+
+    def test_nothing_is_created_for_these_commands(self):
+        self.run_cli(INSTALL)
+        self.assertFalse((self.home / ".config").exists())
+        self.assertFalse((self.home / ".local" / "state" / "sampan" / "registry.json").exists())
+
+    def test_every_other_command_still_needs_the_config(self):
+        for argv in (["status"], ["hub", "peers"], ["hub", "publish", "x"], ["hub", "status"], ["connect", "status"],
+                     ["doctor"], ["limits"], ["send", "a", "b"]):
+            rc, text = self.run_cli(argv)
+            self.assertEqual(rc, 2, argv)
+            self.assertIn(NOCFG, text, argv)
+
+    def test_a_broken_config_is_still_reported_for_them(self):
+        cfg = Path(os.environ["SAMPAN_CONFIG"])
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text("version = 7\n")
+        rc, text = self.run_cli(["hub", "machines"])
+        self.assertEqual(rc, 2)
+        self.assertIn("version", text)
+
+    def test_the_agent_gate_stays_on_without_a_config(self):
+        from sampan.send import Caller
+        agent = Caller("a", "alice", "claude", "%1")
+        with mock.patch("sampan.send.command_caller", return_value=agent):
+            for argv in (["hub", "serve"], ["hub", "approve", "laptop"], ["hub", "revoke", "laptop"]):
+                rc, text = self.run_cli(argv)
+                self.assertEqual(rc, 2, argv)
+                self.assertNotIn(NOCFG, text, argv)
+            # printing is not an action
+            self.assertEqual(self.run_cli(INSTALL)[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

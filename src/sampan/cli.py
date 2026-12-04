@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from . import paths
-from .config import ConfigError, load_config
+from .config import ConfigError, bare_config, load_config
 from .update import current_version as version  # the single implementation, shared with doctor and ui
 
 
@@ -531,6 +531,16 @@ def main(argv=None):
         except KeyboardInterrupt:
             out("\n已取消")
             return 130
+    if _hub_host_command(args) and not paths.config_path().exists():
+        # a hub host is the deployer's machine: it never ran `sampan init`. These commands read nothing from the config, so
+        # a missing file is no reason to stop (a file that is there but broken still is: it is reported as before).
+        # No migration, no upgrade notice, no agent prompts: there is no registry and no agent here.
+        from .runner import run
+        try:
+            return _cmd_hub(bare_config(paths.config_path(), state_dir=paths.state_dir()), run, args)
+        except KeyboardInterrupt:
+            out("\n已取消")
+            return 130
     try:
         cfg = load_config(paths.config_path(), state_dir=paths.state_dir())
     except ConfigError as e:
@@ -541,6 +551,16 @@ def main(argv=None):
     except KeyboardInterrupt:
         out("\n已取消")
         return 130
+
+
+HUB_HOST_ACTIONS = ("serve", "install", "machines", "approve", "revoke", "audit")
+
+
+def _hub_host_command(args):
+    """sampan hub serve / install / machines / approve / revoke / audit, and hub status --host: what runs on the hub host."""
+    if args.cmd != "hub":
+        return False
+    return args.action in HUB_HOST_ACTIONS or (args.action == "status" and bool(getattr(args, "host", None)))
 
 
 def _prompt_fn(isatty=None):
