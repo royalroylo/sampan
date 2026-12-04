@@ -202,6 +202,16 @@ class ClientOutputTest(unittest.TestCase):
             self.assertNotIn(ch, text)
         self.assertEqual(len(out), 2)  # the newline in the session name did not add a line
 
+    def test_a_machine_state_the_hub_invents_is_stored_as_unknown(self):
+        from sampan.connect import Connector
+        calls = []
+        fake = SimpleNamespace(state="pending", hooks=SimpleNamespace(log=calls.append), store=SimpleNamespace(put=lambda *a: calls.append(a)),
+                               STATES=Connector.STATES)
+        Connector._set_state(fake, "active\x1b[2J")
+        self.assertEqual(fake.state, "unknown")
+        Connector._set_state(fake, "active")
+        self.assertEqual(fake.state, "active")
+
     def test_the_code_in_a_check_is_letters_digits_and_dashes(self):
         from sampan import hubcheck
         self.assertEqual(hubcheck._code_text("AB-12\x1b[2J\n"), "AB-12??2J?")

@@ -518,7 +518,7 @@ def cmd_connect(cfg, run, out, *, once=False, wait=hp.POLL_WAIT):
         store.close()
         lock.close()
     if once:
-        out(f"機器狀態：{conn.state}" + (f"（驗證碼 {hp.printable(conn.code)}）" if conn.state == "pending" and conn.code else ""))
+        out(f"機器狀態：{hp.printable(conn.state)}" + (f"（驗證碼 {hp.printable(conn.code)}）" if conn.state == "pending" and conn.code else ""))
         if result.get("error"):
             out(f"⚠ {hp.printable(result['error'])}")
         return 1 if result.get("error") else 0

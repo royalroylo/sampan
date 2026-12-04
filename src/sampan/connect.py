@@ -207,7 +207,11 @@ class Connector:
         self._last_hello = self.clock()
         return resp
 
+    STATES = ("unknown", "pending", "active", "revoked", "unsupported")
+
     def _set_state(self, state):
+        if state not in self.STATES:  # what the hub says is printed and stored: only the known words
+            state = "unknown"
         if state != self.state:
             self.hooks.log(f"機器狀態：{self.state} → {state}")
         self.state = state

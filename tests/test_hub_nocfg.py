@@ -83,10 +83,12 @@ class NoConfig(unittest.TestCase):
                 rc, text = self.run_cli(["hub", "serve"])
             self.assertNotIn("MCP", text)  # not the agent refusal: serve's own missing-option message
             self.assertIn("--issuer", text)
-            rc, text = self.run_cli(["hub", "serve"])  # started from a shell: no benefit of the doubt
+            with mock.patch("os.getppid", return_value=4242):  # started from a shell: no benefit of the doubt
+                rc, text = self.run_cli(["hub", "serve"])
             self.assertEqual(rc, 2)
             self.assertNotIn("--issuer", text)
-        with mock.patch("sampan.send.lookup_caller", side_effect=CallerUnsure("讀不到 tmux", "claude")):
+        with mock.patch("sampan.send.lookup_caller", side_effect=CallerUnsure("讀不到 tmux", "claude")), \
+                mock.patch("os.getppid", return_value=1):  # an agent that was found is refused whoever the parent is
             rc, text = self.run_cli(["hub", "serve"])
         self.assertEqual(rc, 2)
         self.assertNotIn("--issuer", text)
