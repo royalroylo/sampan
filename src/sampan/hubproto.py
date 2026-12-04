@@ -131,13 +131,39 @@ def unsafe_char(text):
     return None
 
 
-def unsafe_name(text):
+def unsafe_name(text, *, strict=True):
     """Like unsafe_char, for what is a name (a machine, a person, the sender's own session name): newline and tab are no more
-    allowed than an ESC, because the name is pasted on the first line of the message the session reads."""
+    allowed than an ESC, because the name is pasted on the first line of the message the session reads. strict (the default):
+    no space other than U+0020 either (a no-break or ideographic space makes `a<ideographic space>b` look like two words to every
+    output that splits on one). The hub passes strict=False only for a machine it registered before that rule."""
     for ch in text or "":
-        if unicodedata.category(ch) in BAD_CATEGORIES:
+        cat = unicodedata.category(ch)
+        if cat in BAD_CATEGORIES or (strict and cat == "Zs" and ch != " "):
             return f"U+{ord(ch):04X}"
     return None
+
+
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,63}$")
+
+
+def clean_version(value):
+    """The version a client reported, as the hub keeps it: what a sampan version looks like (letters, digits, . _ + ~ -, at
+    most 64 characters), anything else (a newline, an ESC, a space, a long text) becomes "" (shown as "-")."""
+    return value if isinstance(value, str) and VERSION_RE.fullmatch(value) else ""
+
+
+def printable(text):
+    """text for a person's terminal: every character that could move the cursor, end a line, hide something or make a column
+    ambiguous (control, format, line and paragraph separators, any space other than U+0020, unassigned and private-use
+    characters) as \\uXXXX, so a value the hub stored (a name, a version, an event's detail) cannot act on the terminal."""
+    out = []
+    for ch in str(text if text is not None else ""):
+        cat = unicodedata.category(ch)
+        if cat in BAD_CATEGORIES or cat in ("Co", "Cn", "Cs") or (cat == "Zs" and ch != " "):
+            out.append(f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def clean_newlines(text):

@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.31.2] - 2026-12-04
+
+Upgrading: nothing to do. Hub host only: the `version` a machine reports is now cleaned, and names can no longer contain unusual spaces. Machines already registered keep working.
+
+### Added
+- `sampan hub machines --json` and `sampan hub audit --json`: one line of ASCII JSON with fixed fields (documented in docs/hub.md); the human output is unchanged.
+
+### Fixed
+- The `version` in a machine's hello was stored as sent: a newline made `hub machines` print a fake row, an escape sequence acted on the hub administrator's terminal. It is now kept only if it looks like a version (letters, digits, `. _ + ~ -`, at most 64 characters), otherwise stored empty.
+- Everything the hub prints for a person (`hub machines`, `hub audit`, the texts of `hub status --host`) shows control characters, newlines, spaces other than U+0020, bidi controls and invisible characters as `\uXXXX`.
+- Names of machines, people and sessions are refused when they contain a space other than U+0020 (an ideographic space split `a　b` into two columns in `hub audit`/`hub machines`). A machine registered earlier with such a name keeps working and is shown escaped.
+
 ## [0.31.1] - 2026-12-04
 
 Upgrading: nothing to do for a machine that has run `sampan init`. A hub host (the deployer's machine, with its own OS user) no longer needs `sampan init` or a `config.toml`.
@@ -819,7 +831,8 @@ First public release. Versions up to 0.5.3 were released privately under the nam
 ### Security
 - Credentials in git URLs are no longer shown in output.
 
-[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.31.1...HEAD
+[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.31.2...HEAD
+[0.31.2]: https://github.com/royalroylo/sampan/releases/tag/v0.31.2
 [0.31.1]: https://github.com/royalroylo/sampan/releases/tag/v0.31.1
 [0.31.0]: https://github.com/royalroylo/sampan/releases/tag/v0.31.0
 [0.30.1]: https://github.com/royalroylo/sampan/releases/tag/v0.30.1

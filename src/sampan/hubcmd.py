@@ -189,9 +189,9 @@ def cmd_peers(cfg, out):
 def _print_checks(out, checks):
     from .doctor import ICON
     for level, title, detail in checks:
-        out(f"{ICON[level]} {title}")
+        out(f"{ICON[level]} {hp.printable(title)}")  # a title or detail can carry a machine's name
         if detail and level != "ok":
-            out(f"     → {detail}")
+            out(f"     → {hp.printable(detail)}")
 
 
 def cmd_status(cfg, run, out, *, now=None, platform=None):
@@ -557,15 +557,28 @@ def cmd_machines(args, out):
         return 2
     rows = core.machines()
     now = core.clock()
+    core.close()
+    if getattr(args, "json", False):
+        out(_json_text([{"name": m["name"], "state": m["state"], "first_seen": m["first_seen"], "last_seen": m["last_seen"],
+                         "version": m["version"] or "", "proto_min": m["proto_min"], "proto_max": m["proto_max"],
+                         "online": bool(m["online"]) if m["state"] == "active" else None,
+                         "code": m["code"] if m["state"] == "pending" else None} for m in rows]))
+        return 0
     if not rows:
         out("還沒有機器連過來")
+    p = hp.printable
     for m in rows:
         extra = f"　驗證碼 {m['code']}（跟那台機器 sampan connect 印的比對）" if m["state"] == "pending" else ""
         if m["state"] == "active":
             extra = "　線上" if m["online"] else f"　看起來離線（最後連線 {_ago(m['last_seen'], now)}）"
-        out(f"{m['name']}　{m['state']}　最後連線 {m['last_seen'] or '-'}　版本 {m['version'] or '-'}{extra}")
-    core.close()
+        out(f"{p(m['name'])}　{p(m['state'])}　最後連線 {p(m['last_seen'] or '-')}　版本 {p(m['version'] or '-')}{extra}")
     return 0
+
+
+def _json_text(rows):
+    """One JSON document (ASCII only: nothing in it can act on a terminal), the keys in a fixed order."""
+    import json
+    return json.dumps(rows, ensure_ascii=True, separators=(",", ":"))
 
 
 def cmd_approve(args, out):
@@ -625,9 +638,15 @@ def cmd_audit(args, out):
             core.close()
             return 2
         since = hp.iso(hp.parse_time(full))
-    for a in reversed(core.audit_log(args.limit, since=since, action=getattr(args, "event", None))):
-        out(f"{a['at']}　{a['actor']}　{a['action']}　{a['subject'] or ''}　{a['detail'] or ''}".rstrip())
+    rows = list(reversed(core.audit_log(args.limit, since=since, action=getattr(args, "event", None))))
     core.close()
+    if getattr(args, "json", False):  # oldest first, like the lines below
+        out(_json_text([{"at": a["at"], "actor": a["actor"], "action": a["action"], "subject": a["subject"] or "",
+                         "detail": a["detail"] or ""} for a in rows]))
+        return 0
+    p = hp.printable
+    for a in rows:
+        out(f"{p(a['at'])}　{p(a['actor'])}　{p(a['action'])}　{p(a['subject'] or '')}　{p(a['detail'] or '')}".rstrip())
     return 0
 
 

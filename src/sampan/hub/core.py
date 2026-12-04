@@ -211,8 +211,8 @@ class HubCore:
         if not hp.valid_machine_id(machine_id) or not hp.valid_name(name):
             known = self._machine(p)  # a machine registered before names lost the tilde keeps working under what it has
             if not (known is not None and known["state"] != "revoked" and known["machine_id"] == machine_id and known["name"] == name
-                    and isinstance(name, str) and name.strip() == name and "/" not in name and hp.unsafe_name(name) is None
-                    and isinstance(machine_id, str) and 0 < len(machine_id) <= 64 and hp.unsafe_name(machine_id) is None):
+                    and isinstance(name, str) and name.strip() == name and "/" not in name and hp.unsafe_name(name, strict=False) is None
+                    and isinstance(machine_id, str) and 0 < len(machine_id) <= 64 and hp.unsafe_name(machine_id, strict=False) is None):
                 raise hp.ProtoError("bad-request", "機器 id 或名稱不合規")
         lo, hi = payload.get("proto_min"), payload.get("proto_max")
         if not isinstance(lo, int) or not isinstance(hi, int) or lo > hi:
@@ -238,7 +238,7 @@ class HubCore:
                 self.db.execute(
                     "INSERT INTO machines(client_id,machine_id,name,sub,state,proto_min,proto_max,version,first_seen,last_seen)"
                     " VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    (p.client_id, machine_id, name, p.sub, "pending", lo, hi, str(payload.get("version") or ""), now, now))
+                    (p.client_id, machine_id, name, p.sub, "pending", lo, hi, hp.clean_version(payload.get("version")), now, now))
                 self.audit(p.client_id, "machine-registered", name, machine_id)
                 if any(_was(r).get("machine_id") == machine_id for r in self._revoked_rows()):
                     # the same machine came back with a new client (the old one was revoked and its names tombstoned)
@@ -254,7 +254,7 @@ class HubCore:
                         raise hp.ProtoError("name-taken")
                     self.db.execute("UPDATE machines SET name=? WHERE client_id=?", (name, p.client_id))
                 self.db.execute("UPDATE machines SET last_seen=?, proto_min=?, proto_max=?, version=? WHERE client_id=?",
-                                (now, lo, hi, str(payload.get("version") or ""), p.client_id))
+                                (now, lo, hi, hp.clean_version(payload.get("version")), p.client_id))
             if m["state"] == "active":
                 self._set_published(machine_id, payload.get("published"), now)
             seen = hp.parse_time(payload.get("client_time")) if isinstance(payload.get("client_time"), str) else None

@@ -98,6 +98,7 @@ def build_parser():
     hb.add_argument("--user", help="install：hub 專屬 OS 使用者名稱")
     hb.add_argument("--print", dest="print_only", action="store_true", help="install：印出 LaunchDaemon 與要跑的指令（不寫檔）")
     hb.add_argument("--limit", type=int, default=50, help="audit：最近幾筆")
+    hb.add_argument("--json", action="store_true", help="machines／audit：一份 JSON（機器可讀、欄位固定），不印人讀的行")
     hb.add_argument("--host", action="store_true", help="status：看 hub 主機的資料庫，不是這台機器的連線狀態")
     rn = sub.add_parser("rename", help="改 session 名稱（tmux 與登記表一起改，agent 照常執行）")
     rn.add_argument("name")
