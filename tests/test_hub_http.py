@@ -76,7 +76,7 @@ class EndpointTest(HttpCase):
     def test_unknown_paths_and_methods(self):
         h = {"User-Agent": UA, "Authorization": "Bearer stub.client-laptop.x"}
         self.assertEqual(self.raw("/v1/nothing", headers=h)[0], 404)
-        self.assertEqual(self.raw("/v1/send", headers=h)[0], 404)  # a GET to a POST endpoint
+        self.assertEqual(self.raw("/v1/send", headers=h)[0], 405)  # a GET to a POST endpoint
 
     def test_bad_bodies(self):
         h = {"User-Agent": UA, "Authorization": "Bearer stub.client-laptop.x"}

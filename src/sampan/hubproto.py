@@ -72,6 +72,7 @@ ERRORS = {
     "upgrade-required": (426, "需要更新 sampan（協定版本太舊）"),
     "superseded": (409, "有另一條長輪詢取代了這條"),
     "not-found": (404, "找不到"),
+    "method-not-allowed": (405, "這個路徑不支援這個方法"),
 }
 
 

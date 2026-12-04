@@ -379,7 +379,9 @@ class _Handler(BaseHTTPRequestHandler):
             who = self._principal()
             handler = ROUTES.get((self.command, path))
             if handler is None:
-                raise hp.ProtoError("not-found")
+                # signed in: a path this hub serves with another method is a 405, anything else a 404 (exact match: no
+                # `..`, no percent-decoding, no trailing-slash guessing)
+                raise hp.ProtoError("method-not-allowed" if path in KNOWN_PATHS else "not-found")
             body = self._body() if self.command == "POST" else {}
             self._request_read()
             result = handler(self.server, who, body, query)

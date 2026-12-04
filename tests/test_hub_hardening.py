@@ -112,6 +112,24 @@ class StrangerTest(Case):
         known = talk(srv.server_address[:2], f"GET /v1/secret-admin HTTP/1.0\r\n{GOOD}\r\n".encode())
         self.assertTrue(known.startswith(b"HTTP/1.0 404"), known[:30])
 
+    def test_after_login_a_known_path_with_another_method_is_a_json_405_and_the_rest_a_404(self):
+        srv = self.server()
+        self.hub.hello(hub_principal("laptop"), hello("laptop"))
+        for method, path, want in (("GET", "/v1/send", 405), ("POST", "/v1/peers", 405), ("PUT", "/v1/hello", 405), ("DELETE", "/v1/poll", 405),
+                                   ("OPTIONS", "/v1/ack", 405), ("POST", "/health", 405), ("GET", "/v1/hello/", 404), ("GET", "/V1/peers", 404),
+                                   ("GET", "/v1/../health", 404), ("GET", "/v1/%2e%2e/health", 404), ("GET", "/v1/%70eers", 404),
+                                   ("GET", "/v1/./peers", 404), ("GET", "/v1//peers", 404)):
+            out = talk(srv.server_address[:2], f"{method} {path} HTTP/1.0\r\n{GOOD}Content-Length: 0\r\n\r\n".encode())
+            self.assertTrue(out.startswith(f"HTTP/1.0 {want}".encode()), (method, path, out[:30]))
+            head, _, body = out.partition(b"\r\n\r\n")
+            self.assertIn(b"application/json", head)
+            self.assertNotIn(b"<html", out.lower())
+            self.assertEqual(json.loads(body)["error"], {405: "method-not-allowed", 404: "not-found"}[want])
+        # and before login all of them are the same 401
+        for method, path in (("GET", "/v1/send"), ("POST", "/v1/peers"), ("GET", "/v1/../health"), ("POST", "/health"), ("GET", "/v1/%2e%2e/health")):
+            out = talk(srv.server_address[:2], f"{method} {path} HTTP/1.0\r\nUser-Agent: {UA}\r\nContent-Length: 0\r\n\r\n".encode())
+            self.assertTrue(out.startswith(b"HTTP/1.0 401"), (method, path, out[:30]))
+
     def test_traversal_in_a_path_is_not_interpreted(self):
         srv = self.server()
         for path in ("/v1/../health", "/v1/%2e%2e/health", "/v1/./peers/../peers"):

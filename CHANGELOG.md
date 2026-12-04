@@ -18,6 +18,7 @@ Upgrading: nothing to do for a machine that does not use a hub. For a hub host: 
 ### Changed
 
 - **Before login every refusal is the same plain 401** (no token, a bad token, the wrong user agent, a `--dev` hub behind a proxy, no keys to check with, a token without `azp`, a path that does not exist); the reason goes to the log only. After login, an unknown path is still a 404. The `Server` header says only `hub`. The hub does not interpret `..` or `%2e%2e`.
+- After login, a path this hub serves used with an unsupported method is a JSON 405 (`method-not-allowed`); any other path is a 404; paths are matched exactly (no `..`, no `%2e%2e`).
 - Only access tokens pass: a `typ` in the payload must be `Bearer` (any case), a `typ` in the header must be `JWT` or `at+jwt`; a provider that sets none is accepted as before.
 - The log writes a path only when this hub serves it or the caller is signed in (otherwise `-`), cut to 100 characters with control characters and non-ASCII escaped.
 - Connections that have not shown who they are are limited separately (16 at a time, 5 seconds to send the request line and headers), so a flood of bad requests cannot fill the 64 places signed-in long polls need. Counting failed logins no longer waits for the core's lock.
