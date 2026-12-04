@@ -143,6 +143,7 @@ def unsafe_name(text, *, strict=True):
     return None
 
 
+BLANK_LETTERS = "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0"  # letters and signs that draw nothing
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,63}$")
 
 
@@ -155,11 +156,15 @@ def clean_version(value):
 def printable(text):
     """text for a person's terminal: every character that could move the cursor, end a line, hide something or make a column
     ambiguous (control, format, line and paragraph separators, any space other than U+0020, unassigned and private-use
-    characters) as \\uXXXX, so a value the hub stored (a name, a version, an event's detail) cannot act on the terminal."""
+    characters, the common blank "filler" letters, variation selectors) as \\uXXXX, and a backslash as two (so what is shown
+    as an escape is one), so a value the hub stored (a name, a version, an event's detail) cannot act on the terminal."""
     out = []
     for ch in str(text if text is not None else ""):
         cat = unicodedata.category(ch)
-        if cat in BAD_CATEGORIES or cat in ("Co", "Cn", "Cs") or (cat == "Zs" and ch != " "):
+        if ch == "\\":
+            out.append("\\\\")
+        elif (cat in BAD_CATEGORIES or cat in ("Co", "Cn", "Cs") or (cat == "Zs" and ch != " ") or ch in BLANK_LETTERS
+              or "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef"):
             out.append(f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}")
         else:
             out.append(ch)
@@ -336,7 +341,7 @@ def check_envelope(env, *, now, max_body=MAX_BODY, max_lifetime=EXPIRY_SELF):
     if envelope_size(env) > MAX_ENVELOPE:
         return ProtoError("too-large", "整個信封太大")
     fs = env.get("from_session", "")
-    if not isinstance(fs, str) or len(fs) > MAX_FROM_SESSION or unsafe_name(fs):
+    if not isinstance(fs, str) or len(fs) > MAX_FROM_SESSION or unsafe_name(fs, strict=False):  # a session's name may have been typed with any space
         return ProtoError("bad-envelope", "from_session 不合規")
     created, expires = parse_time(env.get("created")), parse_time(env.get("expires"))
     if created is None or expires is None or expires <= created:
@@ -357,11 +362,12 @@ def check_envelope(env, *, now, max_body=MAX_BODY, max_lifetime=EXPIRY_SELF):
 NAME_MAX = 64
 
 
-def valid_name(text):
+def valid_name(text, *, strict=True):
     """A machine or person name: not empty, no slash, no tilde (the hub's tombstones for revoked machines use one, so
-    nobody can register a name that is one), no control characters, at most NAME_MAX characters."""
+    nobody can register a name that is one), no control characters, at most NAME_MAX characters. strict=False (only for
+    finding a name that exists, or one registered before 0.31.2) lets a space other than U+0020 through."""
     return (isinstance(text, str) and 0 < len(text.strip()) <= NAME_MAX and text == text.strip()
-            and "/" not in text and "~" not in text and unsafe_name(text) is None)
+            and "/" not in text and "~" not in text and unsafe_name(text, strict=strict) is None)
 
 
 def valid_machine_id(text):
@@ -377,10 +383,10 @@ def parse_target(text):
     text = text.strip()
     if text.startswith("@"):
         name = text[1:]
-        return ("person", name) if valid_name(name) else None
+        return ("person", name) if valid_name(name, strict=False) else None
     if "/" in text:
         machine, _, session = text.partition("/")
-        if valid_name(machine) and session and session == session.strip() and not any(ord(c) < 32 for c in session):
+        if valid_name(machine, strict=False) and session and session == session.strip() and not any(ord(c) < 32 for c in session):
             return ("device", machine, session)
     return None
 

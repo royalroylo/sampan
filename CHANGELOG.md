@@ -10,12 +10,12 @@ All notable changes to this project are documented here. The format follows
 Upgrading: nothing to do. Hub host only: the `version` a machine reports is now cleaned, and names can no longer contain unusual spaces. Machines already registered keep working.
 
 ### Added
-- `sampan hub machines --json` and `sampan hub audit --json`: one line of ASCII JSON with fixed fields (documented in docs/hub.md); the human output is unchanged.
+- `sampan hub machines --json` and `sampan hub audit --json`: one line of ASCII JSON with fixed fields (machines carry a `tombstone` that tells a revoked machine from a new one with the same name) (documented in docs/hub.md); the human output is unchanged.
 
 ### Fixed
 - The `version` in a machine's hello was stored as sent: a newline made `hub machines` print a fake row, an escape sequence acted on the hub administrator's terminal. It is now kept only if it looks like a version (letters, digits, `. _ + ~ -`, at most 64 characters), otherwise stored empty.
-- Everything the hub prints for a person (`hub machines`, `hub audit`, the texts of `hub status --host`) shows control characters, newlines, spaces other than U+0020, bidi controls and invisible characters as `\uXXXX`.
-- Names of machines, people and sessions are refused when they contain a space other than U+0020 (an ideographic space split `a　b` into two columns in `hub audit`/`hub machines`). A machine registered earlier with such a name keeps working and is shown escaped.
+- Everything the hub prints for a person (`hub machines`, `hub audit`, the texts of `hub status --host`, and on a client `hub peers`, `connect status`, `doctor`) shows control characters, newlines, spaces other than U+0020, bidi controls, common blank letters and variation selectors as `\uXXXX` (a backslash is doubled).
+- Names of machines, people and sessions are refused when they contain a space other than U+0020 (an ideographic space split `a　b` into two columns in `hub audit`/`hub machines`). A machine registered earlier with such a name keeps working (hello, addressing, sending, receiving) and is shown escaped; `sampan machine --name` refuses such names; a session's name is not restricted.
 
 ## [0.31.1] - 2026-12-04
 

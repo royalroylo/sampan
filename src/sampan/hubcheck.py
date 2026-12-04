@@ -177,7 +177,7 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
         out.append(("fail", "hub 已撤銷這台機器",
                     "請 hub 管理者核對；要重新登記：換新的 credentials.toml（新的 OAuth client），sampan connect 會自動重新連，再請管理者核准"))
     elif machine_state == "pending":
-        out.append(("warn", "這台機器還在等 hub 核准", f"驗證碼 {state.get('verification_code') or '（還沒有）'}，請管理者比對後核准"))
+        out.append(("warn", "這台機器還在等 hub 核准", f"驗證碼 {_code_text(state.get('verification_code'))}，請管理者比對後核准"))
     elif machine_state == "unsupported":
         out.append(("fail", "hub 和這個 sampan 的協定不相容", "更新 sampan（sampan update），或請管理者確認 hub 的版本"))
     elif machine_state == "active":
@@ -277,6 +277,12 @@ def _stat(path, follow=True):
         return None, "denied"
     except OSError:
         return None, "denied"
+
+
+def _code_text(code):
+    """The verification code the hub handed over, for a terminal: letters, digits and dashes only (doctor prints this raw)."""
+    import re
+    return re.sub(r"[^0-9A-Za-z-]", "?", str(code))[:40] if code else "（還沒有）"
 
 
 def host_checks(db_path, run, *, now, platform, uid, skews, rows=None, deep=False, health=None, socket_path=None):

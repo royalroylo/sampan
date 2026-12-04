@@ -84,6 +84,25 @@ class NameTest(unittest.TestCase):
         self.assertEqual(hub.machines()[0]["name"], "a　b")
 
 
+class OldNameStillWorksTest(unittest.TestCase):
+    """A machine registered before 0.31.2 with a no-break or ideographic space keeps sending and receiving."""
+
+    def test_it_can_be_addressed_and_its_messages_are_accepted(self):
+        self.assertEqual(hp.parse_target("a\u3000b/proj"), ("device", "a\u3000b", "proj"))
+        self.assertEqual(hp.parse_target("@a\u3000b"), ("person", "a\u3000b"))
+        self.assertIsNone(hp.unsafe_name("a\u3000b", strict=False))
+
+    def test_a_sessions_name_typed_with_such_a_space_is_still_a_valid_from_session(self):
+        env = hp.new_envelope("message", "id-x", "proj", "hi", now=Clock()(), from_session="my\u3000session")
+        self.assertIsNone(hp.check_envelope(env, now=Clock()()))
+
+    def test_renaming_the_machine_to_one_is_refused_locally(self):
+        from sampan import machine
+        cfg = Path(tempfile.mkdtemp()) / "config.toml"
+        self.assertIn("空白", machine.rename(cfg, "a\u3000b"))
+        self.assertIn("空白", machine.rename(cfg, "a\u200bb"))
+
+
 class HostCase(unittest.TestCase):
     def setUp(self):
         self.path = Path(tempfile.mkdtemp()) / "hub.db"
@@ -107,6 +126,15 @@ class PrintableTest(unittest.TestCase):
         self.assertEqual(hp.printable("\U000e0041"), "\\U000e0041")  # a tag character (format)
         self.assertEqual(hp.printable("a\x7fb"), "a\\u007fb")
         self.assertEqual(hp.printable(None), "")
+
+    def test_a_backslash_is_doubled_so_an_escape_is_unambiguous(self):
+        self.assertEqual(hp.printable("a\\u3000b"), "a\\\\u3000b")
+        self.assertNotEqual(hp.printable("a\\u3000b"), hp.printable("a\u3000b"))
+
+    def test_blank_fillers_and_variation_selectors_are_shown(self):
+        for ch in ("\u3164", "\u115f", "\u2800", "\u034f", "\ufe0f", "\U000e0100", "\uffa0"):
+            self.assertIn("\\u", hp.printable(f"laptop{ch}").replace("\\U", "\\u"), repr(ch))
+            self.assertNotEqual(hp.printable(f"laptop{ch}"), "laptop")
 
     def test_ordinary_text_is_left_alone(self):
         for t in ("laptop 1", "辦公室", "0.31.1", "2026-12-04T08:00:00Z", "café ✔"):
@@ -146,12 +174,40 @@ class OutputTest(HostCase):
         self.assertIn("a\\u3000b", text)
         self.assertTrue(all(line.count("　") == 4 for line in out if "a\\u3000b" in line), out)
 
+    def test_a_version_stored_before_0_31_2_is_cleaned_on_output(self):
+        self.plant(version="0.1\nfake")
+        rc, out = self.run_cmd(hubcmd.cmd_machines, json=True)
+        self.assertEqual(json.loads(out[0])[0]["version"], "")
+
     def test_hub_status_checks_escape_names(self):
         out = []
         hubcmd._print_checks(out.append, [("warn", "機器 a　b\x1b[2J", "x\ny")])
         self.assertNotIn("\x1b", "".join(out))
         self.assertNotIn("\n", "".join(out))
         self.assertIn("\\u3000", "".join(out))
+
+
+class ClientOutputTest(unittest.TestCase):
+    def test_peers_escape_what_the_hub_handed_over(self):
+        from sampan import remote
+        from tests.helpers import make_env
+        cfg = make_env(Path(tempfile.mkdtemp()))
+        store = remote.open_store(cfg)
+        store.peers_set([{"machine_id": "id-p", "name": "p\x1b[2Jq", "sessions": [{"session": "s\nfake/x", "alias": "a\u3000b", "status": "\x07"}]}])
+        store.close()
+        out = []
+        hubcmd.cmd_peers(cfg, out.append)
+        text = "\n".join(out)
+        for ch in ("\x1b", "\x07", "b\u3000"):
+            self.assertNotIn(ch, text)
+        self.assertEqual(len(out), 2)  # the newline in the session name did not add a line
+
+    def test_the_code_in_a_check_is_letters_digits_and_dashes(self):
+        from sampan import hubcheck
+        self.assertEqual(hubcheck._code_text("AB-12\x1b[2J\n"), "AB-12??2J?")
+        self.assertEqual(hubcheck._code_text(None), "（還沒有）")
+        self.assertEqual(hubcheck._code_text(""), "（還沒有）")
+        self.assertLessEqual(len(hubcheck._code_text("A" * 500)), 40)
 
 
 class JsonTest(HostCase):
@@ -168,11 +224,12 @@ class JsonTest(HostCase):
         rows = json.loads(out[0])
         self.assertEqual([r["name"] for r in rows], ["laptop", "desk"])
         for r in rows:
-            self.assertEqual(list(r), ["name", "state", "first_seen", "last_seen", "version", "proto_min", "proto_max", "online", "code"])
+            self.assertEqual(list(r), ["name", "state", "tombstone", "first_seen", "last_seen", "version", "proto_min", "proto_max", "online", "code"])
         laptop, desk = rows
         self.assertEqual(laptop["state"], "pending")
         self.assertEqual(laptop["code"], self.hub.machines()[0]["code"])  # the code a person is shown for a pending machine
         self.assertIsNone(laptop["online"])
+        self.assertIsNone(laptop["tombstone"])
         self.assertEqual(desk["state"], "active")
         self.assertIsNone(desk["code"])
         self.assertIn(desk["online"], (True, False))
@@ -188,6 +245,14 @@ class JsonTest(HostCase):
         self.assertTrue(out[0].isascii())
         self.assertNotIn("\x1b", out[0])
         self.assertEqual(json.loads(out[0])[1]["name"], "d　‮\x1b\n")  # the data itself, unchanged
+
+    def test_a_revoked_machine_and_a_new_one_with_the_same_name_can_be_told_apart(self):
+        self.hub.revoke("desk")
+        self.hub.hello(Principal("client-desk2", "s"), {**hello_payload("desk"), "machine_id": "id-desk-2"})
+        rows = json.loads(self.run_cmd(hubcmd.cmd_machines, json=True)[1][0])
+        desks = [r for r in rows if r["name"] == "desk"]
+        self.assertEqual(sorted(r["state"] for r in desks), ["pending", "revoked"])
+        self.assertEqual(len({r["tombstone"] or r["state"] for r in desks}), 2)
 
     def test_machines_json_with_nothing_is_an_empty_list(self):
         self.hub.db.execute("DELETE FROM machines")

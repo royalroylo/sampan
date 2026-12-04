@@ -2,6 +2,7 @@
 import json
 import socket
 import tomllib
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,6 +59,8 @@ def rename(cfg_path, name):
     """Change the display name, keeping the id. Returns the new Machine, or an error string."""
     if not name or any(ord(c) < 32 or ord(c) == 127 for c in name):
         return "機器名稱不可為空，也不可含控制字元"
+    if any(unicodedata.category(c) in ("Zs", "Zl", "Zp", "Cf") and c != " " for c in name):
+        return "機器名稱不可含半形空白以外的空白或不可見字元（hub 不收）"
     if "~" in name or "/" in name or len(name) > 64:
         return "機器名稱不可含 ~ 或 /，最多 64 個字（hub 用 ~ 標記撤銷的機器）"
     cur = load_or_create(cfg_path)

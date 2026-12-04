@@ -176,11 +176,12 @@ def cmd_peers(cfg, out):
     if not peers:
         out("還沒有其他機器的清單（sampan connect 沒在跑、這台還沒被 hub 核准，或你只有這一台）")
         return 0
+    q = hp.printable  # what the hub hands over (other machines' names, sessions, aliases) is shown escaped
     for p in peers:
-        out(f"{p['name']}")
+        out(f"{q(p['name'])}")
         for s in p["sessions"]:
-            alias = f"（別名 {s['alias']}）" if s.get("alias") else ""
-            out(f"  {p['name']}/{s['session']}{alias}　{s.get('status') or '?'}")
+            alias = f"（別名 {q(s['alias'])}）" if s.get("alias") else ""
+            out(f"  {q(p['name'])}/{q(s['session'])}{alias}　{q(s.get('status') or '?')}")
         if not p["sessions"]:
             out("  （沒有發布任何 session）")
     return 0
@@ -206,11 +207,11 @@ def cmd_status(cfg, run, out, *, now=None, platform=None):
     if (Path(cfg.state_dir) / "remote.db").exists():  # reading must not create anything
         store = remote.open_store(cfg)
         state = store.get("machine_state", "還沒連過 hub")
-        out(f"hub 狀態：{state}" + (f"（驗證碼 {store.get('verification_code')}）" if state == "pending" and store.get("verification_code") else ""))
+        out(f"hub 狀態：{hp.printable(state)}" + (f"（驗證碼 {hp.printable(store.get('verification_code'))}）" if state == "pending" and store.get("verification_code") else ""))
         pending = store.outbox_pending()
         out(f"待送出：{len(pending)} 則" + ("（hub 連不上或還沒核准時會留在這裡）" if pending else ""))
-        out(f"已發布：{('、'.join(p['session'] for p in store.published())) or '沒有'}")
-        out(f"其他機器：{('、'.join(p['name'] for p in store.peers_get())) or '沒有'}")
+        out(f"已發布：{hp.printable('、'.join(p['session'] for p in store.published())) or '沒有'}")
+        out(f"其他機器：{hp.printable('、'.join(p['name'] for p in store.peers_get())) or '沒有'}")
         store.close()
     else:
         out("hub 狀態：還沒連過 hub")
@@ -517,9 +518,9 @@ def cmd_connect(cfg, run, out, *, once=False, wait=hp.POLL_WAIT):
         store.close()
         lock.close()
     if once:
-        out(f"機器狀態：{conn.state}" + (f"（驗證碼 {conn.code}）" if conn.state == "pending" and conn.code else ""))
+        out(f"機器狀態：{conn.state}" + (f"（驗證碼 {hp.printable(conn.code)}）" if conn.state == "pending" and conn.code else ""))
         if result.get("error"):
-            out(f"⚠ {result['error']}")
+            out(f"⚠ {hp.printable(result['error'])}")
         return 1 if result.get("error") else 0
     return 0
 
@@ -559,8 +560,8 @@ def cmd_machines(args, out):
     now = core.clock()
     core.close()
     if getattr(args, "json", False):
-        out(_json_text([{"name": m["name"], "state": m["state"], "first_seen": m["first_seen"], "last_seen": m["last_seen"],
-                         "version": m["version"] or "", "proto_min": m["proto_min"], "proto_max": m["proto_max"],
+        out(_json_text([{"name": m["name"], "state": m["state"], "tombstone": m.get("tombstone"), "first_seen": m["first_seen"], "last_seen": m["last_seen"],
+                         "version": hp.clean_version(m["version"]), "proto_min": m["proto_min"], "proto_max": m["proto_max"],
                          "online": bool(m["online"]) if m["state"] == "active" else None,
                          "code": m["code"] if m["state"] == "pending" else None} for m in rows]))
         return 0
@@ -571,7 +572,7 @@ def cmd_machines(args, out):
         extra = f"　驗證碼 {m['code']}（跟那台機器 sampan connect 印的比對）" if m["state"] == "pending" else ""
         if m["state"] == "active":
             extra = "　線上" if m["online"] else f"　看起來離線（最後連線 {_ago(m['last_seen'], now)}）"
-        out(f"{p(m['name'])}　{p(m['state'])}　最後連線 {p(m['last_seen'] or '-')}　版本 {p(m['version'] or '-')}{extra}")
+        out(f"{p(m['name'])}　{p(m['state'])}　最後連線 {p(m['last_seen'] or '-')}　版本 {p(hp.clean_version(m['version']) or '-')}{extra}")
     return 0
 
 

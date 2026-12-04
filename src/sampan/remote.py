@@ -316,7 +316,7 @@ def make_deliver_local(cfg, run, store, now_fn=_utcnow, status_fn=None):
         if isinstance(env.get("body"), str) and hp.unsafe_char(env["body"]):
             raise Rejected("訊息含不能貼進 session 的控制字元")
         for name in (env.get("from_session"), stamp.get("sender_machine_name")):
-            if isinstance(name, str) and hp.unsafe_name(name):
+            if isinstance(name, str) and hp.unsafe_name(name, strict=False):
                 raise Rejected("寄件者名稱含不能貼進 session 的控制字元")
         row = next((r for r in (status_fn or status_rows_light)(cfg, run) if r.name == entry["session"]), None)
         if row is None or row.state != State.RUNNING:
