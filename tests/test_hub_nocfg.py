@@ -26,6 +26,9 @@ class NoConfig(unittest.TestCase):
         q = mock.patch("sampan.send.command_caller", return_value=TERMINAL)
         q.start()
         self.addCleanup(q.stop)
+        q = mock.patch("sampan.send.lookup_caller", return_value=TERMINAL)  # what `hub serve` asks (never the real process table)
+        q.start()
+        self.addCleanup(q.stop)
 
     def run_cli(self, argv):
         out, err = io.StringIO(), io.StringIO()
@@ -56,18 +59,38 @@ class NoConfig(unittest.TestCase):
                      ["hub", "approve", "laptop", "--code", "123456", "--db", db], ["hub", "revoke", "laptop", "--db", db],
                      ["hub", "serve", "--db", db]):
             rc, text = self.run_cli(argv)
+            self.assertEqual(rc, 2, argv)
             self.assertNotIn(NOCFG, text, argv)
             self.assertNotIn("sampan init", text, argv)
-        self.assertEqual(self.run_cli(["hub", "machines", "--db", db])[0], 2)  # the database is not there: its own message
+            self.assertFalse((self.home / "hub.db").exists(), argv)
+        rc, text = self.run_cli(["hub", "machines", "--db", db])
+        self.assertIn("找不到 hub 資料庫", text)  # its own message
 
-    def test_hub_status_host_checks_run(self):
-        sock = str(self.home / "hub.sock")
-        rc, text = self.run_cli(["hub", "status", "--host", "--listen", f"unix:{sock}"])
-        self.assertNotIn(NOCFG, text)
+    def test_hub_status_host_without_a_database_says_so_not_the_config(self):
+        rc, text = self.run_cli(["hub", "status", "--host", "--listen", f"unix:{self.home / 'hub.sock'}"])
+        self.assertEqual(rc, 2)
+        self.assertIn("找不到 hub 資料庫", text)
+
+    def test_install_without_print_reaches_its_own_refusal(self):
+        rc, text = self.run_cli(["hub", "install", "--user", "hubu"])
+        self.assertEqual(rc, 2)
+        self.assertIn("只印不寫", text)
+
+    def test_serve_with_an_unreadable_process_table_is_not_refused(self):
+        from sampan.send import CallerUnsure
+        with mock.patch("sampan.send.lookup_caller", side_effect=CallerUnsure("讀不到行程表", "")):
+            rc, text = self.run_cli(["hub", "serve"])
+        self.assertNotIn("MCP", text)  # not the agent refusal: serve's own missing-option message
+        self.assertIn("--issuer", text)
+        with mock.patch("sampan.send.lookup_caller", side_effect=CallerUnsure("讀不到 tmux", "claude")):
+            rc, text = self.run_cli(["hub", "serve"])
+        self.assertEqual(rc, 2)
+        self.assertNotIn("--issuer", text)
 
     def test_serve_reaches_its_own_checks(self):
         rc, text = self.run_cli(["hub", "serve"])  # no issuer: serve's own refusal, not the missing config
-        self.assertNotEqual(rc, 0)
+        self.assertEqual(rc, 2)
+        self.assertIn("--issuer", text)
         self.assertNotIn(NOCFG, text)
 
     def test_nothing_is_created_for_these_commands(self):
@@ -93,11 +116,12 @@ class NoConfig(unittest.TestCase):
     def test_the_agent_gate_stays_on_without_a_config(self):
         from sampan.send import Caller
         agent = Caller("a", "alice", "claude", "%1")
-        with mock.patch("sampan.send.command_caller", return_value=agent):
-            for argv in (["hub", "serve"], ["hub", "approve", "laptop"], ["hub", "revoke", "laptop"]):
+        from sampan.send import AGENT_REFUSED
+        with mock.patch("sampan.send.command_caller", return_value=agent), mock.patch("sampan.send.lookup_caller", return_value=agent):
+            for argv in (["hub", "serve", "--dev"], ["hub", "approve", "laptop"], ["hub", "revoke", "laptop"]):
                 rc, text = self.run_cli(argv)
                 self.assertEqual(rc, 2, argv)
-                self.assertNotIn(NOCFG, text, argv)
+                self.assertIn(AGENT_REFUSED, text, argv)
             # printing is not an action
             self.assertEqual(self.run_cli(INSTALL)[0], 0)
 

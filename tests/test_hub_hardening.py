@@ -317,6 +317,9 @@ class LimitTest(Case):
             s.close()  # hung up without a word
         out = talk(srv.server_address[:2], b"GET /health HTTP/1.0\r\n\r\n")
         self.assertTrue(out.startswith(b"HTTP/1.0 200"), out[:30])
+        end = time.monotonic() + 5  # the handler thread gives its place back just after the client saw the end of its answer
+        while srv._unauth_held and time.monotonic() < end:
+            time.sleep(0.02)
         self.assertEqual(srv._unauth_held, set())
 
     def test_a_connection_that_never_finishes_its_headers_is_cut_off_at_the_short_clock(self):

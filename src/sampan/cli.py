@@ -534,7 +534,7 @@ def main(argv=None):
     if _hub_host_command(args) and not paths.config_path().exists():
         # a hub host is the deployer's machine: it never ran `sampan init`. These commands read nothing from the config, so
         # a missing file is no reason to stop (a file that is there but broken still is: it is reported as before).
-        # No migration, no upgrade notice, no agent prompts: there is no registry and no agent here.
+        # No migration and no upgrade notice: there is no registry here. The agent gate ([mcp] confirm) still applies.
         from .runner import run
         try:
             return _cmd_hub(bare_config(paths.config_path(), state_dir=paths.state_dir()), run, args)
@@ -647,8 +647,19 @@ def _cmd_hub(cfg, run, args):
                 and not (args.action == "install" and args.print_only)
     else:
         acting = args.action in ("publish", "unpublish", "serve", "approve", "revoke") or (args.action == "install" and not args.print_only)
-    if acting and cfg.mcp_confirm and _agent_refused(cfg, command_caller(cfg, run, os.getpid()), out):
-        return 2
+    if acting and cfg.mcp_confirm:
+        if args.cmd == "hub" and args.action == "serve":
+            # what a service manager starts and restarts (KeepAlive): a process table that cannot be read is no reason to
+            # refuse (and be restarted forever); an agent that the lookup does find is still refused
+            from .send import CallerUnsure, lookup_caller, unsure_caller
+            try:
+                caller = lookup_caller(cfg, run, os.getpid())
+            except CallerUnsure as e:
+                caller = unsure_caller(e) if len(e.args) > 1 and e.args[1] else None
+        else:
+            caller = command_caller(cfg, run, os.getpid())
+        if _agent_refused(cfg, caller, out):
+            return 2
     if args.cmd == "connect":
         if args.action == "keygen":
             return hubcmd.cmd_keygen(cfg, out, rotate=args.rotate)

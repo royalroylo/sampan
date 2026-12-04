@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 Upgrading: nothing to do for a machine that has run `sampan init`. A hub host (the deployer's machine, with its own OS user) no longer needs `sampan init` or a `config.toml`.
 
 ### Fixed
-- `sampan hub serve`, `hub install --print`, `hub status --host`, `hub machines`, `hub approve`, `hub revoke` and `hub audit` stopped with "config file not found" (exit 2) on a machine without `~/.config/sampan/config.toml`, so a LaunchDaemon running `hub serve` as the hub user restarted forever. They now run without a config file (they read nothing from it). Every other command still needs one. A config file that exists but is broken is still reported, for these commands too, as before; the agent gate (`[mcp] confirm`) is on by default when there is no file.
+- `sampan hub serve`, `hub install --print`, `hub status --host`, `hub machines`, `hub approve`, `hub revoke` and `hub audit` stopped with "config file not found" (exit 2) on a machine without `~/.config/sampan/config.toml`, so a LaunchDaemon running `hub serve` as the hub user restarted forever. They now run without a config file (they read nothing from it). Every other command still needs one. A config file that exists but is broken is still reported, for these commands too, as before; the agent gate (`[mcp] confirm`) is on by default when there is no file. `hub serve` no longer refuses to start (and is restarted forever by the service manager) when the process table cannot be read; an agent that is found is still refused.
 
 ## [0.31.0] - 2026-12-04
 
@@ -819,7 +819,7 @@ First public release. Versions up to 0.5.3 were released privately under the nam
 ### Security
 - Credentials in git URLs are no longer shown in output.
 
-[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.31.1...HEAD
 [0.31.1]: https://github.com/royalroylo/sampan/releases/tag/v0.31.1
 [0.31.0]: https://github.com/royalroylo/sampan/releases/tag/v0.31.0
 [0.30.1]: https://github.com/royalroylo/sampan/releases/tag/v0.30.1

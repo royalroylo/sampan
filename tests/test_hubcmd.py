@@ -355,7 +355,8 @@ class CliGateTest(unittest.TestCase):
 
     def run_cli(self, argv, caller):
         buf = io.StringIO()
-        with redirect_stdout(buf), mock.patch("sampan.send.command_caller", return_value=caller):
+        with redirect_stdout(buf), mock.patch("sampan.send.command_caller", return_value=caller), \
+                mock.patch("sampan.send.lookup_caller", return_value=caller):
             rc = cli.main(argv)
         return rc, buf.getvalue()
 
