@@ -62,7 +62,7 @@ class Case(unittest.TestCase):
 class StrangerTest(Case):
     def refusals(self, srv):
         """Every way a stranger can be wrong, as the (status line, headers, body) that comes back."""
-        bad_ua = f"User-Agent: Python-urllib/3.12\r\nAuthorization: Bearer stub.client-laptop.s\r\n"
+        bad_ua = "User-Agent: Python-urllib/3.12\r\nAuthorization: Bearer stub.client-laptop.s\r\n"
         cases = {
             "no token": f"User-Agent: {UA}\r\n",
             "bad token": f"User-Agent: {UA}\r\nAuthorization: Bearer nonsense\r\n",
@@ -83,7 +83,8 @@ class StrangerTest(Case):
         srv = self.server(verifier=nobody)
         got = self.refusals(srv)
         self.assertEqual({v[0] for v in got.values()}, {"HTTP/1.0 401 Unauthorized"})
-        self.assertEqual(len({json.dumps(v[1], sort_keys=True) for k, v in got.items() if v[1].get("content-length") == "61"}), 1)
+        self.assertEqual(len({(v[0], json.dumps(v[1], sort_keys=True), v[2]) for v in got.values()}), 1,
+                         "two refusals differ: a stranger could tell the reasons apart")
         for name, (status, headers, body) in got.items():
             self.assertEqual(json.loads(body), {"error": "unauthorized", "message": hp.ERRORS["unauthorized"][1]}, name)
             self.assertEqual(headers["www-authenticate"], "Bearer")
@@ -471,7 +472,7 @@ class CommandTest(Case):
         srv.start()
         self.addCleanup(srv.stop)
         out = []
-        rc = hubcmd.cmd_hub_status(self.args(listen=f"unix:{d / 'hub.sock'}", db=str(db)), out.append, run=mock.Mock(), uid=os.getuid(), platform="linux")
+        hubcmd.cmd_hub_status(self.args(listen=f"unix:{d / 'hub.sock'}", db=str(db)), out.append, run=mock.Mock(), uid=os.getuid(), platform="linux")
         text = "\n".join(out)
         self.assertIn("/health 只回 ok 與 proto", text)
         self.assertIn("Unix socket", text)
