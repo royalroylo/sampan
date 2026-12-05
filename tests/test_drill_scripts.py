@@ -50,6 +50,9 @@ class DrillTest(unittest.TestCase):
     def test_the_rotate_drill_passes_including_the_unknown_kid_mistake(self):
         self.check("rotate.sh", ["desktop 丟掉它：unknown-kid", "退役後 laptop → desktop 仍通", "兩台都只剩 k2"])
 
+    def test_the_person_drill_passes_and_leaves_nothing_behind(self):
+        self.check("person.sh", ["alice 看不到 bob", "bob 不受影響"])
+
     def test_both_drills_also_pass_with_the_hub_on_a_unix_socket(self):
         for name in ("revoke.sh", "rotate.sh"):
             done, home, tmpdir = run_drill(self, name, extra=("--unix",))

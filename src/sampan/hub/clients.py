@@ -60,5 +60,8 @@ class ClientsFile:
             self._read()
         return client in self._ids or client in self.extra
 
+    def any_prefix(self, prefix):
+        return any(c.startswith(prefix) for c in self._ids | self.extra)
+
     def __len__(self):
         return len(self._ids | self.extra)

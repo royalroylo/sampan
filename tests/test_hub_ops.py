@@ -100,7 +100,7 @@ class BurstTest(unittest.TestCase):
         self.assertEqual(results[0], "superseded")
         t2.join(5)
         self.assertEqual([a["action"] for a in hub.audit_log()].count("poll-superseded"), 1)
-        self.assertEqual(hub.audit_log()[0]["subject"], "laptop")
+        self.assertEqual(hub.audit_log()[0]["subject"], "self/laptop")
 
 
 class HelloAuditTest(unittest.TestCase):
@@ -118,7 +118,7 @@ class HelloAuditTest(unittest.TestCase):
         hub, clock, _ = hub_with_machines()
         hub.hello(L, hello_payload("laptop") | {"client_time": hp.iso(clock() + timedelta(minutes=7))})
         hub.hello(D, hello_payload("desktop") | {"client_time": "not a time"})
-        self.assertEqual(hub.skews(), {"laptop": 420})
+        self.assertEqual(hub.skews(), {("self", "laptop"): 420})
 
 
 class TombstoneCannotBeTakenTest(unittest.TestCase):

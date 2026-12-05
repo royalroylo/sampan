@@ -20,7 +20,7 @@ The hub is a relay: every machine connects to it (HTTPS long polling), so no mac
 2. Create `~/.config/sampan/hub/credentials.toml` (mode 600, or sampan refuses it):
    ```toml
    hub_url = "https://hub.example.com"
-   token_url = "https://idp.example.com/realms/work/protocol/openid-connect/token"
+   token_url = "https://idp.example.com/oauth2/token"
    client_id = "sampan-laptop"
    client_secret = "…"
    # optional: this machine's service token when an access gateway sits in front (sent to the hub only, never to the identity provider's token endpoint)
@@ -150,3 +150,36 @@ sampan speaks standard OAuth / OIDC and does not decide what sits in front of it
 - **A liveness probe and `auth-failed` alerts**: a probe that sends no token but the sampan User-Agent (say a monitor's `GET /v1/peers`) always gets a 401, and every one counts as an `auth-failed` (a probe without the sampan User-Agent also gets a 401 but does not count) (the audit writes the first of each minute, the rest are merged into `auth-failed-count`). If you alert on "many auth-failed", the threshold has to be above what the probe itself makes (as many a minute as it probes); or probe `/health` instead (above: it needs no login, GET and HEAD both work, and it does not count as `auth-failed`).
 - **Log rotation**: with `--log-file` (5 MB × 3 files, mode 600) nothing else is needed; with standard output, let launchd, systemd or the system's log rotation handle it and make sure the file is mode 600. `audit.log` rotates by itself at 5 MB.
 - **The identity provider and its token endpoint**: sampan is not tied to a product; standard OIDC (RS256, client credentials) is enough; the token endpoint needs no gateway header.
+
+## Several people: sign-in, approval, isolation (0.32, hub side)
+
+> This version has the hub side only. There is no `sampan connect configure` / `login` yet, so only the drill uses a person's sign-in; machine credentials work as before.
+
+**Turning it on**: give `sampan hub serve` four more flags (it refuses to start with only some; none of them means the hub behaves as before): `--device-client <id>` (the OAuth client people sign in through with the device flow), `--roles-claim <path>` (where the roles are in the token, `.` for nesting), `--require-role <name>`, `--public-url <the hub's public URL>`. For example `--device-client sampan-device --roles-claim roles --require-role sampan-user --public-url https://hub.example.com`. A person's access token may live at most 900 seconds (`exp - iat`). The client allow-list may not contain the device client's id or anything starting with `person:`.
+
+**The administrator can read every message**: the hub stores envelope text in plain text (14 days after delivery, 7 days if undelivered), including messages between one person's own devices.
+
+**Usage notice**: a person has to agree to it, and cannot be approved without that record. `--notice-file <file>` with `--notice-version <label>` (without them: a built-in generic text). The file is UTF-8, at most 8 KiB, with no tab, full-width space, backslash or control character. Only a new label is a new version, and then everyone has to agree again (their envelopes queue meanwhile and expire after 7 days, so tell them first); fix a typo with the one-off `--notice-edit`. If the file cannot be used, the hub still starts, keeps the previous version and warns in `hub status --host`; it never falls back to the built-in text.
+
+**Approving** (the person first, then the machine):
+
+```
+sampan hub people                          # #ref, state, person code, consent record
+sampan hub people approve #3 --code <person code> --handle alice [--and-first-machine #4 --machine-code <code>]
+sampan hub approve #4 --code <the code the user sent>
+sampan hub people revoke alice             # the person and every machine, within a second; disable them at the identity provider too
+```
+
+- Get the person code through a channel tied to that person (in person, a video call).
+- The machine code is computed on the user's side: have them send "domain + 16 characters" as text, and read the whole domain. **The hub does not list it**; if it does not match, do not approve.
+- `--join-owner <owner> --confirm-join`: join an existing owner; the newcomer sees all of its machines and sessions.
+- Names are unique within an owner only. Refer to a machine by `#ref`, `owner/name`, or a name that only one machine has.
+- Machines, sessions and message ids of different owners cannot see or reach each other.
+
+**Limits**: per owner 8 machines, 4 times one machine's daily messages and bytes, 5 MB of mailboxes, 12 connections at once; 5 people waiting, 3 waiting machines each.
+
+**A machine client's `sub`**: one that differs from the registered one is only audited (`sub-mismatch`); one that belongs to a person is refused (`sub-is-person`). At the identity provider, enable client credentials only for machine clients and turn every other flow off.
+
+**Upgrading to 0.32**: stop the old hub before starting the new one. Only `hub serve` migrates the database to version 2, after a backup (`hub.db.bak-v1-<time>`); it refuses to start while an old hub has the database open. Between upgrading the package and restarting the hub, admin commands are read-only and only `revoke` can write. Once any person has registered, going back to an older version means restoring the backup.
+
+**Recovery**: a lost machine secret, a changed hub URL, or a rebuilt identity provider (every `sub` changed): run `sampan hub revoke <#ref>` on the hub host, then have the machine register and be approved again.

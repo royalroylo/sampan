@@ -62,7 +62,7 @@ class RecordsTest(unittest.TestCase):
         a.conn.clock = lambda: clock() + timedelta(minutes=7)  # this machine runs 7 minutes ahead
         a.conn.hello()
         self.assertEqual(a.store.get("clock_skew_s"), "420")
-        self.assertEqual(hub.skews()["laptop"], 420)
+        self.assertEqual(hub.skews()[("self", "laptop")], 420)
 
     def test_the_same_refusal_is_logged_once_not_at_every_retry(self):
         hub, clock, a, _ = two_nodes()

@@ -20,7 +20,7 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
 2. 放 `~/.config/sampan/hub/credentials.toml`（權限 600，不然 sampan 拒絕用）：
    ```toml
    hub_url = "https://hub.example.com"
-   token_url = "https://idp.example.com/realms/work/protocol/openid-connect/token"
+   token_url = "https://idp.example.com/oauth2/token"
    client_id = "sampan-laptop"
    client_secret = "…"
    # 選填：前面有存取閘道時，這台機器的 service token（只送給 hub，不送給身分提供者的 token 端點）
@@ -150,3 +150,36 @@ sampan 只做標準的 OAuth／OIDC，不替你決定前面放什麼。下面分
 - **存活探測與 `auth-failed` 告警**：用不帶 token、但帶 sampan 的 User-Agent 的請求（例如 monitor 送 `GET /v1/peers`）當存活檢查，hub 每次都回 401，也每次算一次 `auth-failed`（沒帶 sampan User-Agent 的探測也是 401，但不算 `auth-failed`）（稽核每分鐘第一次一行，其餘合併成 `auth-failed-count`）。如果你對「大量 auth-failed」設了告警，門檻要把探測本身的次數扣掉（每分鐘探測幾次，門檻就要比它高）；或改探測 `/health`（見上，它不需要登入，GET 與 HEAD 都行，不會算 `auth-failed`）。
 - **日誌輪替**：用 `--log-file`（5 MB × 3 份，權限 600）就不用另外設；用標準輸出的話，讓 launchd／systemd 或系統的日誌輪替處理，並確認檔案權限是 600。稽核檔 `audit.log` 另外自己會在 5 MB 換檔。
 - **身分提供者與 token 端點**：sampan 不綁特定產品，只要是標準的 OIDC（RS256、client credentials）就行；token 端點不需要任何閘道標頭。
+
+## 多人：登入、核准、隔離（0.32，hub 端）
+
+> 這一版只有 hub 端。`sampan connect configure`／`login` 還沒有，所以人的登入目前只有演練腳本用得到；機器憑證的做法照舊。
+
+**開啟**：`sampan hub serve` 另外給四個旗標（缺一個就不啟動；都不給＝和以前一樣）：`--device-client <id>`（人用 device flow 登入的 OAuth client）、`--roles-claim <路徑>`（token 裡的角色，巢狀用 `.`）、`--require-role <名稱>`、`--public-url <hub 的公開網址>`。例：`--device-client sampan-device --roles-claim roles --require-role sampan-user --public-url https://hub.example.com`。人的 access token 壽命（`exp - iat`）要在 900 秒內。允許清單不能含 device client 的 id 或 `person:` 開頭的項目。
+
+**管理者看得到所有訊息的明文**：hub 以明文儲存信封本文（送達後 14 天，沒送達 7 天），同一個人各裝置之間的訊息也一樣。
+
+**使用須知**：登入的人要先同意，沒有同意記錄不能核准。`--notice-file <檔>` 加 `--notice-version <標籤>`（不給＝內建的通用文字）。檔要是 UTF-8、8 KiB 內，不能有 tab、全形空白、反斜線、控制字元。標籤變了才算新版本，大家要重新同意（期間信封排隊，7 天過期，先通知使用者）；只修錯字用一次性的 `--notice-edit`。檔讀不到或不合規時 hub 照樣啟動、沿用上一版並在 `hub status --host` 告警，不會退回內建文字。
+
+**核准**（先人、後機器）：
+
+```
+sampan hub people                          # #ref、狀態、人的驗證碼、須知同意記錄
+sampan hub people approve #3 --code <人的驗證碼> --handle alice [--and-first-machine #4 --machine-code <碼>]
+sampan hub approve #4 --code <使用者傳來的碼>
+sampan hub people revoke alice             # 人和所有機器，1 秒內生效；身分提供者那邊也要停用
+```
+
+- 人的驗證碼要透過和那個人綁定的管道拿（當面、視訊）。
+- 機器驗證碼由使用者端算出，請本人把「網域＋16 碼」用文字傳來；看清楚完整網域。**hub 不列這個碼**；碼不符就不要核准。
+- `--join-owner <owner> --confirm-join`：併入既有 owner，併入者看得到它所有的機器與 session。
+- 名稱只在同一個 owner 內唯一。指定機器用 `#ref`、`owner/名稱`，或整個 hub 只有一台時的名稱。
+- 不同 owner 的機器、session、訊息 id 彼此看不到、送不到。
+
+**上限**：每個 owner 8 台、每天訊息與位元組是單機額度的 4 倍、信箱合計 5 MB、同時連線 12；等核准的人 5 個、每人 3 台。
+
+**機器憑證的 `sub`**：和登記時不同只記稽核（`sub-mismatch`），不拒絕；`sub` 是某個登入者的就拒絕（`sub-is-person`）。身分提供者那邊，機器 client 只開 client credentials，其他流程全部關掉。
+
+**升級到 0.32**：先停舊 hub 再起新的。只有 `hub serve` 會把資料庫升到版本 2，升級前自動備份（`hub.db.bak-v1-<時間>`）；舊 hub 還開著資料庫時拒絕啟動。套件升了、hub 還沒重啟的期間，管理指令唯讀，只有 `revoke` 可以寫。曾經有人登記過之後要回到舊版，要還原備份。
+
+**撤銷後復原**：機器密鑰遺失、hub 網址換了，或身分提供者重建（`sub` 全換）：在 hub 主機 `sampan hub revoke <#ref>`，那台機器重新登記、重新核准。

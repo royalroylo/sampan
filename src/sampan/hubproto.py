@@ -22,6 +22,7 @@ import re
 import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 PROTO = 1
 PROTO_MIN = 1
@@ -73,15 +74,21 @@ ERRORS = {
     "superseded": (409, "有另一條長輪詢取代了這條"),
     "not-found": (404, "找不到"),
     "method-not-allowed": (405, "這個路徑不支援這個方法"),
+    "person-pending": (403, "你的帳號還沒被管理者核准"),
+    "machine-key-lost": (403, "這台機器的密鑰遺失，或 hub 網址已變（請確認網址是管理者給你的那個）；請管理者撤銷這台機器後重新登入"),
+    "consent-required": (403, "要先閱讀並同意使用須知"),
+    "consent-mismatch": (403, "同意的使用須知和 hub 目前的版本不同，請重新取得"),
+    "notice-unavailable": (503, "hub 還沒有可用的使用須知，請通知管理者"),
 }
 
 
 class ProtoError(Exception):
-    """A problem with a request or envelope; `code` is a key of ERRORS, `detail` an optional extra sentence."""
+    """A problem with a request or envelope; `code` is a key of ERRORS, `detail` an optional extra sentence, `extra`
+    more fields for the answer's JSON (the notice a person has to agree to)."""
 
-    def __init__(self, code, detail=""):
+    def __init__(self, code, detail="", extra=None):
         super().__init__(f"{code}: {detail}" if detail else code)
-        self.code, self.detail = code, detail
+        self.code, self.detail, self.extra = code, detail, extra or {}
 
     @property
     def status(self):
@@ -185,6 +192,116 @@ _ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 def is_id(text):
     return isinstance(text, str) and _ID_RE.fullmatch(text) is not None
+
+
+# ---------- people: origin, machine secret, verification code, usage notice (both sides compute these the same way) ----------
+
+CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford base32: no I, L, O or U
+CODE_BITS = 80  # long enough that nobody can grind a key until its code matches another
+NOTICE_MAX = 8 * 1024  # bytes of a usage notice
+_HOST_BAD = re.compile(r"[\s\x00-\x20\x7f-\x9f/\\?#@%]")
+
+
+def origin(url):
+    """`scheme://host[:port]` of a hub URL, in one spelling: punycode and lower case, no trailing dot, no default port,
+    no path, query or fragment. ValueError for anything that is not plainly one http(s) host."""
+    if not isinstance(url, str) or any(unicodedata.category(c) in BAD_CATEGORIES or c.isspace() for c in url):
+        raise ValueError("網址含空白或控制字元")
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or "@" in parts.netloc:
+        raise ValueError("網址要是 http(s)://主機[:埠]，不能帶帳號")
+    port = parts.port  # ValueError above 65535 or not a number
+    host = parts.hostname or ""
+    if port == 0 or not host:
+        raise ValueError("網址的主機或埠不對")
+    if parts.netloc.startswith("["):
+        if _HOST_BAD.search(host):
+            raise ValueError("網址的主機不對")
+        host = f"[{host.lower()}]"
+    else:
+        host = host.rstrip(".")
+        try:
+            host = host.encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            raise ValueError("網址的主機名稱不對") from None
+        if not host or _HOST_BAD.search(host) or ":" in host:
+            raise ValueError("網址的主機不對")
+    default = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}" + (f":{port}" if port is not None and port != default else "")
+
+
+def bound_key(secret, hub_url):
+    """What a machine sends instead of its secret: bound to one hub origin, so another hub that collects it cannot use it."""
+    return hmac.new(secret, b"sampan-hub\x00" + origin(hub_url).encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def commit_of(bound):
+    """What the hub keeps of a machine's bound key (the one function every comparison uses)."""
+    return hashlib.sha256(b"sampan-machine\x00" + str(bound).encode("utf-8")).hexdigest()
+
+
+def mcode(hub_origin, machine_id, commit, notice, *, bits=CODE_BITS):
+    """The verification code of a person's machine, computed by both sides from the origin each one knows: 16 characters
+    in four groups. `notice` is the id of the usage notice the machine showed. `bits` is for the tests only."""
+    data = "\x00".join(("sampan-mcode", hub_origin, machine_id, commit, notice or ""))
+    value = int.from_bytes(hashlib.sha256(data.encode("utf-8")).digest(), "big") >> (256 - bits)
+    chars = (bits + 4) // 5
+    text = "".join(CODE_ALPHABET[(value >> (5 * i)) & 31] for i in reversed(range(chars)))
+    return "-".join(text[i:i + 4] for i in range(0, len(text), 4))
+
+
+def _typed_code(text):
+    out = "".join(str(text or "").split()).replace("-", "").upper()
+    return out.translate(str.maketrans("OIL", "011"))
+
+
+def code_matches(given, correct):
+    """All of the code, however it was typed (case, spaces, hyphens, O for 0, I or L for 1). Never a prefix."""
+    return hmac.compare_digest(_typed_code(given).encode("utf-8"), _typed_code(correct).encode("utf-8"))
+
+
+def load_notice(raw):
+    """The text of a usage notice from its bytes: UTF-8, at most NOTICE_MAX, and nothing a terminal would show
+    differently than it is written (so the hash of what a person saw is the hash of the file). ValueError says where."""
+    if len(raw) > NOTICE_MAX:
+        raise ValueError(f"須知超過 {NOTICE_MAX} 位元組")
+    try:
+        text = clean_newlines(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ValueError("須知要是 UTF-8") from None
+    if not text.strip():
+        raise ValueError("須知是空的")
+    for number, line in enumerate(text.split("\n"), 1):
+        if printable(line) != line:
+            bad = next(c for c in line if printable(c) != c)
+            raise ValueError(f"須知第 {number} 行有不能用的字元 U+{ord(bad):04X}（tab、全形空白、反斜線、控制字元等）")
+    return text
+
+
+def notice_id(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def default_notice():
+    """The notice a hub shows when the deployer gives none."""
+    keep, wait = BODY_KEEP.days, EXPIRY_SELF.days
+    return (
+        "使用須知\n"
+        "1. 這個 hub 的管理者在技術上讀得到所有訊息的明文。\n"
+        f"2. 訊息本文送達後保留 {keep} 天；沒送達的 {wait} 天後過期並刪除本文。\n"
+        "3. 稽核紀錄會記機器與人的名稱、核准與撤銷、帳號識別碼的簡寫；不記訊息本文與 token。\n"
+        "4. 同意本須知是登記的前提；不同意就不能使用這個 hub。\n"
+        "5. 須知改版時要重新同意。\n"
+        "\n"
+        "Terms of use\n"
+        "1. The administrator of this hub can technically read every message in plain text.\n"
+        f"2. The text of a message is kept {keep} days after delivery; an undelivered one expires after {wait} days.\n"
+        "3. The audit trail records machine and person names, approvals and revocations, and a short form of the account id;\n"
+        "   never message text or tokens.\n"
+        "4. You have to agree to this notice to register; without agreeing you cannot use this hub.\n"
+        "5. When the notice gets a new version you have to agree again.\n"
+    )
 
 
 # ---------- canonical form and signature ----------

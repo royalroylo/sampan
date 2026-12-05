@@ -170,7 +170,7 @@ out=$(sampan hub install "${hub_flags[@]}" 2>&1); rc=$?
 expect "hub install without --print is refused" test "$rc" = 2
 
 step "hub drills: revoke and rotate (a throwaway hub and two machines in a temp folder)"
-for drill in revoke rotate; do
+for drill in revoke rotate person; do
     for mode in "" --unix; do
         out=$(sh "$(dirname "$0")/../hub-drill/$drill.sh" --self-test $mode 2>&1); rc=$?; echo "$out" | tail -8
         expect "$drill drill $mode exits 0" test "$rc" = 0

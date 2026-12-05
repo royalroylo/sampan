@@ -345,12 +345,18 @@ def host_checks(db_path, run, *, now, platform, uid, skews, rows=None, deep=Fals
     pending = [m for m in rows.get("machines", []) if m.get("state") == "pending"]
     offline = [m for m in rows.get("machines", []) if m.get("state") == "active" and not m.get("online")]
     if pending:
-        out.append(("warn", "等核准的機器：" + "、".join(m["name"] for m in pending), "sampan hub approve <名稱> --code <驗證碼>"))
+        out.append(("warn", "等核准的機器：" + "、".join(m["name"] for m in pending), "sampan hub approve <owner/名稱> --code <驗證碼>"))
     if offline:
         out.append(("info", "看起來離線的機器：" + "、".join(f"{m['name']}（最後 {m.get('last_seen') or '-'}）" for m in offline), ""))
     if rows.get("stuck"):
         out.append(("warn", f"{rows['stuck']} 封信等了超過 1 小時還沒被取走", "對應的機器離線，或沒有在取信"))
+    if rows.get("notice_warning"):
+        out.append(("warn", rows["notice_warning"], "檢查 hub serve 的 --notice-file 與 --notice-version"))
     events = rows.get("events") or {}
+    odd = events.get("sub-mismatch", 0) + events.get("sub-is-person", 0)
+    if odd:
+        out.append(("warn", f"機器 client 的 sub 異常 {odd} 次（近 24 小時）",
+                    "sampan hub audit --event sub-mismatch（或 sub-is-person）；檢查身分提供者是否讓那個 client 做了 client credentials 以外的事"))
     if events:
         out.append(("info", "最近 24 小時的事件：" + "、".join(f"{k} ×{v}" for k, v in sorted(events.items())), "sampan hub audit --since …"))
     if health is not None and not isinstance(health, dict):

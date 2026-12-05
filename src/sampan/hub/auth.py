@@ -17,25 +17,40 @@ JWKS_MIN_GAP = 30  # seconds between two fetches triggered by an unknown key id
 LEEWAY = 60  # seconds of clock difference tolerated for exp and nbf
 HEADER_TYPES = ("jwt", "at+jwt")  # the `typ` header of an access token (RFC 9068), when there is one
 ALGORITHMS = ("RS256",)  # nothing else: not "none", and never HS256 (the public key must not be usable as a secret)
+PERSON_TOKEN_MAX = 900  # seconds a person's access token may live: stopping someone at the identity provider takes this long
 
 
 class StubVerifier:
     """Tokens of the form `stub.<client id>.<sub>` (what the stub identity provider hands out), or an explicit table."""
 
-    def __init__(self, tokens=None):
+    def __init__(self, tokens=None, *, device_client=None):
         self.tokens = dict(tokens or {})
+        self.device_client = device_client  # `stub.<this>.<sub>` is a signed-in person
 
     def __call__(self, token):
         if token in self.tokens:
             return self.tokens[token]
         parts = token.split(".", 2) if isinstance(token, str) else []
-        if len(parts) == 3 and parts[0] == "stub" and parts[1]:
+        if len(parts) == 3 and parts[0] == "stub" and parts[1] and not parts[1].startswith("person:"):
+            if parts[1] == self.device_client:
+                return Principal("", parts[2], kind="person", label=parts[2])
             return Principal(parts[1], parts[2])
         raise hp.ProtoError("unauthorized")
 
 
+def _has_role(claims, path, role):
+    """The claim at `path` (dots for nesting) holds `role`: a list of strings, or one space-separated string."""
+    value = claims
+    for part in path.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    if isinstance(value, str):
+        value = value.split()
+    return isinstance(value, list) and role in value
+
+
 class OidcVerifier:
-    def __init__(self, issuer, audience, jwks_url, *, fetch, clock=time.time, allowed_clients=None):
+    def __init__(self, issuer, audience, jwks_url, *, fetch, clock=time.time, allowed_clients=None, device_client=None,
+                 roles_claim=None, require_role=None):
         try:
             import jwt  # noqa: F401  PyJWT; with `sampan[hub]`
             from jwt import PyJWK
@@ -44,6 +59,10 @@ class OidcVerifier:
         self._jwt, self._PyJWK = jwt, PyJWK
         self.issuer, self.audience, self.url, self.fetch, self.clock = issuer, audience, jwks_url, fetch, clock
         self.allowed_clients = allowed_clients  # None: any client the hub has a machine row for
+        if device_client and not (roles_claim and require_role):
+            raise ValueError("device_client needs roles_claim and require_role")
+        # people sign in through this one client (device flow); everything else is a machine client
+        self.device_client, self.roles_claim, self.require_role = device_client, roles_claim, require_role
         self._keys, self._fetched, self._attempt = {}, 0.0, 0.0
         self._lock = threading.Lock()
 
@@ -108,9 +127,28 @@ class OidcVerifier:
         client = claims.get("azp") or claims.get("client_id")
         if not isinstance(client, str) or not client:
             raise hp.ProtoError("unauthorized", "no-client")
+        if self.device_client and client == self.device_client:
+            return self._person(claims)
+        if client.startswith("person:"):
+            raise hp.ProtoError("unauthorized", "client-name")
         if self.allowed_clients is not None and client not in self.allowed_clients:
             raise hp.ProtoError("unauthorized")
         return Principal(client, str(claims["sub"]))
+
+    def _person(self, claims):
+        if claims.get("azp") != self.device_client:
+            raise hp.ProtoError("unauthorized", "no-azp")
+        if not _has_role(claims, self.roles_claim, self.require_role):
+            raise hp.ProtoError("unauthorized", "no-role")
+        issued, expires = claims.get("iat"), claims.get("exp")
+        if not isinstance(issued, (int, float)) or expires - issued > PERSON_TOKEN_MAX:
+            raise hp.ProtoError("unauthorized", "token-lifetime")
+        sub = str(claims["sub"])
+        if not sub:
+            raise hp.ProtoError("unauthorized", "no-sub")
+        # a label for the administrator's list only: never compared, never trusted
+        label = next((claims[k] for k in ("preferred_username", "email", "name") if isinstance(claims.get(k), str)), "")
+        return Principal("", sub, kind="person", label=hp.printable(label)[:64])
 
 
 def fetch_json(url, *, ua, timeout=15):

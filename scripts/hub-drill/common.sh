@@ -105,8 +105,11 @@ selftest_world() {
     else
         listen="127.0.0.1:$hub_port"
     fi
-    mach hubhost sh -c 'echo $$ > "$0"; sleep "${SAMPAN_DRILL_START_DELAY:-0}"; exec "$@"' "$tmp/hub/pid" "$SAMPAN" hub serve --dev --listen "$listen" \
-        --db "$tmp/hub/hub.db" >"$tmp/hub/out.log" 2>&1 &
+    set -- --dev --listen "$listen" --db "$tmp/hub/hub.db"
+    [ "${DRILL_PERSON:-0}" = 1 ] && set -- "$@" --device-client sampan-device --roles-claim roles --require-role sampan-user \
+        --public-url "http://127.0.0.1:$hub_port"
+    mach hubhost sh -c 'echo $$ > "$0"; sleep "${SAMPAN_DRILL_START_DELAY:-0}"; exec "$@"' "$tmp/hub/pid" "$SAMPAN" hub serve "$@" \
+        >"$tmp/hub/out.log" 2>&1 &
     hub_pid=$!; pids="$pids $hub_pid"
     if [ -n "$sockdir" ]; then
         wait_for 60 "hub 的 Unix socket" "$hub_pid" test -S "$sockdir/hub.sock" || { say "hub 的輸出：$(tail -n 3 "$tmp/hub/out.log" 2>/dev/null)" >&2; exit 2; }

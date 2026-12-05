@@ -8,7 +8,7 @@ from sampan import hubproto as hp
 from sampan.hub.auth import ALGORITHMS, OidcVerifier
 
 HAVE = importlib.util.find_spec("jwt") is not None and importlib.util.find_spec("cryptography") is not None
-ISS, AUD, JWKS = "https://idp.example.com/realms/work", "sampan-hub", "https://idp.example.com/certs"
+ISS, AUD, JWKS = "https://idp.example.com/work", "sampan-hub", "https://idp.example.com/certs"
 
 
 @unittest.skipUnless(HAVE, "needs sampan[hub] (PyJWT with cryptography)")
@@ -224,6 +224,45 @@ class WithoutTheExtraTest(unittest.TestCase):
         with self.assertRaises(RuntimeError) as e:
             OidcVerifier(ISS, AUD, JWKS, fetch=lambda u: {})
         self.assertIn("sampan[hub]", str(e.exception))
+
+
+@unittest.skipUnless(HAVE, "needs sampan[hub] (PyJWT with cryptography)")
+class PersonTokenTest(unittest.TestCase):
+    setUp, jwks, token = OidcTest.setUp, OidcTest.jwks, OidcTest.token
+
+    def person(self, **claims):
+        now = int(time.time())
+        base = {"iat": now, "exp": now + 900, "azp": "sampan-device", "sub": "sub-alice", "preferred_username": "alice", "realm": {"roles": ["sampan-user"]}}
+        return self.token(**{**base, **claims})
+
+    def build(self, claim="realm.roles"):
+        return OidcVerifier(ISS, AUD, JWKS, fetch=self.jwks, clock=lambda: self.now[0], allowed_clients={"client-laptop"},
+                            device_client="sampan-device", roles_claim=claim, require_role="sampan-user")
+
+    def refused(self, verifier, token):
+        with self.assertRaises(hp.ProtoError) as e:
+            verifier(token)
+        self.assertEqual(e.exception.code, "unauthorized")
+
+    def test_both_kinds_and_both_role_shapes(self):
+        v = self.build()
+        who = v(self.person())
+        self.assertEqual((who.kind, who.sub, who.label, who.client_id), ("person", "sub-alice", "alice", ""))
+        self.assertEqual(v(self.person(realm={"roles": "other sampan-user"})).kind, "person")
+        self.assertEqual(v(self.token()).kind, "client")
+        self.assertEqual(self.build("scope")(self.person(scope="openid sampan-user")).kind, "person")
+
+    def test_refusals(self):
+        v, real = self.build(), time.time()
+        for claims in ({"realm": {"roles": ["other"]}}, {"realm": None}, {"realm": "sampan-user"}, {"aud": "elsewhere"},
+                       {"iat": None}, {"exp": real + 901, "iat": real}, {"azp": None, "client_id": "sampan-device"}):
+            self.refused(v, self.person(**claims))
+        self.refused(self.build("roles"), self.person())
+        self.refused(v, self.token(azp="person:abc"))
+
+    def test_a_device_client_needs_its_role_settings(self):
+        with self.assertRaises(ValueError):
+            OidcVerifier(ISS, AUD, JWKS, fetch=self.jwks, device_client="sampan-device")
 
 
 if __name__ == "__main__":

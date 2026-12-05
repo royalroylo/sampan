@@ -297,7 +297,7 @@ class HostTest(unittest.TestCase):
         rc, text = go(fetch=lambda url: {"ok": True, "proto": 1})
         self.assertIn("機器：", text)
         self.assertIn("/health 只回 ok 與 proto", text)
-        self.assertIn("等核准的機器：laptop", text)
+        self.assertIn("等核准的機器：self/laptop", text)
         rc, text = go(fetch=lambda url: (_ for _ in ()).throw(OSError("refused")))
         self.assertIn("/health：沒有檢查", text)
         rc, text = go(fetch=lambda url: {"ok": True, "proto": 1, "machines": 1})

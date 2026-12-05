@@ -7,6 +7,7 @@ reading commands are free.
 import fcntl
 import os
 import random
+import re
 import signal
 import threading
 import time
@@ -285,7 +286,36 @@ def cmd_service(cfg, run, out, action, *, print_only=False, yes=False, platform=
     return 0
 
 
-def cmd_hub_install(cfg, args, out):
+PERSON_FLAGS = (("--device-client", "device_client"), ("--roles-claim", "roles_claim"), ("--require-role", "require_role"),
+                ("--public-url", "public_url"))
+NOTICE_LABEL = re.compile(r"[A-Za-z0-9._-]{1,32}")
+
+
+def _person_flags_problem(args):
+    """Why the flags for signed-in people do not make sense together, or None."""
+    given = {flag: getattr(args, key, None) for flag, key in PERSON_FLAGS}
+    notice_file, label = getattr(args, "notice_file", None), getattr(args, "notice_version", None)
+    if not any(given.values()) and not (notice_file or label or getattr(args, "notice_edit", False)):
+        return None
+    missing = [flag for flag, value in given.items() if not value]
+    if missing:
+        return f"人的登入要同時給 {'、'.join(f for f, _ in PERSON_FLAGS)}；缺 {'、'.join(missing)}"
+    if notice_file and not label:
+        return "--notice-file 要一起給 --notice-version"
+    if label and not notice_file:
+        return "--notice-version 要一起給 --notice-file"
+    if label and not NOTICE_LABEL.fullmatch(label):
+        return "--notice-version 只能用英數、點、底線、減號，最多 32 字"
+    try:
+        url = hp.origin(given["--public-url"])
+    except ValueError as e:
+        return f"--public-url 不能用：{e}"
+    if url.startswith("http://") and url.split("//")[1].rsplit(":", 1)[0] not in ("127.0.0.1", "[::1]", "localhost"):
+        return "--public-url 要是 https（只有本機可以 http）"
+    return None
+
+
+def cmd_hub_install(cfg, args, out, *, installed=None):
     """sampan hub install --print: the LaunchDaemon a hub host's administrator puts in place (printed, never written)."""
     import sys
 
@@ -301,6 +331,10 @@ def cmd_hub_install(cfg, args, out):
                if not getattr(args, key, None)]
     if missing:
         out(f"❌ 缺 {'、'.join(missing)}：hub serve 沒有這些起不來，不印一份啟動就退出的 plist")
+        return 2
+    problem = _person_flags_problem(args)
+    if problem:
+        out(f"❌ {problem}")
         return 2
     folder = f"/Users/{user}" if sys.platform == "darwin" else f"/home/{user}"
     state = Path(folder) / ".local" / "state" / "sampan-hub"
@@ -325,7 +359,9 @@ def cmd_hub_install(cfg, args, out):
             return 2
     extra = []
     for flag, value in (("--issuer", getattr(args, "issuer", None)), ("--audience", getattr(args, "audience", None)),
-                        ("--jwks-url", getattr(args, "jwks_url", None)), ("--clients-file", getattr(args, "clients_file", None))):
+                        ("--jwks-url", getattr(args, "jwks_url", None)), ("--clients-file", getattr(args, "clients_file", None)),
+                        *((flag, getattr(args, key, None)) for flag, key in PERSON_FLAGS),
+                        ("--notice-file", getattr(args, "notice_file", None)), ("--notice-version", getattr(args, "notice_version", None))):
         if value:
             extra += [flag, str(value)]
     if getattr(args, "db", None):
@@ -349,6 +385,13 @@ def cmd_hub_install(cfg, args, out):
         return 2
     out(service.hub_plist_text(program, state, user, listen, extra).rstrip())
     out("")
+    installed = Path(installed or f"/Library/LaunchDaemons/{service.HUB_LABEL}.plist")
+    try:
+        had_notice = "--notice-file" in installed.read_text(errors="ignore")
+    except OSError:
+        had_notice = False
+    if had_notice and not getattr(args, "notice_file", None):
+        out(f"# ⚠ 新的 plist 少了 --notice-file（{installed} 裡有）：套用後會換成內建須知，所有人都要重新同意。要保留就加上 --notice-file 與 --notice-version。")
     out(f"# 放在 /Library/LaunchDaemons/{service.HUB_LABEL}.plist（擁有者 root:wheel、權限 644），然後（需要 sudo）：")
     out(f"#   sudo launchctl bootstrap system /Library/LaunchDaemons/{service.HUB_LABEL}.plist")
     out(f"# {program} 要先由 {user} 自己裝好（以 {user} 的身分 uv tool install；這台的家目錄是 {folder}，不是這個位置就用 --program）；plist 裡執行的是它，不是印這份的人的 sampan。")
@@ -569,7 +612,13 @@ def _hub_db(args, env=os.environ):
     return Path(args.db or env.get("SAMPAN_HUB_DB") or Path.home() / ".local" / "state" / "sampan-hub" / "hub.db")
 
 
-def _open_core(args):
+V1_NOTE = "資料庫還是 v1：請重啟 hub 以完成遷移"
+
+
+def _open_core(args, *, write=False):
+    """(core, None) or (None, why not). These commands never migrate: a version 1 database is read only, and writing to
+    it waits for `hub serve` (revoke alone has its own way, see cmd_revoke)."""
+    from .hub import schema
     from .hub.core import HubCore
     path = _hub_db(args)
     try:
@@ -578,7 +627,14 @@ def _open_core(args):
         return None, f"找不到 hub 資料庫 {path}（sampan hub serve 跑過、或用 --db 指定）"
     except PermissionError:
         return None, "denied"
-    return HubCore(path), None
+    try:
+        if schema.version(path) == 1:
+            if write:
+                return None, "資料庫還是 v1：請先重啟 hub 以升級資料庫"
+            return HubCore(path, readonly=True), None
+        return HubCore(path), None
+    except schema.UpgradeError as e:
+        return None, str(e)
 
 
 def _ago(when, now):
@@ -589,16 +645,21 @@ def _ago(when, now):
     return f"{minutes} 分鐘前" if minutes < 120 else f"{minutes // 60} 小時前"
 
 
+def _owner_text(owner):
+    return "pending" if str(owner or "").startswith("pending:") else str(owner or "self")
+
+
 def cmd_machines(args, out):
     core, problem = _open_core(args)
     if core is None:
         out(f"❌ {problem}")
         return 2
     rows = core.machines()
-    now = core.clock()
+    now, old = core.clock(), core.version == 1
     core.close()
     if getattr(args, "json", False):
-        out(_json_text([{"name": m["name"], "state": m["state"], "tombstone": m.get("tombstone"), "first_seen": m["first_seen"], "last_seen": m["last_seen"],
+        out(_json_text([{"ref": m["ref"], "owner": _owner_text(m["owner"]), "name": m["name"], "kind": m["kind"], "state": m["state"],
+                         "tombstone": m.get("tombstone"), "first_seen": m["first_seen"], "last_seen": m["last_seen"],
                          "version": hp.clean_version(m["version"]), "proto_min": m["proto_min"], "proto_max": m["proto_max"],
                          "online": bool(m["online"]) if m["state"] == "active" else None,
                          "code": m["code"] if m["state"] == "pending" else None} for m in rows]))
@@ -607,10 +668,65 @@ def cmd_machines(args, out):
         out("還沒有機器連過來")
     p = hp.printable
     for m in rows:
-        extra = f"　驗證碼 {m['code']}（跟那台機器 sampan connect 印的比對）" if m["state"] == "pending" else ""
+        extra = ""
+        if m["state"] == "pending":
+            extra = ("　碼由使用者端算出，請向本人取得" if m["kind"] == "person"
+                     else f"　驗證碼 {m['code']}（跟那台機器 sampan connect 印的比對）")
         if m["state"] == "active":
             extra = "　線上" if m["online"] else f"　看起來離線（最後連線 {_ago(m['last_seen'], now)}）"
-        out(f"{p(m['name'])}　{p(m['state'])}　最後連線 {p(m['last_seen'] or '-')}　版本 {p(hp.clean_version(m['version']) or '-')}{extra}")
+        ref = f"#{m['ref']} " if m["ref"] else ""
+        out(f"{ref}{p(_owner_text(m['owner']))}/{p(m['name'])}　{p(m['state'])}　最後連線 {p(m['last_seen'] or '-')}　"
+            f"版本 {p(hp.clean_version(m['version']) or '-')}{extra}")
+    if old:
+        out(f"⚠ {V1_NOTE}")
+    return 0
+
+
+PERSON_FIELDS = ("ref", "state", "handle", "label", "owner", "machines", "pcode", "notice_label", "notice_at", "notice_ok", "idle")
+
+
+def cmd_people(args, out):
+    """sampan hub people [approve|revoke <#ref or handle>]."""
+    sub, target = args.name, args.person
+    if sub not in (None, "approve", "revoke") or (sub and not target):
+        out("❌ 用法：sampan hub people [approve|revoke <#ref 或名稱>]")
+        return 2
+    core, problem = _open_core(args, write=True)
+    if core is None:
+        out(f"❌ {problem}")
+        return 2
+    p = hp.printable
+    try:
+        if sub == "approve":
+            done = core.approve_person(target, args.code, args.handle, join_owner=args.join_owner, confirm_join=args.confirm_join,
+                                       first_machine=args.first_machine, machine_code=args.machine_code, note=args.note)
+            out(f"✔ 已核准 {p(done['handle'])}（owner {p(done['owner'])}）" + (f"，機器 {p(done['machine'])}" if done["machine"] else ""))
+            return 0
+        if sub == "revoke":
+            done = core.revoke_person(target, reason=args.reason)
+            if done.get("already"):
+                out(f"{p(done['name'])} 已經是撤銷的（沒有再做什麼）")
+                return 0
+            out(f"✔ 已撤銷 {p(done['name'])} 和他們的所有機器：1 秒內生效；身分提供者那邊的帳號或角色也要一併停用")
+            return 0
+        rows = core.people()
+    except hp.ProtoError as e:
+        out(f"❌ {p(e.message)}")
+        return 2
+    finally:
+        core.close()
+    if args.json:
+        out(_json_text([{k: r[k] for k in PERSON_FIELDS} for r in rows]))
+        return 0
+    if not rows:
+        out("還沒有人登入過")
+    for r in rows:
+        notice = f"須知：{p(r['notice_label'])}、{p(r['notice_at'])}" if r["notice_ok"] else "須知：未同意目前版本"
+        extra = f"　人的驗證碼 {r['pcode']}" if r["pcode"] else ""
+        out(f"#{r['ref']}　{p(r['handle'] or '-')}　{p(r['state'])}　{p(r['label'] or '-')}　owner {p(r['owner'] or '-')}　"
+            f"機器 {r['machines']}　{notice}{extra}")
+        for line in r["idle"]:
+            out(f"     很久沒連線的機器（不用了就撤銷）：{p(line)}")
     return 0
 
 
@@ -621,42 +737,57 @@ def _json_text(rows):
 
 
 def cmd_approve(args, out):
-    """Approve a pending machine. The verification code (the one that machine's `sampan connect` printed) is required:
-    approving by name alone would let a stranger's request, or a stolen client, in without anyone having compared anything."""
+    """Approve a pending machine. The verification code is required (a machine client prints its own; a person sends
+    theirs): approving by name alone would let a stranger's request, or a stolen client, in without anyone having compared
+    anything."""
     if not args.code:
-        out("❌ 要給 --code：那台機器 sampan connect 印的驗證碼（sampan hub machines 會列出等核准的機器與它們的碼，跟那台機器上的比對相同才核准）")
+        out("❌ 要給 --code：那台機器的驗證碼（機器憑證的機器：sampan hub machines 會列出，跟那台機器上印的比對相同才核准；"
+            "人的機器：用本人傳來的碼）")
         return 2
-    core, problem = _open_core(args)
+    core, problem = _open_core(args, write=True)
     if core is None:
         out(f"❌ {problem}")
         return 2
     try:
-        core.approve(args.name, actor="admin", code=args.code)
+        done = core.approve(args.name, actor="admin", code=args.code, owner=getattr(args, "owner", None))
     except hp.ProtoError as e:
-        out(f"❌ {e.message}")
+        out(f"❌ {hp.printable(e.message)}")
         return 2
     finally:
         core.close()
-    out(f"✔ 已核准 {args.name}")
+    out(f"✔ 已核准 {hp.printable(done['name'])}")
+    for line in done["idle"]:
+        out(f"  同一個人很久沒連線的機器，重灌過的話是否撤銷：{hp.printable(line)}")
     return 0
 
 
 def cmd_revoke(args, out):
-    core, problem = _open_core(args)
-    if core is None:
-        out(f"❌ {problem}")
-        return 2
+    from .hub import schema
+    reason = getattr(args, "reason", "") or ""
+    path = _hub_db(args)
     try:
-        result = core.revoke(args.name, actor="admin", reason=getattr(args, "reason", "") or "")
+        result = None
+        if path.exists() and schema.version(path) == 1:  # upgraded, not restarted yet: an emergency does not wait
+            result = schema.revoke_v1(path, args.name, actor="admin", reason=reason)
+        if result is None:
+            core, problem = _open_core(args, write=True)
+            if core is None:
+                out(f"❌ {problem}")
+                return 2
+            try:
+                result = core.revoke(args.name, actor="admin", reason=reason)
+            finally:
+                core.close()
     except hp.ProtoError as e:
-        out(f"❌ {e.message}")
+        out(f"❌ {hp.printable(e.message)}")
         return 2
-    finally:
-        core.close()
     if result.get("already"):
         out(f"{args.name} 已經是撤銷的（沒有再做什麼）")
         return 0
     out(f"✔ 已撤銷 {args.name}：hub 在跑的話 1 秒內生效（不等 token 過期）；等它的訊息已丟掉")
+    if result.get("kind") == "person":
+        out("  同一台機器重新登入會變成新的一台、要重新核准；那台機器可能被盜的話，owner key 也要換。")
+        return 0
     out("  還要由有權限的人做：停用它的 OAuth client 與（有用的話）service token；")
     out("  如果那台機器可能被盜：owner key 也要換（它另外存在那台機器上，撤銷擋不住它仍持有的金鑰）。")
     out(f"  同一台機器要重新登記：換新的 OAuth client 與 credentials.toml，把新 client 加進允許清單，sampan connect 會自己重連，"
@@ -755,9 +886,12 @@ def cmd_hub_status(args, out, *, run=None, now=None, platform=None, uid=None, fe
         out(f"機器：{st['machines'] or '沒有'}")
         out(f"信封：{st['envelopes'] or '沒有'}")
         out(f"協定：{st['proto']}　最低客戶端協定：{st['min_client_proto']}")
-        machines, skews = core.machines(), core.skews()
+        machines = [dict(m, name=core.display(m)) for m in core.machines()]
+        skews = {f"{_owner_text(owner)}/{name}": v for (owner, name), v in core.skews().items()}
         rows = {"machines": machines, "stuck": core.stuck(hubcheck.stuck_cutoff(now)),
-                "events": core.event_counts(hp.iso(now - timedelta(hours=24)))}
+                "events": core.event_counts(hp.iso(now - timedelta(hours=24))), "notice_warning": core.meta("notice_warning", "")}
+        if core.version == 1:
+            out(f"⚠ {V1_NOTE}")
         core.close()
     else:
         out("機器與信封：讀不到資料庫（不是 hub 專屬使用者？）")
@@ -807,6 +941,7 @@ def cmd_serve(args, out):
     """Run the hub: http.server on the given loopback address or Unix socket. Tokens: --dev takes the stub identity
     provider's (never for real use); otherwise OIDC (RS256) with --issuer, --audience and --jwks-url, which needs the
     sampan[hub] extra."""
+    from .hub import schema
     from .hub.auth import OidcVerifier, StubVerifier, fetch_json
     from .hub.core import HubCore
     from .hub.server import HubServer, UnixSocketError
@@ -815,6 +950,11 @@ def cmd_serve(args, out):
         out(f"❌ {where}")
         return 2
     address = where if kind == "unix" else (where[0], where[1])
+    problem = _person_flags_problem(args)
+    if problem:
+        out(f"❌ {problem}")
+        return 2
+    device = getattr(args, "device_client", None)
     try:
         socket_mode = int(str(getattr(args, "socket_mode", "600") or "600"), 8)
     except ValueError:
@@ -824,7 +964,7 @@ def cmd_serve(args, out):
         out("❌ --socket-mode 最寬 660（其他人不能讀寫；也不給執行位元）")
         return 2
     if args.dev:
-        verifier = StubVerifier()
+        verifier = StubVerifier(device_client=device)
         out("⚠ --dev：用測試用的 token 驗證，只能在開發時用")
     else:
         if not (args.issuer and args.audience and args.jwks_url):
@@ -842,10 +982,17 @@ def cmd_serve(args, out):
             except ValueError as e:
                 out(f"❌ {e}")
                 return 2
+        if device and device in allowed:
+            out(f"❌ 允許清單不能有 --device-client 的 id（{device}）：人和機器憑證是兩條路")
+            return 2
+        if allowed.any_prefix("person:") if clients_file else any(c.startswith("person:") for c in allowed):
+            out("❌ 允許清單不能有 person: 開頭的 client id（hub 用它當人的機器的鍵）")
+            return 2
         try:
             ua = hp.user_agent(current_version())
             verifier = OidcVerifier(args.issuer, args.audience, args.jwks_url, fetch=lambda url: fetch_json(url, ua=ua),
-                                    allowed_clients=allowed)
+                                    allowed_clients=allowed, device_client=device,
+                                    roles_claim=getattr(args, "roles_claim", None), require_role=getattr(args, "require_role", None))
         except RuntimeError as e:
             out(f"❌ {e}")
             return 2
@@ -859,18 +1006,37 @@ def cmd_serve(args, out):
         except OSError as e:
             out(f"❌ 日誌檔 {args.log_file} 不能用：{type(e).__name__}")
             return 2
-    core = HubCore(path)
-    try:
-        server = HubServer(address, core, verifier, log=log, reject_proxied=bool(args.dev), socket_mode=socket_mode,
+    try:  # the address first: an older hub still on it ends this before the database is touched
+        server = HubServer(address, None, verifier, log=log, reject_proxied=bool(args.dev), socket_mode=socket_mode,
                            max_unauth=max(1, int(getattr(args, "max_unauth", 16) or 16)))
     except UnixSocketError as e:
-        core.close()
         out(f"❌ {e}")
         return 2
     except OSError as e:
-        core.close()
         out(f"❌ 聽不起來（{e.strerror or type(e).__name__}）：{args.listen or '127.0.0.1:8787'}")
         return 2
+    held = _serve_lock(path)
+    if held is None:
+        server.server_close()
+        out(f"❌ 已經有另一個 hub serve 在用 {path}")
+        return 2
+    try:
+        backup = schema.upgrade(path)
+        core = HubCore(path)
+    except schema.UpgradeError as e:
+        server.server_close()
+        held.close()
+        out(f"❌ {e}")
+        return 2
+    server.core = core
+    if backup:
+        out(f"資料庫已升到版本 {schema.SCHEMA_VERSION}（升級前的備份：{backup}）")
+    if device:
+        core.set_public_origin(args.public_url)
+        for warning in core.set_notice(getattr(args, "notice_file", None), getattr(args, "notice_version", None),
+                                       edit=getattr(args, "notice_edit", False)):
+            out(f"⚠ {hp.printable(warning)}")
+            log(f"notice: {hp.printable(warning)}")
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
@@ -890,4 +1056,16 @@ def cmd_serve(args, out):
     finally:
         server.stop()
         core.close()
+        held.close()
     return 0
+
+
+def _serve_lock(path):
+    """One `hub serve` per database: held for as long as the process lives. None when another one has it."""
+    fh = os.fdopen(os.open(path.parent / "hub.serve.lock", os.O_WRONLY | os.O_CREAT, 0o600), "w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh

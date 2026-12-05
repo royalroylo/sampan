@@ -37,23 +37,32 @@ FORBIDDEN_SHA256 = frozenset({
     "795b104abe3e4134960ca245ded0e617f162c751209347b7f003bc35e062f43e",
     "0572a13f04dcbfae923408ecb9cf0bcadb4f9b277c1cb13a34a924066597503b",
     "267cd9d4d871076982f37fe96fc5f2ee3ecc3f70744eafcea67924c33e897a06",
+    "0ab2e6e613f5649e56113e5ea413b96e209040c27bd7dccb720801e905e29c9d",
+    "eb9e5c2a708dd6c4b57088c96553de8303cf431b5e42a0630625fa08d8dd6d6b",
+})
+# names that only an identity provider's own setup uses, which have an underscore in them: matched with `_` as a letter
+FORBIDDEN_UNDERSCORE_SHA256 = frozenset({
+    "6516c66ed73ec65ffe80b98e1983aa55d63377e08878efe00392eb395b95bb5b",
+    "8bddd77d5d91119343ffd3070b762eb95f61fc7afb9ddf5423c90e2839b511aa",
+    "d0bed0e9ba0d357559baf7ae30331ae91e5824ba5c8ed836803324d7ffb45d77",
 })
 RUN_RE = re.compile(r"[a-z0-9]+(?:\.[a-z0-9]+)*")
+UNDERSCORE_RE = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*")
 
 
 def _sha(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
-def pieces(text):
-    for run in set(RUN_RE.findall(text.lower())):
+def pieces(text, run_re=RUN_RE):
+    for run in set(run_re.findall(text.lower())):
         parts = run.split(".")
         for i in range(len(parts)):
             for j in range(i + 1, len(parts) + 1):
                 yield ".".join(parts[i:j])
 
 
-def hits(root, files, hashes=FORBIDDEN_SHA256):
+def hits(root, files, hashes=FORBIDDEN_SHA256, run_re=RUN_RE):
     """`file:line` of every line holding a piece whose hash is forbidden (line 0 = the path itself)."""
     found = []
     for f in files:
@@ -61,7 +70,7 @@ def hits(root, files, hashes=FORBIDDEN_SHA256):
         if not path.is_file():
             continue
         lines = [f] + path.read_text(errors="ignore").splitlines()
-        found += [f"{f}:{n}" for n, line in enumerate(lines) if any(_sha(p) in hashes for p in pieces(line))]
+        found += [f"{f}:{n}" for n, line in enumerate(lines) if any(_sha(p) in hashes for p in pieces(line, run_re))]
     return found
 
 
@@ -76,6 +85,21 @@ class Scrub(unittest.TestCase):
                      if p.is_file() and not skip & set(p.relative_to(ROOT).parts)]
         self.assertTrue(files)
         self.assertEqual(hits(ROOT, files), [])
+        self.assertEqual(hits(ROOT, files, FORBIDDEN_UNDERSCORE_SHA256, UNDERSCORE_RE), [])
+        path = "/" + "realms" + "/"  # one identity provider's URL shape
+        self.assertEqual([f for f in files if (ROOT / f).is_file() and path in (ROOT / f).read_text(errors="ignore")], [])
+
+    def test_a_short_name_matches_only_as_a_whole_word(self):
+        short = "li" + "u"
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.txt").write_text(f"value lieu {short}xx\nask {short.title()}.\n")
+            self.assertEqual(hits(d, ["a.txt"]), ["a.txt:2"])
+
+    def test_underscored_names_are_matched_whole(self):
+        word = "zz" + "_claim"
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.txt").write_text(f"zz claim\n{word}.roles\n")
+            self.assertEqual(hits(d, ["a.txt"], {_sha(word)}, UNDERSCORE_RE), ["a.txt:2"])
 
     def test_catches_words_and_domains_but_not_neighbours(self):
         hashes = {_sha("zzforbidden"), _sha("zz.example.test")}

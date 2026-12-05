@@ -10,6 +10,7 @@ import socket
 import socketserver
 import stat
 import threading
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -19,6 +20,8 @@ REQUEST_TIMEOUT = 15
 PREAUTH_TIMEOUT = 5  # seconds a connection has to get its request line and headers in, before anyone knows who it is
 MAX_CONNECTIONS = 64
 MAX_UNAUTH = 16  # of those, how many may not have proved who they are yet (a flood of bad requests cannot fill all 64)
+MAX_PER_OWNER = 12  # signed-in connections of one owner: a long poll per machine (8) and a few sends
+MAX_PENDING_CONNECTIONS = 8  # all who are not approved yet, together
 LOG_PATH_MAX = 100
 SOCKET_PATH_MAX = 103  # sockaddr_un.sun_path is 104 bytes on macOS (with the end byte), 108 on Linux
 SOCKET_MODE = 0o600
@@ -111,7 +114,8 @@ class HubServer(ThreadingHTTPServer):
 
     def __init__(self, address, core, verifier, *, max_poll_wait=hp.POLL_WAIT, require_ua=True, log=None,
                  request_timeout=REQUEST_TIMEOUT, max_connections=MAX_CONNECTIONS, reject_proxied=False,
-                 max_unauth=MAX_UNAUTH, preauth_timeout=PREAUTH_TIMEOUT, socket_mode=SOCKET_MODE):
+                 max_unauth=MAX_UNAUTH, preauth_timeout=PREAUTH_TIMEOUT, socket_mode=SOCKET_MODE,
+                 max_per_owner=MAX_PER_OWNER, max_pending_conns=MAX_PENDING_CONNECTIONS):
         """address: (host, port), or the path of a Unix socket (a str): then the socket is made with mode `socket_mode`."""
         self.unix_path = address if isinstance(address, str) else None
         self.socket_mode = socket_mode
@@ -138,6 +142,24 @@ class HubServer(ThreadingHTTPServer):
         self._slots = threading.BoundedSemaphore(max_connections)
         self._unauth = threading.BoundedSemaphore(max(1, min(max_unauth, max_connections)))
         self._unauth_lock, self._unauth_held = threading.Lock(), set()
+        self.max_per_owner, self.max_pending_conns = max_per_owner, max_pending_conns
+        self._shares_lock, self._shares, self._waiting = threading.Lock(), {}, 0
+
+    def take_share(self, owner, waiting):
+        """One of the owner's places (and, for who is not approved yet, one of the places all of those share)."""
+        with self._shares_lock:
+            if self._shares.get(owner, 0) >= self.max_per_owner or (waiting and self._waiting >= self.max_pending_conns):
+                return False
+            self._shares[owner] = self._shares.get(owner, 0) + 1
+            self._waiting += bool(waiting)
+            return True
+
+    def give_share(self, owner, waiting):
+        with self._shares_lock:
+            self._shares[owner] -= 1
+            if not self._shares[owner]:
+                del self._shares[owner]
+            self._waiting -= bool(waiting)
 
     def _drop_lock(self):
         if self._socket_lock is not None:
@@ -332,7 +354,7 @@ class _Handler(BaseHTTPRequestHandler):
             # nothing about why: not the user agent, not the key set, not which claim; the reason goes to the log
             self._note = err.detail  # goes on the same log line as the status
             return self._send(err.status, {"error": "unauthorized", "message": hp.ERRORS["unauthorized"][1]}, {"WWW-Authenticate": "Bearer"})
-        self._send(err.status, {"error": err.code, "message": err.message, "detail": err.detail})
+        self._send(err.status, {**err.extra, "error": err.code, "message": err.message, "detail": err.detail})
 
     def _body(self):
         try:
@@ -366,6 +388,9 @@ class _Handler(BaseHTTPRequestHandler):
         self._authed = True
         self.server.release_unauth(self.request)  # known now: the long poll that follows is not one of the unknown few
         self._arm(self.server.request_timeout)  # the rest of the request (the body) has the full time
+        if who.kind == "person":
+            who = replace(who, machine_id=self.headers.get("X-Sampan-Machine") or "",
+                          machine_key=self.headers.get("X-Sampan-Machine-Key") or "")
         return who
 
     def _route(self):
@@ -395,7 +420,13 @@ class _Handler(BaseHTTPRequestHandler):
                 raise hp.ProtoError("method-not-allowed" if path in KNOWN_PATHS else "not-found")
             body = self._body() if self.command == "POST" else {}
             self._request_read()
-            result = handler(self.server, who, body, query)
+            share = self.server.core.connection_group(who)
+            if not self.server.take_share(*share):
+                raise hp.ProtoError("rate-limited", "同時連線太多")
+            try:
+                result = handler(self.server, who, body, query)
+            finally:
+                self.server.give_share(*share)
         except hp.ProtoError as e:
             return self._error(e)
         except Exception:  # noqa: BLE001  never leak what went wrong, only that it did
