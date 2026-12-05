@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.31.3] - 2026-12-05
+
+Upgrading: nothing to do. Only `sampan connect` (the client) changes; the hub, the protocol and `hub.db` are untouched, and any hub version works.
+
+### Changed
+- `sampan connect` notices a new message sooner. It used to poll the hub for 30 seconds at a time, so a message queued by another process (`sampan send`) or a reply that a session had just produced could wait up to 30 seconds, about a minute for a round trip. A poll now waits 2 seconds for the first minute after something happened (a message went out or came in, a receipt or reply was queued, the list of messages still owed an answer changed), 5 seconds for the next four minutes, then 10 seconds. A message queued while idle leaves within 10 seconds; during a conversation within 2. The price is requests: an idle machine makes 6 a minute instead of 2, one event adds about 78, and a conversation about 30 a minute (each send, ack and hello comes on top of the polls; if several machines share one source address behind a proxy rate limit, size it for that, see docs/hub.md).
+- A message that has nobody's answer yet, or one waiting for its next retry, does not keep the polls short: only something that just happened counts. A pass that failed keeps its own growing backoff.
+- The loop's second look at the outbox, after the receive step, now asks for what is due instead of everything pending, so a message waiting for its retry no longer causes a pointless extra call each pass (nothing was resent early before either).
+
 ## [0.31.2] - 2026-12-04
 
 Upgrading: nothing to do. Hub host only: the `version` a machine reports is now cleaned, and names can no longer contain unusual spaces. Machines already registered keep working.
@@ -831,7 +840,8 @@ First public release. Versions up to 0.5.3 were released privately under the nam
 ### Security
 - Credentials in git URLs are no longer shown in output.
 
-[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.31.2...HEAD
+[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.31.3...HEAD
+[0.31.3]: https://github.com/royalroylo/sampan/releases/tag/v0.31.3
 [0.31.2]: https://github.com/royalroylo/sampan/releases/tag/v0.31.2
 [0.31.1]: https://github.com/royalroylo/sampan/releases/tag/v0.31.1
 [0.31.0]: https://github.com/royalroylo/sampan/releases/tag/v0.31.0

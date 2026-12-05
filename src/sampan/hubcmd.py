@@ -21,6 +21,8 @@ from .update import current_version
 
 HUB_CONFIG = "hub.toml"
 MAINTENANCE_EVERY = 3600  # seconds
+IDLE_WAIT = 10  # seconds a poll waits when nothing has happened for a while: the slowest the daemon notices a new outgoing message
+WAKE_STEPS = ((60, 2), (300, 5))  # (seconds since something happened, how long the next poll waits): shorter right after
 
 
 def _utcnow():
@@ -448,30 +450,66 @@ def credentials_watcher(cfg, clock, version):
     return changed
 
 
-def run_loop(cfg, run, conn, store, *, stop, once=False, wait=hp.POLL_WAIT, sleep=time.sleep, clock=_utcnow,
+class Pace:
+    """How long the next poll waits. A poll is a blocked request, so the daemon only sees what other processes did (a message
+    queued in the outbox, a session that answered) once it returns: short right after something happened, longer as it
+    stays quiet. Only an event counts (poke); a state that merely persists (a message nobody answered) does not."""
+
+    def __init__(self, clock, idle=IDLE_WAIT):
+        self.clock, self.idle, self.last = clock, idle, None
+
+    def poke(self):
+        self.last = self.clock()
+
+    def wait(self):
+        if self.last is None:
+            return self.idle
+        age = (self.clock() - self.last).total_seconds()
+        for limit, seconds in WAKE_STEPS:
+            if age < limit:
+                return min(seconds, self.idle)
+        return self.idle
+
+
+def run_loop(cfg, run, conn, store, *, stop, once=False, wait=IDLE_WAIT, sleep=time.sleep, clock=_utcnow,
              rng=random.random, creds_changed=None):
     """The daemon: a pass of the connector, then what the receiving side owes (advance what came in, queue its receipts and
     replies), then the cancels; over and over. A pass with an error, or a machine the hub does not serve (pending, revoked,
     too old), waits before the next: growing, per state, with jitter. A new credentials.toml ends a wait at once and the
-    daemon talks through the new transport (the old client was revoked and the owner made another)."""
+    daemon talks through the new transport (the old client was revoked and the owner made another).
+    `wait` is the longest a poll waits (the quiet case); it is shorter for a while after a message went out or came in,
+    after a receipt or reply was queued, or after the list of messages still owed an answer changed. An error pass keeps
+    its own backoff: the short wait only applies to a pass that got through."""
     failures, last_maintenance = 0, clock()
+    pace = Pace(clock, wait)
+    open_seen = tuple(store.get(remote.OPEN, []))
     while not stop.is_set():
         if creds_changed is not None:
             fresh = creds_changed()
             if fresh is not None:
                 conn.use_transport(fresh)
                 failures = 0
-        out = conn.tick(wait=0 if once else wait)
+        if conn.state == "active" and store.outbox_due():
+            pace.poke()  # something is about to leave: its answer may follow soon
+        out = conn.tick(wait=0 if once else pace.wait())
+        if (out.get("send") or {}).get("sent") or (out.get("pull") or {}).get("taken"):
+            pace.poke()
         try:
-            remote.pump_inbound(cfg, run, store, conn, sleep=sleep, now_fn=clock)
-            if conn.state == "active" and store.outbox_pending():
-                conn.send_outbox()
+            if remote.pump_inbound(cfg, run, store, conn, sleep=sleep, now_fn=clock):
+                pace.poke()  # a receipt or a reply was queued
+            if conn.state == "active" and store.outbox_due():  # only what is due: a message waiting for its retry is not
+                if conn.send_outbox()["sent"]:
+                    pace.poke()
             remote.process_cancels(store, conn.transport)
         except TransportError as e:
             out["error"] = f"hub 連不上：{e}"
         except Exception as e:  # noqa: BLE001  the daemon must not die of one bad pass; the reason goes to the log
             out["error"] = f"{type(e).__name__}: {e}"
             conn.hooks.log(f"一輪失敗：{out['error']}")
+        open_now = tuple(store.get(remote.OPEN, []))
+        if open_now != open_seen:  # one more message owed an answer, or one fewer; the list being non-empty is not an event
+            open_seen = open_now
+            pace.poke()
         if (clock() - last_maintenance).total_seconds() >= MAINTENANCE_EVERY:
             conn.maintenance()
             last_maintenance = clock()
@@ -494,7 +532,7 @@ def run_loop(cfg, run, conn, store, *, stop, once=False, wait=hp.POLL_WAIT, slee
     return None
 
 
-def cmd_connect(cfg, run, out, *, once=False, wait=hp.POLL_WAIT):
+def cmd_connect(cfg, run, out, *, once=False, wait=IDLE_WAIT):
     store = remote.open_store(cfg)
     conn, problem = build_connector(cfg, run, store)
     if conn is None:

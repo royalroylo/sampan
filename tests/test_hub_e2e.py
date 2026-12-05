@@ -46,7 +46,7 @@ class Machine:
         out = self.conn.tick()
         remote.pump_inbound(self.cfg, self.run, self.store, self.conn, sleep=lambda s: None, now_fn=self.test.clock,
                             status_fn=self.status_fn)
-        if self.conn.state == "active" and self.store.outbox_pending():
+        if self.conn.state == "active" and self.store.outbox_due():
             self.conn.send_outbox()  # what the daemon's loop does after the pump
         return out
 
