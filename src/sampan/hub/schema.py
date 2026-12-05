@@ -214,7 +214,9 @@ def revoke_v1(path, name, *, actor="admin", reason="", now=None):
             if db.execute("PRAGMA user_version").fetchone()[0] != 1:  # looked at inside the transaction
                 db.execute("ROLLBACK")
                 return None
-            r = db.execute("SELECT * FROM machines WHERE name=?", (name,)).fetchone()
+            owner, slash, bare = name.rpartition("/")
+            wanted, owner = bare, owner if slash else None
+            r = db.execute("SELECT * FROM machines WHERE name=? AND (? IS NULL OR owner=?)", (wanted, owner, owner)).fetchone()
             if r is None:
                 best = None
                 for row in db.execute("SELECT * FROM machines WHERE state='revoked'").fetchall():
@@ -222,7 +224,7 @@ def revoke_v1(path, name, *, actor="admin", reason="", now=None):
                         was = json.loads(row["note"] or "").get("was") or {}
                     except (ValueError, AttributeError):
                         was = {}
-                    if was.get("name") == name and (best is None or (row["revoked_at"] or "") > (best["revoked_at"] or "")):
+                    if was.get("name") == wanted and owner in (None, row["owner"]) and (best is None or (row["revoked_at"] or "") > (best["revoked_at"] or "")):
                         best = row
                 if best is None:
                     raise hp.ProtoError("not-found", f"沒有機器 {name}")

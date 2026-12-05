@@ -9,6 +9,7 @@ import os
 import random
 import re
 import signal
+import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -645,6 +646,9 @@ def _ago(when, now):
     return f"{minutes} 分鐘前" if minutes < 120 else f"{minutes // 60} 小時前"
 
 
+IDLE_AFTER = timedelta(days=7)  # as hub.people (this module is imported without the hub's)
+
+
 def _owner_text(owner):
     return "pending" if str(owner or "").startswith("pending:") else str(owner or "self")
 
@@ -659,6 +663,7 @@ def cmd_machines(args, out):
     core.close()
     if getattr(args, "json", False):
         out(_json_text([{"ref": m["ref"], "owner": _owner_text(m["owner"]), "name": m["name"], "kind": m["kind"], "state": m["state"],
+                         "sub": m["sub"] if m["kind"] == "client" else None,
                          "tombstone": m.get("tombstone"), "first_seen": m["first_seen"], "last_seen": m["last_seen"],
                          "version": hp.clean_version(m["version"]), "proto_min": m["proto_min"], "proto_max": m["proto_max"],
                          "online": bool(m["online"]) if m["state"] == "active" else None,
@@ -674,6 +679,9 @@ def cmd_machines(args, out):
                      else f"　驗證碼 {m['code']}（跟那台機器 sampan connect 印的比對）")
         if m["state"] == "active":
             extra = "　線上" if m["online"] else f"　看起來離線（最後連線 {_ago(m['last_seen'], now)}）"
+            seen = hp.parse_time(m["last_seen"])
+            if m["kind"] == "person" and seen is not None and now - seen > IDLE_AFTER:
+                extra += "　很久沒連線（不用了就撤銷）"
         ref = f"#{m['ref']} " if m["ref"] else ""
         out(f"{ref}{p(_owner_text(m['owner']))}/{p(m['name'])}　{p(m['state'])}　最後連線 {p(m['last_seen'] or '-')}　"
             f"版本 {p(hp.clean_version(m['version']) or '-')}{extra}")
@@ -710,6 +718,9 @@ def cmd_people(args, out):
             out(f"✔ 已撤銷 {p(done['name'])} 和他們的所有機器：1 秒內生效；身分提供者那邊的帳號或角色也要一併停用")
             return 0
         rows = core.people()
+    except sqlite3.Error as e:
+        out(f"❌ 沒有改動：資料庫正忙或有衝突（{type(e).__name__}），再試一次")
+        return 2
     except hp.ProtoError as e:
         out(f"❌ {p(e.message)}")
         return 2
@@ -750,6 +761,9 @@ def cmd_approve(args, out):
         return 2
     try:
         done = core.approve(args.name, actor="admin", code=args.code, owner=getattr(args, "owner", None))
+    except sqlite3.Error as e:
+        out(f"❌ 沒有核准：資料庫正忙或有衝突（{type(e).__name__}），再試一次")
+        return 2
     except hp.ProtoError as e:
         out(f"❌ {hp.printable(e.message)}")
         return 2
@@ -780,6 +794,9 @@ def cmd_revoke(args, out):
                 core.close()
     except hp.ProtoError as e:
         out(f"❌ {hp.printable(e.message)}")
+        return 2
+    except (sqlite3.Error, schema.UpgradeError) as e:
+        out(f"❌ 沒有撤銷：資料庫開不了或正忙（{type(e).__name__}），再試一次")
         return 2
     if result.get("already"):
         out(f"{args.name} 已經是撤銷的（沒有再做什麼）")
@@ -886,7 +903,8 @@ def cmd_hub_status(args, out, *, run=None, now=None, platform=None, uid=None, fe
         out(f"機器：{st['machines'] or '沒有'}")
         out(f"信封：{st['envelopes'] or '沒有'}")
         out(f"協定：{st['proto']}　最低客戶端協定：{st['min_client_proto']}")
-        machines = [dict(m, name=core.display(m)) for m in core.machines()]
+        machines = [dict(m, name=(f"#{m['ref']} " if _owner_text(m["owner"]) == "pending" else "") + core.display(m))
+                    for m in core.machines()]
         skews = {f"{_owner_text(owner)}/{name}": v for (owner, name), v in core.skews().items()}
         rows = {"machines": machines, "stuck": core.stuck(hubcheck.stuck_cutoff(now)),
                 "events": core.event_counts(hp.iso(now - timedelta(hours=24))), "notice_warning": core.meta("notice_warning", "")}
@@ -1015,7 +1033,12 @@ def cmd_serve(args, out):
     except OSError as e:
         out(f"❌ 聽不起來（{e.strerror or type(e).__name__}）：{args.listen or '127.0.0.1:8787'}")
         return 2
-    held = _serve_lock(path)
+    try:
+        held = _serve_lock(path)
+    except OSError as e:
+        server.server_close()
+        out(f"❌ 鎖檔打不開（{e.strerror or type(e).__name__}）")
+        return 2
     if held is None:
         server.server_close()
         out(f"❌ 已經有另一個 hub serve 在用 {path}")
@@ -1023,10 +1046,10 @@ def cmd_serve(args, out):
     try:
         backup = schema.upgrade(path)
         core = HubCore(path)
-    except schema.UpgradeError as e:
+    except (schema.UpgradeError, sqlite3.Error, OSError) as e:
         server.server_close()
         held.close()
-        out(f"❌ {e}")
+        out(f"❌ {e}" if isinstance(e, schema.UpgradeError) else f"❌ 資料庫 {path} 開不起來（{type(e).__name__}）")
         return 2
     server.core = core
     if backup:

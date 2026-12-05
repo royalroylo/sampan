@@ -18,6 +18,7 @@ from urllib.parse import quote
 
 from .. import hubproto as hp
 from . import schema
+from .atomic import atomic
 from .auditlog import AuditFile, clean
 from .people import PeopleMixin
 
@@ -28,7 +29,7 @@ SUB_MISMATCH_WINDOW = 3600  # seconds: at most one line per machine client whose
 SEEN_EVERY = timedelta(seconds=30)  # last_seen is written this often at most (OFFLINE_AFTER is minutes)
 WATCHED = ("auth-failed", "auth-failed-count", "poll-superseded", "poll-superseded-count", "hello-refused", "name-taken",
            "machine-revoked", "machine-reregistered", "sub-mismatch", "sub-mismatch-count", "sub-is-person", "sub-is-person-count",
-           "code-mismatch", "code-mismatch-count", "machine-key-lost", "machine-key-lost-count")
+           "code-mismatch", "code-mismatch-count", "machine-key-lost", "machine-key-lost-count", "limit", "limit-count")
 LIVE = ("queued", "delivered")  # envelope states that still wait for the target
 VACUUM_EVERY_DAYS = 1
 
@@ -212,6 +213,16 @@ class HubCore(PeopleMixin):
         sub_key = self._derive("key", p.sub)
         return sub_key, replace(p, client_id=f"person:{sub_key[:16]}/{p.machine_id}")
 
+    @staticmethod
+    def _throttle(p):
+        """Whose throttle an event counts against: the client, or the person (never a machine id the caller picks)."""
+        return p.client_id.split("/")[0] if p.kind == "person" else p.client_id
+
+    def note_limit(self, owner, what):
+        """A limit was hit: one line a day for each owner (or person) and limit."""
+        with self._lock:
+            self.burst(f"limit:{what}:{owner}", 86400, "hub", "limit", "pending" if owner.startswith("pending:") else owner, what)
+
     def _admit(self, p, hello=None):
         """(principal, machine row or None, person row or None) of an authenticated request, or a refusal. Needs the lock.
         `hello`: the body of a hello, which alone may register a machine."""
@@ -265,7 +276,7 @@ class HubCore(PeopleMixin):
                 raise hp.ProtoError("consent-required")
         return p, row, person
 
-    def _consent(self, payload, row, person):
+    def _consent(self, p, payload, row, person):
         """The notice id a person's hello agrees to (None: it carries no consent and needs none), or a refusal."""
         notice = self.current_notice()
         if notice is None:
@@ -274,7 +285,7 @@ class HubCore(PeopleMixin):
         if given is not None:
             agreed = given.get("notice") if isinstance(given, dict) else None
             if agreed != notice["notice_id"]:
-                self.burst(f"consent-mismatch:{payload.get('machine_id')}", REFUSED_WINDOW, "hub", "consent-mismatch", "", notice["label"])
+                self.burst(f"consent-mismatch:{self._throttle(p)}", REFUSED_WINDOW, "hub", "consent-mismatch", "", notice["label"])
                 raise hp.ProtoError("consent-mismatch")
             return agreed
         if row is None or person is None or person["notice_label"] != notice["label"]:  # every new machine shows it itself
@@ -341,6 +352,7 @@ class HubCore(PeopleMixin):
 
     # ---------- machines ----------
 
+    @atomic
     def hello(self, p, payload):
         """Register or refresh a machine. A first hello makes a `pending` machine; the administrator approves it on the hub
         host (a person's first machine also makes the pending person)."""
@@ -348,7 +360,7 @@ class HubCore(PeopleMixin):
             raise hp.ProtoError("bad-request")
         with self._lock:
             p, m, person = self._admit(p, payload)
-            agreed = self._consent(payload, m, person) if p.kind == "person" else None
+            agreed = self._consent(p, payload, m, person) if p.kind == "person" else None
             machine_id, name = payload.get("machine_id"), payload.get("name")
             if not hp.valid_machine_id(machine_id) or not hp.valid_name(name):
                 # a machine registered before names lost the tilde keeps working under what it has
@@ -357,10 +369,10 @@ class HubCore(PeopleMixin):
                         and isinstance(machine_id, str) and 0 < len(machine_id) <= 64 and hp.unsafe_name(machine_id, strict=False) is None):
                     raise hp.ProtoError("bad-request", "機器 id 或名稱不合規")
             lo, hi = payload.get("proto_min"), payload.get("proto_max")
-            if not isinstance(lo, int) or not isinstance(hi, int) or lo > hi:
+            if not isinstance(lo, int) or not isinstance(hi, int) or not 0 <= lo <= hi <= 1_000_000:
                 raise hp.ProtoError("bad-request", "protocol 範圍")
             if hi < self.min_client_proto or hi < hp.PROTO_MIN or lo > hp.PROTO:
-                self.burst(f"hello-refused:{p.client_id}", REFUSED_WINDOW, p.client_id, "hello-refused", name,
+                self.burst(f"hello-refused:{self._throttle(p)}", REFUSED_WINDOW, p.client_id, "hello-refused", name,
                            f"upgrade-required (client proto {lo}-{hi})")
                 if lo > hp.PROTO:
                     raise hp.ProtoError("upgrade-required", "hub 比這個客戶端舊")
@@ -412,19 +424,24 @@ class HubCore(PeopleMixin):
     def _register(self, p, person, machine_id, name, lo, hi, version, at):
         """The new, pending row (and the person's, when this is their first). Every limit is checked before any write."""
         sub_key = self._derive("key", p.sub) if p.kind == "person" else None
+        who = sub_key or "self"
         if self._count("state='pending'") >= self.limits.max_pending:
+            self.note_limit("hub", "pending-machines")
             raise hp.ProtoError("rate-limited", "等核准的機器太多了：先核准或撤銷一些")
         owner = "self"
         if sub_key:
             if person is None and self.db.execute("SELECT COUNT(*) FROM people WHERE state='pending'").fetchone()[0] >= self.limits.max_pending_people:
+                self.note_limit("hub", "pending-people")
                 raise hp.ProtoError("rate-limited", "等核准的人太多了")
             if self._count("state='pending' AND person_sub_key=?", sub_key) >= self.limits.max_pending_per_person:
+                self.note_limit(f"pending:{who}", "pending-per-person")
                 raise hp.ProtoError("rate-limited", "這個帳號等核准的機器太多了")
             owner = person["owner"] if person is not None and person["state"] == "active" else f"pending:{sub_key}"
         if not owner.startswith("pending:") and self._count("owner=? AND state<>'revoked'", owner) >= self.limits.owner_machines:
+            self.note_limit(owner, "owner-machines")
             raise hp.ProtoError("rate-limited", "這個 owner 的機器數到上限了：先撤銷用不到的")
         if self.db.execute("SELECT 1 FROM machines WHERE owner=? AND name=?", (owner, name)).fetchone():
-            self.burst(f"name-taken:{p.client_id}", REFUSED_WINDOW, p.client_id, "name-taken", name)
+            self.burst(f"name-taken:{self._throttle(p)}", REFUSED_WINDOW, p.client_id, "name-taken", name)
             raise hp.ProtoError("name-taken")
         if self.db.execute("SELECT 1 FROM machines WHERE machine_id=?", (machine_id,)).fetchone():
             raise hp.ProtoError("machine-mismatch", "這個機器 id 已登記")
@@ -458,6 +475,7 @@ class HubCore(PeopleMixin):
                                 (machine_id, s["session"][:100], str(s.get("alias") or "")[:100],
                                  str(s.get("status") or "")[:20], now))
 
+    @atomic
     def peers(self, p):
         """The owner's other machines and what they published (session names, aliases and busy/idle)."""
         with self._lock:
@@ -517,9 +535,12 @@ class HubCore(PeopleMixin):
                               (to_machine,)).fetchone()
         total = self.db.execute("SELECT COALESCE(SUM(size),0) FROM envelopes WHERE owner=? AND state IN ('queued','delivered')",
                                 (owner,)).fetchone()[0]
-        return (row["n"] + 1 > self.limits.mailbox_cap or row["b"] + size > self.limits.mailbox_bytes
-                or total + size > self.limits.owner_mailbox_bytes)
+        if total + size > self.limits.owner_mailbox_bytes:
+            self.note_limit(owner, "owner-mailbox")
+            return True
+        return row["n"] + 1 > self.limits.mailbox_cap or row["b"] + size > self.limits.mailbox_bytes
 
+    @atomic
     def send(self, p, env):
         """Accept an envelope from an active machine: validated, stamped by the hub, stored. Idempotent by id: the same
         envelope again answers the same. Returns {id, accepted_at, duplicate}."""
@@ -582,6 +603,7 @@ class HubCore(PeopleMixin):
 
     # ---------- receive ----------
 
+    @atomic
     def fetch(self, p, limit=hp.POLL_BATCH):
         """Hand out what is waiting for this machine (not yet handed out, or handed out and not acked in time)."""
         with self._lock:
@@ -630,6 +652,7 @@ class HubCore(PeopleMixin):
         with self._lock:
             self._cond.notify_all()
 
+    @atomic
     def ack(self, p, ids, result, reason=""):
         """The machine took (or refused) these envelopes. Taken starts the text's 14 days, and the sender gets the hub's
         receipt `taken` (or `rejected` with the reason)."""
@@ -669,6 +692,7 @@ class HubCore(PeopleMixin):
              self._t(now + hp.EXPIRY_SELF), "queued", "", 0, phase, orig["id"], reason, self._t(now)))
         self._cond.notify_all()
 
+    @atomic
     def cancel(self, p, env_id):
         """Take back an envelope the target has not been handed. {cancelled, state}."""
         with self._lock:
@@ -778,6 +802,7 @@ class HubCore(PeopleMixin):
             raise hp.ProtoError("bad-request", f"{target} 不只一台，用 #ref 或 owner/名稱指定：{names}")
         return found[0]
 
+    @atomic(immediate=True)
     def approve(self, target, actor="admin", code=None, owner=None):
         """Approve a pending machine. A machine client's `code` is checked when given; a person's machine always needs the
         code its user sent. `owner` puts a machine client under that owner."""
@@ -795,8 +820,10 @@ class HubCore(PeopleMixin):
             elif code is not None and code != verification_code(r["machine_id"], r["client_id"]):
                 raise hp.ProtoError("bad-request", "驗證碼不符")
             if owner and owner != r["owner"]:
-                if r["state"] != "pending" or not hp.valid_name(owner) or owner.startswith(("pending:", "#")):
-                    raise hp.ProtoError("bad-request", "只有等核准的機器能指定 --owner，名稱要合規")
+                if r["state"] != "pending" or not hp.valid_name(owner) or owner == "pending" or owner.startswith(("pending:", "#")):
+                    raise hp.ProtoError("bad-request", "只有等核准的機器能指定 --owner，名稱要合規（不能是 pending）")
+                if self.db.execute("SELECT 1 FROM people WHERE owner=?", (owner,)).fetchone():
+                    raise hp.ProtoError("bad-request", f"{owner} 是某個人的 owner：機器憑證的機器不能放進去")
                 self._check_room(owner, [r["name"]])
                 self.db.execute("UPDATE machines SET owner=? WHERE client_id=?", (owner, r["client_id"]))
                 r = self.db.execute("SELECT * FROM machines WHERE client_id=?", (r["client_id"],)).fetchone()
@@ -807,6 +834,7 @@ class HubCore(PeopleMixin):
             idle = self.idle_machines(r["person_sub_key"], but=r["ref"]) if r["kind"] == "person" else []
             return {"name": self.display(r), "state": "active", "idle": idle}
 
+    @atomic(immediate=True)
     def revoke(self, target, actor="admin", reason=""):
         """Refuse this machine from now on (the next request of each kind is refused; a poll that is waiting ends within
         a second, the time it takes to look again) and drop what waits for it. Its name and machine id become tombstones

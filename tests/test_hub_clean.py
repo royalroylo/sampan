@@ -234,7 +234,7 @@ class JsonTest(HostCase):
         rows = json.loads(out[0])
         self.assertEqual([r["name"] for r in rows], ["laptop", "desk"])
         for r in rows:
-            self.assertEqual(list(r), ["ref", "owner", "name", "kind", "state", "tombstone", "first_seen", "last_seen", "version", "proto_min", "proto_max", "online", "code"])
+            self.assertEqual(list(r), ["ref", "owner", "name", "kind", "state", "sub", "tombstone", "first_seen", "last_seen", "version", "proto_min", "proto_max", "online", "code"])
         laptop, desk = rows
         self.assertEqual(laptop["state"], "pending")
         self.assertEqual(laptop["code"], self.hub.machines()[0]["code"])  # the code a person is shown for a pending machine
@@ -244,7 +244,7 @@ class JsonTest(HostCase):
         self.assertIsNone(desk["code"])
         self.assertIn(desk["online"], (True, False))
         self.assertEqual(laptop["version"], "0.26.0")
-        for word in ("client-", "sub-", "machine_id", "id-laptop", "token"):
+        for word in ("client-", "machine_id", "id-laptop", "token"):
             self.assertNotIn(word, out[0])
 
     def test_machines_json_is_a_plain_ascii_line_whatever_is_stored(self):

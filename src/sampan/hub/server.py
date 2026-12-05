@@ -422,6 +422,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._request_read()
             share = self.server.core.connection_group(who)
             if not self.server.take_share(*share):
+                self.server.core.note_limit(share[0], "connections")
                 raise hp.ProtoError("rate-limited", "同時連線太多")
             try:
                 result = handler(self.server, who, body, query)

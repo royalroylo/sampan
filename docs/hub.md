@@ -173,6 +173,7 @@ sampan hub people revoke alice             # 人和所有機器，1 秒內生效
 - 人的驗證碼要透過和那個人綁定的管道拿（當面、視訊）。
 - 機器驗證碼由使用者端算出，請本人把「網域＋16 碼」用文字傳來；看清楚完整網域。**hub 不列這個碼**；碼不符就不要核准。
 - `--join-owner <owner> --confirm-join`：併入既有 owner，併入者看得到它所有的機器與 session。
+- `hub machines --json` 列出機器 client 的 `sub`（升級後對照稽核用）；人的不列。
 - 名稱只在同一個 owner 內唯一。指定機器用 `#ref`、`owner/名稱`，或整個 hub 只有一台時的名稱。
 - 不同 owner 的機器、session、訊息 id 彼此看不到、送不到。
 

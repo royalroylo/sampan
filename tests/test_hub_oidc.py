@@ -232,10 +232,10 @@ class PersonTokenTest(unittest.TestCase):
 
     def person(self, **claims):
         now = int(time.time())
-        base = {"iat": now, "exp": now + 900, "azp": "sampan-device", "sub": "sub-alice", "preferred_username": "alice", "realm": {"roles": ["sampan-user"]}}
+        base = {"iat": now, "exp": now + 900, "azp": "sampan-device", "sub": "sub-alice", "preferred_username": "alice", "app": {"roles": ["sampan-user"]}}
         return self.token(**{**base, **claims})
 
-    def build(self, claim="realm.roles"):
+    def build(self, claim="app.roles"):
         return OidcVerifier(ISS, AUD, JWKS, fetch=self.jwks, clock=lambda: self.now[0], allowed_clients={"client-laptop"},
                             device_client="sampan-device", roles_claim=claim, require_role="sampan-user")
 
@@ -248,13 +248,13 @@ class PersonTokenTest(unittest.TestCase):
         v = self.build()
         who = v(self.person())
         self.assertEqual((who.kind, who.sub, who.label, who.client_id), ("person", "sub-alice", "alice", ""))
-        self.assertEqual(v(self.person(realm={"roles": "other sampan-user"})).kind, "person")
+        self.assertEqual(v(self.person(app={"roles": "other sampan-user"})).kind, "person")
         self.assertEqual(v(self.token()).kind, "client")
         self.assertEqual(self.build("scope")(self.person(scope="openid sampan-user")).kind, "person")
 
     def test_refusals(self):
         v, real = self.build(), time.time()
-        for claims in ({"realm": {"roles": ["other"]}}, {"realm": None}, {"realm": "sampan-user"}, {"aud": "elsewhere"},
+        for claims in ({"app": {"roles": ["other"]}}, {"app": None}, {"app": "sampan-user"}, {"aud": "elsewhere"},
                        {"iat": None}, {"exp": real + 901, "iat": real}, {"azp": None, "client_id": "sampan-device"}):
             self.refused(v, self.person(**claims))
         self.refused(self.build("roles"), self.person())

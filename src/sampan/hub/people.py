@@ -4,6 +4,7 @@ import secrets
 from datetime import timedelta
 
 from .. import hubproto as hp
+from .atomic import atomic
 from .auditlog import clean
 
 NOTICE_DEFAULT_LABEL = "default-1"
@@ -118,6 +119,7 @@ class PeopleMixin:
             raise hp.ProtoError("bad-request", "碼不符：這台機器登記的 hub 網址可能與這個 hub 的 --public-url 不同，或碼抄錯。"
                                 "不可改用 hub 列出的碼（hub 也不列）；請向本人重新取得，並核對完整網域")
 
+    @atomic(immediate=True)
     def approve_person(self, target, code, handle, *, join_owner=None, confirm_join=False, first_machine=None,
                        machine_code=None, note="", actor="admin"):
         """Approve a person (and, with first_machine and its code, that one machine) in one step: every check comes before
@@ -139,7 +141,9 @@ class PeopleMixin:
                 if self.db.execute("SELECT 1 FROM people WHERE handle=?", (handle,)).fetchone():
                     raise hp.ProtoError("bad-request", f"名稱 {handle} 已經用過（撤銷也不釋出）")
             label = self.meta("notice_label")
-            if not label or person["notice_label"] != label:
+            # a revoked person cannot sign in to agree to a newer notice; every machine of theirs has to before it registers
+            agreed = person["notice_label"] == label or (person["state"] == "revoked" and person["notice_label"])
+            if not label or not agreed:
                 raise hp.ProtoError("bad-request", "沒有目前版本使用須知的同意記錄，不能核准")
             if join_owner:
                 if not confirm_join:
@@ -181,8 +185,10 @@ class PeopleMixin:
         if clash:
             raise hp.ProtoError("name-taken", f"{owner} 已經有 {'、'.join(clash)}：請那台機器改名後再核准")
         if len(taken) + len(names) > self.limits.owner_machines:
+            self.note_limit(owner, "owner-machines")
             raise hp.ProtoError("rate-limited", f"{owner} 的機器數會超過 {self.limits.owner_machines}")
 
+    @atomic(immediate=True)
     def revoke_person(self, target, *, actor="admin", reason=""):
         """Refuse this person and every machine of theirs from now on. The handle is never given to anyone else."""
         with self._lock:

@@ -173,6 +173,7 @@ sampan hub people revoke alice             # the person and every machine, withi
 - Get the person code through a channel tied to that person (in person, a video call).
 - The machine code is computed on the user's side: have them send "domain + 16 characters" as text, and read the whole domain. **The hub does not list it**; if it does not match, do not approve.
 - `--join-owner <owner> --confirm-join`: join an existing owner; the newcomer sees all of its machines and sessions.
+- `hub machines --json` lists a machine client's `sub` (to compare with the audit after an upgrade), never a person's.
 - Names are unique within an owner only. Refer to a machine by `#ref`, `owner/name`, or a name that only one machine has.
 - Machines, sessions and message ids of different owners cannot see or reach each other.
 
