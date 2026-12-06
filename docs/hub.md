@@ -171,11 +171,11 @@ sampan 只做標準的 OAuth／OIDC，不替你決定前面放什麼。下面分
 
 > 使用者端的步驟在上面「設定」。
 
-**開啟**：`sampan hub serve` 另外給四個旗標（缺一個就不啟動；都不給＝和以前一樣）：`--device-client <id>`（人用 device flow 登入的 OAuth client）、`--roles-claim <路徑>`（token 裡的角色，巢狀用 `.`）、`--require-role <名稱>`、`--public-url <hub 的公開網址>`。例：`--device-client sampan-device --roles-claim roles --require-role sampan-user --public-url https://hub.example.com`。人的 access token 壽命（`exp - iat`）要在 900 秒內。允許清單不能含 device client 的 id 或 `person:` 開頭的項目。
+**開啟**：`sampan hub serve` 另外給四個旗標（缺一個就不啟動；都不給＝和以前一樣）：`--device-client <id>`（人用 device flow 登入的 OAuth client）、`--roles-claim <路徑>`（token 裡的角色，巢狀用 `.`）、`--require-role <名稱>`、`--public-url <hub 的公開網址>`。例：`--device-client sampan-device --roles-claim roles --require-role sampan-user --public-url https://hub.example.com`。人的 access token 壽命（`exp - iat`）要在 900 秒內。允許清單不能含 device client 的 id 或 `person:` 開頭的項目。**`--public-url` 一定要給，而且要和人在 `sampan connect configure --hub` 填的網址同一個網域**：機器驗證碼用它算，網域不同碼就對不上。
 
 **管理者看得到所有訊息的明文**：hub 以明文儲存信封本文（送達後 14 天，沒送達 7 天），同一個人各裝置之間的訊息也一樣。
 
-**使用須知**：登入的人要先同意，沒有同意記錄不能核准。`--notice-file <檔>` 加 `--notice-version <標籤>`（不給＝內建的通用文字）。檔要是 UTF-8、8 KiB 內，不能有 tab、全形空白、反斜線、控制字元。標籤變了才算新版本，大家要重新同意（期間信封排隊，7 天過期，先通知使用者）；只修錯字用一次性的 `--notice-edit`。檔讀不到或不合規時 hub 照樣啟動、沿用上一版並在 `hub status --host` 告警，不會退回內建文字。
+**使用須知**：登入的人要先同意，沒有同意記錄不能核准。`--notice-file <檔>` 加 `--notice-version <標籤>`（不給＝內建的通用文字）。檔要是 UTF-8、8 KiB 內，不能有 tab、全形空白、反斜線、控制字元。標籤變了才算新版本，大家要重新同意（期間信封排隊，7 天過期，先通知使用者）；只修錯字用一次性的 `--notice-edit`。檔讀不到或不合規時 hub 照樣啟動、沿用上一版並在 `hub status --host` 告警，不會退回內建文字。**沒給 `--notice-file`＝大家同意的是內建的通用文字**，它不含你自己的使用條款；之後換成自己的須知要用新標籤，所有人得重新同意。
 
 **核准**（先人、後機器）：
 

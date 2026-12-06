@@ -5,12 +5,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-Upgrading a hub host: stop the old hub, upgrade, start it. `hub serve` migrates `hub.db` to version 2 after a backup. Clients need nothing; machine credentials keep working (now "the old way", to be removed later).
+## [0.32.0] - 2026-12-06
 
-### Known limits (0.32.0, for 0.32.1)
-- `sampan connect login` that ends without consent (declined, or no terminal) exits 2 while the account stays signed in; the machine is not registered and the daemon waits (`sampan connect consent`, or `logout`).
-- A sign-in again after `logout`, and `sampan connect consent`, make the hub audit one `consent-mismatch` line (the client asks for the notice by sending an empty consent). It does not mean the notice was tampered with.
-- `doctor` and `status` do not say "hub answers 401: it may not support sign-in yet"; only `login` does.
+Upgrading a hub host: stop the old hub, upgrade, start it. `hub serve` migrates `hub.db` to version 2 after a backup. Clients need nothing; machine credentials keep working (now "the old way", to be removed later). A hub started without the new flags (`--device-client`, `--roles-claim`, `--require-role`, `--public-url`) behaves as before for machine clients; going back to 0.31 after the migration means restoring the backup (see docs/hub.md).
 
 ### Added
 - Signing in to a hub as a person: `sampan connect configure / login / consent / logout` (OAuth device flow with OIDC discovery). Hub side: `hub serve --device-client --roles-claim --require-role --public-url`, a usage notice people must agree to (`--notice-file`, `--notice-version`, `--notice-edit`), `sampan hub people [approve|revoke]`, per-machine secrets and verification codes, and a person drill (`scripts/hub-drill/person.sh`).
@@ -22,6 +19,11 @@ Upgrading a hub host: stop the old hub, upgrade, start it. `hub serve` migrates 
 - Machine names are unique per owner. `approve` and `revoke` take `#ref`, `owner/name` or an unambiguous name; `hub machines` (also `--json`), the audit trail and `hub status --host` show the owner.
 - `hub.db` writes a machine's last-seen time at most every 30 seconds.
 - Another owner's envelope id gets the same answer as a target that does not exist.
+
+### Known limits (planned for 0.32.1)
+- `sampan connect login` that ends without consent (declined, or no terminal) exits 2 while the account stays signed in; the machine is not registered and the daemon waits (`sampan connect consent`, or `logout`).
+- A sign-in again after `logout`, and `sampan connect consent`, make the hub audit one `consent-mismatch` line (the client asks for the notice by sending an empty consent). It does not mean the notice was tampered with.
+- `doctor` and `status` do not say "hub answers 401: it may not support sign-in yet"; only `login` does.
 
 ## [0.31.3] - 2026-12-05
 
@@ -858,7 +860,8 @@ First public release. Versions up to 0.5.3 were released privately under the nam
 ### Security
 - Credentials in git URLs are no longer shown in output.
 
-[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.31.3...HEAD
+[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/royalroylo/sampan/releases/tag/v0.32.0
 [0.31.3]: https://github.com/royalroylo/sampan/releases/tag/v0.31.3
 [0.31.2]: https://github.com/royalroylo/sampan/releases/tag/v0.31.2
 [0.31.1]: https://github.com/royalroylo/sampan/releases/tag/v0.31.1
