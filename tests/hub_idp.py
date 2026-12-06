@@ -15,6 +15,7 @@ class FakeIdp:
         self.script = []  # what the next device-code polls answer: "pending", "slow_down", "access_denied", ... then success
         self.refresh_mode = "ok"  # ok | invalid_grant | 500
         self.rotate = True
+        self.refresh_extra = {}  # fields laid over the answer of a refresh
         self.refresh_tokens = set()
         self.requests, self.revoked, self.n = [], [], 0
         self.meta_override = {}
@@ -58,7 +59,7 @@ class FakeIdp:
                     if not idp.rotate:
                         return self.answer(200, {"access_token": idp.access(), "expires_in": 300})
                     idp.refresh_tokens.discard(form["refresh_token"])
-                    return self.answer(200, idp.tokens())
+                    return self.answer(200, {**idp.tokens(), **idp.refresh_extra})
                 step = idp.script.pop(0) if idp.script else "ok"
                 if step == "ok":
                     return self.answer(200, idp.tokens())

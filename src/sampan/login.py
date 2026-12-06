@@ -143,10 +143,19 @@ def secret(cfg, *, create=False):
     path = _path(cfg, SECRET_FILE)
     if create and not path.exists():
         private_dir(path.parent)
-        with contextlib.suppress(FileExistsError):
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as fh:
                 fh.write(os.urandom(SECRET_BYTES))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.link(temp, path)  # fails when it exists: a secret is never replaced
+        except FileExistsError:
+            pass
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temp)
     if (problem := file_problem(path)):
         raise LoginError(problem)
     try:
@@ -312,6 +321,17 @@ def can_open(ui):
     return bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
 
 
+def _seconds(value):
+    """A lifetime in seconds from an identity provider's answer: a positive whole number, else 0 (not trusted, never raises)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return 0
+    try:
+        number = int(float(value))
+    except (ValueError, OverflowError):
+        return 0
+    return min(number, 10 * 365 * 86400) if number > 0 else 0
+
+
 def _open(ui, url):
     env = ui.env if ui.env is not None else os.environ
     try:
@@ -320,8 +340,9 @@ def _open(ui, url):
             import subprocess
             for name in ("wslview", "explorer.exe"):
                 if shutil.which(name):
-                    subprocess.run([name, url], stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False)
-                    return True
+                    done = subprocess.run([name, url], stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False)
+                    # explorer.exe answers 1 even when it worked; wslview answers 0
+                    return done.returncode == 0 or name == "explorer.exe"
         return bool(ui.open_url(url))
     except Exception:  # noqa: BLE001  anything wrong with a browser: print the address instead
         return False
@@ -340,11 +361,12 @@ def device_flow(ui, endpoints, client_id, scope, *, browser=None):
     except ValueError as e:
         raise LoginError(str(e)) from None
     code = hp.printable(data["user_code"])
-    interval = max(1, int(data.get("interval") or 5))
-    lives = int(data.get("expires_in") or 300)
+    interval = max(1, _seconds(data.get("interval")) or 5)
+    lives = _seconds(data.get("expires_in")) or 300
     opened = (browser if browser is not None else can_open(ui)) and _open(ui, full or page)
     if opened:
-        ui.out(f"已在瀏覽器開啟 {hp.printable(hp.origin(page))}；請確認頁面上的驗證碼是 {code}")
+        ui.out(f"已在瀏覽器開啟 {hp.printable(full or page)}；請確認網域是你認得的，頁面上的驗證碼是 {code}")
+        ui.out("（沒有開起來的話，把上面的網址自己貼到瀏覽器。）")
     else:
         ui.out(f"登入：  {hp.printable(page)}        ← 請確認這個網域是你認得的")
         if full:
@@ -438,12 +460,12 @@ class RefreshTokenSource:
                 raise TransportError(f"換不到 token（{hp.printable(answer.get('error') or f'HTTP {status}')}）")
             if answer.get("refresh_token") and answer["refresh_token"] != data["refresh_token"]:
                 data = {**data, "refresh_token": answer["refresh_token"]}
-                if answer.get("refresh_expires_in"):
-                    data["refresh_expires"] = hp.iso(now + timedelta(seconds=int(answer["refresh_expires_in"])))
+                if (left := _seconds(answer.get("refresh_expires_in"))):
+                    data["refresh_expires"] = hp.iso(now + timedelta(seconds=left))
                 _write_private(_path(self.cfg, LOGIN_FILE), _toml(data))  # written before the new access token is used
             self._loaded = data.get("login_id")
         self._token = answer["access_token"]
-        self._until = now + timedelta(seconds=int(answer.get("expires_in") or 300))
+        self._until = now + timedelta(seconds=_seconds(answer.get("expires_in")) or 300)
         return self._token
 
 
@@ -493,7 +515,12 @@ def _agree(cfg, ui, link, refusal):
     shown = hp.notice_id(text)
     answer = _hello(link, cfg, ui, consent=shown)
     # consented_at changes even when the text did not (a new version label): the daemon watches for it and carries on
-    write_login(cfg, {**read_login(cfg), "notice": shown, "consented_at": hp.iso(ui.clock()) + f" {uuid.uuid4().hex[:8]}"})
+    with _locked(cfg):  # read and write under one lock: a refresh token the daemon rotated meanwhile must not be put back
+        current = read_login(cfg)
+        if current is None:
+            raise LoginError("登入剛被登出，沒有記下同意：重新 sampan connect login")
+        _write_private(_path(cfg, LOGIN_FILE), _toml({**current, "notice": shown,
+                                                     "consented_at": hp.iso(ui.clock()) + f" {uuid.uuid4().hex[:8]}"}))
     return answer
 
 
@@ -502,14 +529,16 @@ def register(cfg, ui, *, ask_notice=False):
     verification code covers the notice this machine showed). Prints what the person has to do next."""
     link = transport(cfg, clock=ui.clock, version=ui.version)
     try:
-        try:
-            answer = None
-            if not ask_notice and read_login(cfg).get("notice"):
+        answer, need = None, ask_notice
+        if not need:
+            try:
                 answer = _hello(link, cfg, ui)
-        except hp.ProtoError as e:
-            if e.code != "consent-required":
-                raise
-        if answer is None:
+                need = not read_login(cfg).get("notice")  # a sign-in that never showed a notice: show it now
+            except hp.ProtoError as e:
+                if e.code not in ("consent-required", "consent-mismatch"):
+                    raise
+                answer, need = _agree(cfg, ui, link, e), False
+        if need:
             try:
                 # an agreement to no notice at all: the hub answers with the current one
                 answer = _hello(link, cfg, ui, consent="")
@@ -563,7 +592,7 @@ def log_in(cfg, ui, *, hub=None, issuer=None, client_id=None, scope=None, yes=Fa
         if not answer.get("refresh_token"):
             raise LoginError("身分提供者沒有給 refresh token：請管理者檢查 device client 的設定")
         now = ui.clock()
-        expires = answer.get("refresh_expires_in")
+        expires = _seconds(answer.get("refresh_expires_in"))
         label = _label(answer)
         previous = read_login(cfg) or {}
         write_login(cfg, {
@@ -609,20 +638,20 @@ def logout(cfg, ui):
     if not path.exists():
         ui.out("沒有登入")
         return 0
-    try:
-        data = read_login(cfg) or {}
-    except LoginError:
-        data = {}
-    url, token = data.get("revocation_endpoint"), data.get("refresh_token")
-    if url and token:
+    with _locked(cfg):  # the token revoked is the one in the file now, not one a refresh has just replaced
         try:
-            status, _ = token_request(check_url(url, what="revocation"), {
-                "token": token, "token_type_hint": "refresh_token", "client_id": data.get("client_id", "")}, version=ui.version)
-            if status >= 300:
-                ui.out(f"⚠ 身分提供者沒有接受撤銷（HTTP {status}）")
-        except (TransportError, ValueError):
-            ui.out("⚠ 連不上身分提供者，沒有撤銷 token（它會自己過期）")
-    with _locked(cfg):
+            data = read_login(cfg) or {}
+        except LoginError:
+            data = {}
+        url, token = data.get("revocation_endpoint"), data.get("refresh_token")
+        if url and token:
+            try:
+                status, _ = token_request(check_url(url, what="revocation"), {
+                    "token": token, "token_type_hint": "refresh_token", "client_id": data.get("client_id", "")}, version=ui.version)
+                if status >= 300:
+                    ui.out(f"⚠ 身分提供者沒有接受撤銷（HTTP {status}）")
+            except (TransportError, ValueError):
+                ui.out("⚠ 連不上身分提供者，沒有撤銷 token（它會自己過期）")
         with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
     ui.out("✔ 已登出這台機器上的帳號。hub 上的機器登記不受影響；要停用請管理者撤銷。")

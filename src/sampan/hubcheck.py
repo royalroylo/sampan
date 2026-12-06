@@ -129,10 +129,13 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
     state_dir = Path(cfg.state_dir)
     hub = remote.hub_dir(cfg)
     # --- files
-    problems, missing = [], []
+    problems, missing, configured = [], [], []
     signed_in = login.logged_in(cfg)
     for label, path in (("owner key", remote.key_path(cfg)), ("credentials", remote.credentials_path(cfg))):
         if not path.exists() and not (signed_in and label == "credentials"):
+            if label == "credentials" and (hub / login.IDP_FILE).exists():
+                configured.append("已用 sampan connect configure 設定，但還沒登入")
+                continue
             missing.append(f"沒有 {label}（{path}）")
     signing = [hub / n for n in (login.IDP_FILE, login.LOGIN_FILE, login.SECRET_FILE)]
     for path in (*signing, remote.key_path(cfg), remote.credentials_path(cfg), state_dir / "remote.db", state_dir / "actions.log",
@@ -142,11 +145,13 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
     for path in (hub, state_dir):
         if (p := _dir_problem(path)):
             problems.append(p)
+    for m in configured:
+        out.append(("warn", m, "sampan connect login"))
     for m in missing:
         out.append(("warn", m, "sampan connect keygen 建立 owner key；credentials.toml 見 docs/hub.md"))
     if problems:
         out.extend(("fail", p, "chmod 600（檔案）／chmod 700（資料夾）") for p in problems)
-    elif not missing:
+    elif not missing and not configured:
         out.append(("ok", "hub 的憑證、金鑰、資料庫與日誌檔權限正確（檔 600、資料夾 700）", ""))
     out.extend(login_checks(cfg, now))
     # --- backups

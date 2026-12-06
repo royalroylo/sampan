@@ -6,6 +6,7 @@ import tomllib
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from sampan import hubcheck, hubcmd, login, machine, remote
 from sampan import hubproto as hp
@@ -415,6 +416,133 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertEqual(rc, 2)
         self.assertIn("hub 網址", ui.text)
         self.assertIn("hub revoke", ui.text)
+
+    # ---- the review of PR-B
+
+    def _hold_and_rotate(self, work):
+        """Someone else (the daemon refreshing) holds login.lock and writes a rotated token while `work` waits for it."""
+        held, go = threading.Event(), threading.Event()
+
+        def rotator():
+            with login._locked(self.cfg):
+                held.set()
+                go.wait(5)
+                data = self.read("login.toml")
+                login._write_private(self.dir / "login.toml", login._toml({**data, "refresh_token": "rotated-meanwhile"}))
+        t = threading.Thread(target=rotator)
+        t.start()
+        held.wait(5)
+        w = threading.Thread(target=work)
+        w.start()
+        import time
+        time.sleep(0.3)
+        go.set()
+        t.join(5)
+        w.join(5)
+
+    def test_consent_never_puts_back_a_token_the_daemon_rotated(self):
+        ui = Ui(["同意"])
+        link = mock.Mock()
+        link.hello.return_value = {"state": "active"}
+        refusal = hp.ProtoError("consent-required", extra={"notice_text": "words", "notice_id": "x"})
+        self._hold_and_rotate(lambda: login._agree(self.cfg, ui, link, refusal))
+        self.assertEqual(self.read("login.toml")["refresh_token"], "rotated-meanwhile")
+        self.assertTrue(self.read("login.toml")["notice"])
+
+    def test_logout_revokes_the_token_that_is_in_the_file_now(self):
+        self._hold_and_rotate(lambda: login.logout(self.cfg, Ui()))
+        self.assertEqual(self.idp.revoked[-1:], ["rotated-meanwhile"])
+
+    def test_a_first_sign_in_leaves_no_consent_mismatch_in_the_audit(self):
+        actions = [a["action"] for a in self.hub.audit_log(limit=1000)]
+        self.assertNotIn("consent-mismatch", actions)
+        self.assertIn("consent-accepted", actions)
+
+    def test_the_daemon_of_a_stopped_machine_is_told_what_to_run(self):
+        self.approve()
+        conn, store = self.daemon()
+        conn.tick()
+        self.assertEqual(conn.state, "active")
+        self.hub.revoke("#" + str(self.hub.machines()[0]["ref"]))
+        outs = [conn.tick() for _ in range(3)]
+        self.assertEqual(conn.state, "consent-required", outs)  # the hub forgot the machine: it registers again, with consent
+        self.assertIn("sampan connect consent", "\n".join(c[2] for c in self.checks() if c[0] == "fail"))
+        self.assertEqual(login.consent(self.cfg, Ui(["同意"])), 0)
+        store.close()
+
+    def test_a_pass_that_raises_does_not_end_the_daemon(self):
+        conn, store = self.daemon()
+        os.chmod(self.dir / "machine.secret", 0o644)
+        out = hubcmd.run_loop(self.cfg, None, conn, store, stop=threading.Event(), once=True)
+        self.assertIn("error", out)
+        store.close()
+
+    def test_a_crash_while_writing_login_toml_leaves_the_old_file_whole(self):
+        before = (self.dir / "login.toml").read_bytes()
+        with mock.patch("os.replace", side_effect=OSError("disk")), self.assertRaises(OSError):
+            login.write_login(self.cfg, {**self.read("login.toml"), "refresh_token": "half"})
+        self.assertEqual((self.dir / "login.toml").read_bytes(), before)
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith(".")], [])
+
+    def test_a_lifetime_that_is_not_a_number_is_not_trusted(self):
+        for bad in ("soon", None, [], {}, True, -5, 0, float("nan"), float("inf")):
+            self.assertEqual(login._seconds(bad), 0, bad)
+        self.assertEqual(login._seconds("300"), 300)
+        self.assertEqual(login._seconds(60), 60)
+
+    def test_a_rotation_with_a_strange_lifetime_still_stores_the_new_token(self):
+        self.idp.refresh_extra = {"expires_in": "soon", "refresh_expires_in": "never"}
+        old = self.read("login.toml")["refresh_token"]
+        self.assertTrue(self.source()())
+        self.assertNotEqual(self.read("login.toml")["refresh_token"], old)
+
+    def test_ctrl_c_at_the_consent_prompt_records_nothing(self):
+        self.log_in()
+        ui = Ui()
+        ui.ask = mock.Mock(side_effect=KeyboardInterrupt)
+        before = self.read("login.toml")
+        self.assertEqual(login.consent(self.cfg, ui), 130)
+        after = self.read("login.toml")
+        self.assertEqual((after.get("notice"), after.get("consented_at")), (before.get("notice"), before.get("consented_at")))
+
+    def test_doctor_for_a_machine_that_is_configured_but_not_logged_in(self):
+        os.unlink(self.dir / "login.toml")
+        titles = [(c[1], c[2]) for c in self.checks()]
+        self.assertTrue(any("還沒登入" in t and "connect login" in h for t, h in titles), titles)
+        self.assertFalse(any("沒有 credentials" in t for t, _ in titles), titles)
+
+    def test_the_daemon_log_holds_no_secret(self):
+        conn, store = self.daemon()
+        conn.tick()
+        conn.tick()
+        data = self.read("login.toml")
+        text = "".join(p.read_text(errors="replace") for p in Path(self.cfg.state_dir).glob("actions.log*"))
+        for secret in (data["refresh_token"], login.bound(self.cfg, data["hub_url"])):
+            self.assertNotIn(secret, text)
+        store.close()
+
+    def test_a_notice_that_is_not_ready_is_said_in_words(self):
+        import http.server
+
+        from sampan import hubhttp
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = b'{"error":"notice-unavailable"}'
+                self.send_response(503)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        with self.assertRaises(TransportError) as cm:
+            hubhttp.request_json(f"http://127.0.0.1:{srv.server_port}/x", method="POST", body={})
+        self.assertIn("使用須知", str(cm.exception))
 
 
 class OwnerGuardTest(unittest.TestCase):

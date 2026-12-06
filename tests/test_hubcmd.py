@@ -363,7 +363,9 @@ class CliGateTest(unittest.TestCase):
     def test_an_agent_cannot_change_anything_through_the_cli(self):
         agent = Caller("a", "alice", "claude", "%1")
         for argv in (["connect", "keygen"], ["connect"], ["hub", "publish", "proj-a"], ["hub", "unpublish", "proj-a"],
-                     ["hub", "approve", "laptop"], ["hub", "revoke", "laptop"], ["hub", "serve", "--dev"]):
+                     ["hub", "approve", "laptop"], ["hub", "revoke", "laptop"], ["hub", "serve", "--dev"],
+                     ["connect", "configure", "--hub", "https://h.example", "--issuer", "https://i.example", "--client-id", "c"],
+                     ["connect", "login"], ["connect", "consent"], ["connect", "logout"]):
             rc, _ = self.run_cli(argv, agent)
             self.assertEqual(rc, 2, argv)
         self.assertFalse(remote.key_path(self.cfg).exists())

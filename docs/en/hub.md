@@ -198,7 +198,7 @@ sampan hub people revoke alice             # the person and every machine, withi
 
 **Upgrading to 0.32**: stop the old hub before starting the new one. Only `hub serve` migrates the database to version 2, after a backup (`hub.db.bak-v1-<time>`); it refuses to start while an old hub has the database open. Between upgrading the package and restarting the hub, admin commands are read-only and only `revoke` can write. Once any person has registered, going back to an older version means restoring the backup: stop the hub first, move `hub.db-wal` and `hub.db-shm` away (left there they would be applied to the restored database), then put the backup back as `hub.db`.
 
-**Recovery**: a lost machine secret, a changed hub URL, or a rebuilt identity provider (every `sub` changed): run `sampan hub revoke <#ref>` on the hub host, then have the machine register and be approved again.
+**Recovery**: a lost machine secret, a changed hub URL, or a rebuilt identity provider (every `sub` changed): run `sampan hub revoke <#ref>` on the hub host. On that machine the running `sampan connect` then asks for the usage notice again: run `sampan connect consent` (it registers again with the same machine id), and the administrator approves it. If the hub URL changed, first `sampan connect logout`, then `sampan connect configure …` again, then `sampan connect login`; for a lost key or a missing `machine.secret`, the administrator revokes first, then `sampan connect login`.
 
 ### Connecting your own identity system
 

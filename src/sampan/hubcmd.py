@@ -459,7 +459,8 @@ def build_connector(cfg, run, store, *, clock=_utcnow, transport=None, version=N
     hooks = remote.make_hooks(cfg, run, store, log=log, now_fn=clock, **({"status_fn": status_fn} if status_fn else {}))
     return Connector(store, transport, hooks, machine_id=own.id, machine_name=own.name, version=version, keys=keys,
                      kid=KEY_KID if KEY_KID in keys else sorted(keys)[0], clock=clock, key_path=remote.key_path(cfg),
-                     local_code=(lambda: login.machine_code(cfg, own.id)) if signed_in else None), None
+                     local_code=lambda: login.machine_code(cfg, own.id) if login.logged_in(cfg) else None,
+                     commit=lambda: hp.commit_of(login.bound(cfg, login.read_login(cfg)["hub_url"])) if login.logged_in(cfg) else None), None
 
 
 BACKOFF = {  # machine state → (first wait, longest wait) in seconds between two passes that did not get anywhere
@@ -498,6 +499,8 @@ def credentials_watcher(cfg, clock, version):
         seen["sig"] = now
         try:
             if now[0] == "login":
+                if login.problem(cfg):  # both credential files, a loose mode…: keep talking through what we have
+                    return None
                 return login.transport(cfg, clock=clock, version=version)
             creds = load_credentials(path)
             if isinstance(creds, str):  # half written, or too open: wait for the next change rather than log it every time
@@ -549,7 +552,11 @@ def run_loop(cfg, run, conn, store, *, stop, once=False, wait=IDLE_WAIT, sleep=t
                 failures = 0
         if conn.state == "active" and store.outbox_due():
             pace.poke()  # something is about to leave: its answer may follow soon
-        out = conn.tick(wait=0 if once else pace.wait())
+        try:
+            out = conn.tick(wait=0 if once else pace.wait())
+        except Exception as e:  # noqa: BLE001  a file that went wrong between two passes (machine.secret opened up…) is not the end
+            out = {"error": f"{type(e).__name__}: {e}"}
+            conn.hooks.log(f"一輪失敗：{out['error']}")
         if (out.get("send") or {}).get("sent") or (out.get("pull") or {}).get("taken"):
             pace.poke()
         try:

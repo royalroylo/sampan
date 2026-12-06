@@ -63,6 +63,12 @@ def request_json(url, *, method="GET", body=None, headers=None, timeout=40, open
     if status in (301, 302, 303, 307, 308):
         raise TransportError(f"被導向別處（HTTP {status}），像是前面的存取閘道的登入頁：檢查 service token（credentials.toml 的 access_*）")
     if status >= 500:
+        try:  # the hub's own words for "not now" (no usage notice yet) are for the person; anything else is just "HTTP 5xx"
+            said = json.loads(raw) if raw else None
+        except ValueError:
+            said = None
+        if status == 503 and isinstance(said, dict) and said.get("error") == "notice-unavailable":
+            raise TransportError(f"HTTP 503：{hp.ERRORS['notice-unavailable'][1]}")
         raise TransportError(f"HTTP {status}")
     if status == 204 or not raw:
         return status, None

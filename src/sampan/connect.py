@@ -97,7 +97,7 @@ class Connector:
     HALTED = ("consent-required", "login-required", "config-mismatch")  # nothing is asked again until a person acts
 
     def __init__(self, store, transport, hooks, *, machine_id, machine_name, version, keys, kid=KEY_KID, clock, key_path=None,
-                 local_code=None):
+                 local_code=None, commit=None):
         self.store, self.transport, self.hooks = store, transport, hooks
         self.machine_id, self.machine_name, self.version = machine_id, machine_name, version
         self.keys, self.kid, self.clock = keys, kid, clock
@@ -106,6 +106,7 @@ class Connector:
         self.state = store.get("machine_state", "unknown")  # one of STATES
         if self.state in self.HALTED:
             self.state = "unknown"  # a restart asks once more
+        self.commit = commit  # () -> the commit of this machine's key for the hub (signed-in machines only)
         self.local_code = local_code  # a signed-in machine computes its own verification code; None: the hub's is shown
         self._suspects = set()  # envelopes of another owner, waiting for one more hello before they are refused
         self.code = store.get("verification_code", "")
@@ -191,6 +192,8 @@ class Connector:
         payload = {"machine_id": self.machine_id, "name": self.machine_name, "version": self.version,
                    "proto_min": hp.PROTO_MIN, "proto_max": hp.PROTO, "published": self.hooks.published_status(),
                    "client_time": hp.iso(self.clock())}  # lets the hub see how far this clock is from its own
+        if self.commit and (commit := self.commit()):  # a signed-in machine: the hub can answer machine-key-lost, not just 401
+            payload["commit"] = commit
         try:
             resp = self.transport.hello(payload)
         except hp.ProtoError as e:
@@ -210,7 +213,8 @@ class Connector:
             raise hp.ProtoError("upgrade-required", "hub 的協定版本不相容")
         if not resp.get("require_sig", True):
             self.hooks.log("hub 說不用簽章：忽略（簽章不能被降級）")
-        self.code = self.local_code() if self.local_code else resp.get("code", "")
+        mine = self.local_code() if self.local_code else None  # a signed-in machine's own code; the hub's word is not shown for it
+        self.code = mine if mine is not None else resp.get("code", "")
         self.store.put("verification_code", self.code)
         if resp.get("state") == "active":  # on every active hello: approval changes the owner; an older hub sends none
             self.store.put("owner", str(resp.get("owner") or ""))
@@ -413,6 +417,8 @@ class Connector:
         except hp.ProtoError as e:
             self._ok()
             self._refused_as(e.code)
+            if e.code == "unauthorized" and self.commit:
+                self._last_hello = None  # a signed-in machine the hub no longer knows: say hello again, it says why
             out["error"] = e.message
         return out
 
