@@ -110,6 +110,7 @@ class ServeFlagsTest(unittest.TestCase):
     def test_refusals(self):
         for extra, needle in ((["--client", "sampan-device"], "sampan-device"), (["--client", "person:x"], "person:"),
                               (["--notice-file", "/nope"], "--notice-version"), (["--notice-version", "v1"], "--notice-file"),
+                              (["--notice-edit"], "--notice-file"), (["--notice-file", "/n", "--notice-version", "default-1"], "default-1"),
                               (["--notice-file", "/nope", "--notice-version", "a b"], "--notice-version"),
                               (["--public-url", "https://u@hub.example.com"], "--public-url")):
             rc, text, _ = self.run_serve(self.PERSON + extra)

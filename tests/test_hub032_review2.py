@@ -38,6 +38,42 @@ class Case(unittest.TestCase):
         self.refused("bad-request", lambda: self.hub.approve_person(ref, None, "alice"))
         self.hub.approve_person(ref, pcode, "alice")
 
+    def test_the_code_of_a_never_approved_revoked_person_stays_listed(self):
+        d = Device("alice")
+        d.hello(self.hub)
+        self.hub.revoke_person(f"#{person_row(self.hub, d)['ref']}")
+        row = person_row(self.hub, d)
+        self.assertIsNotNone(row["pcode"])  # they are refused now, so this is the only place left to read it
+        self.hub.approve_person(f"#{row['ref']}", row["pcode"], "alice")
+        self.hub.revoke_person("alice")
+        self.assertIsNone(person_row(self.hub, d)["pcode"])
+
+    def test_a_commit_that_fails_leaves_no_line_for_later(self):
+        import sqlite3
+        self.hub.hello(principal("desk"), hello_payload("desk"))
+        db = self.hub.db
+
+        class FailingCommit:
+            def __init__(self, rolled_back):
+                self.rolled_back = rolled_back
+
+            def __getattr__(self, name):
+                return getattr(db, name)
+
+            def commit(self):
+                if self.rolled_back:  # sqlite may have undone the transaction itself (a full disk)
+                    db.rollback()
+                raise sqlite3.OperationalError("disk I/O error")
+        for rolled_back in (True, False):
+            self.hub.db = FailingCommit(rolled_back)
+            with self.assertRaises(sqlite3.OperationalError):
+                self.hub.approve("desk")
+            self.hub.db = db
+            self.assertFalse(db.in_transaction)
+            self.hub.set_meta("x", "1")
+            self.assertNotIn("machine-approved", self.log())
+            self.assertEqual(self.hub.machines()[0]["state"], "pending")
+
     def test_re_approval_records_the_notice_the_person_really_agreed_to(self):
         enroll(self.hub, Device("alice"), "alice")
         self.hub.revoke_person("alice")

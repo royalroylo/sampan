@@ -145,7 +145,11 @@ class HubCore(PeopleMixin):
 
     def _commit(self):
         """Commit, and only then copy the audit lines of what was committed to audit.log."""
-        self.db.commit()
+        try:
+            self.db.commit()
+        except BaseException:
+            self._rollback()  # nothing of it may be committed, or filed, by whoever commits next
+            raise
         lines, self._unfiled = self._unfiled, []
         for line in lines:
             self.audit_file.append(*line)

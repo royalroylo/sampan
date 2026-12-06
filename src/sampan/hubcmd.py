@@ -303,6 +303,10 @@ def _person_flags_problem(args):
         return f"人的登入要同時給 {'、'.join(f for f, _ in PERSON_FLAGS)}；缺 {'、'.join(missing)}"
     if notice_file and not label:
         return "--notice-file 要一起給 --notice-version"
+    if getattr(args, "notice_edit", False) and not notice_file:
+        return "--notice-edit 要一起給 --notice-file"
+    if label == "default-1":
+        return "--notice-version 的 default-1 保留給內建須知"
     if label and not notice_file:
         return "--notice-version 要一起給 --notice-file"
     if label and not NOTICE_LABEL.fullmatch(label):

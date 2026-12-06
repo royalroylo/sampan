@@ -86,6 +86,11 @@ class PeopleMixin:
             raise hp.ProtoError("not-found", f"沒有這個人 {target}")
         return row
 
+    @staticmethod
+    def _needs_code(person):
+        """Never approved, so never identified: waiting, or revoked while waiting (their code is then only listed here)."""
+        return not (person["approved_at"] or person["handle"])
+
     def idle_machines(self, sub_key, but=None):
         cut = self._t(self._now() - IDLE_AFTER)
         rows = self.db.execute("SELECT * FROM machines WHERE person_sub_key=? AND state='active' AND last_seen<? ORDER BY ref", (sub_key, cut))
@@ -97,7 +102,7 @@ class PeopleMixin:
             out = []
             for r in self.db.execute("SELECT * FROM people ORDER BY ref"):
                 count = self.db.execute("SELECT COUNT(*) FROM machines WHERE person_sub_key=? AND state<>'revoked'", (r["sub_key"],)).fetchone()[0]
-                out.append(dict(r, machines=count, pcode=self._pcode(r["sub"]) if r["state"] == "pending" else None,
+                out.append(dict(r, machines=count, pcode=self._pcode(r["sub"]) if self._needs_code(r) else None,
                                 notice_ok=bool(current) and r["notice_label"] == current, idle=self.idle_machines(r["sub_key"])))
             return out
 
@@ -132,7 +137,7 @@ class PeopleMixin:
             if person["state"] == "active":
                 raise hp.ProtoError("bad-request", "這個人已經核准了")
             # only someone approved before has had their identity checked (and a revoked person is shown no code again)
-            if code or not (person["approved_at"] or person["handle"]):
+            if code or self._needs_code(person):
                 if not hmac.compare_digest(str(code or "").strip().upper().encode("utf-8"), self._pcode(person["sub"]).encode("ascii")):
                     raise hp.ProtoError("bad-request", "人的驗證碼不符")
             if person["handle"]:
