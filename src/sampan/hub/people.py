@@ -55,10 +55,13 @@ class PeopleMixin:
                 self.audit("hub", "notice-changed", label, f"{old_label} -> {label} {new[:8]}")
             elif new != current:
                 self.audit("hub", "notice-edited", label, new[:8])
-            self.db.commit()
-            for key, value in (("notice_current", new), ("notice_label", label), ("notice_warning", "")):
+            warning = []
+            if path is None and current and old_label != label:
+                warning = [f"沒有給 --notice-file，須知從 {old_label} 換成內建的 {label}：所有人要重新同意。要沿用就用 --notice-file 與 --notice-version {old_label} 重啟"]
+            self._commit()
+            for key, value in (("notice_current", new), ("notice_label", label), ("notice_warning", clean(" ".join(warning)))):
                 self.set_meta(key, value)
-            return []
+            return warning
 
     def _notice_warn(self, text):
         self.set_meta("notice_warning", clean(text))
@@ -128,7 +131,8 @@ class PeopleMixin:
             person = self._person(target)
             if person["state"] == "active":
                 raise hp.ProtoError("bad-request", "這個人已經核准了")
-            if person["state"] == "pending" or code:  # a revoked person is known already, and can no longer be shown a code
+            # only someone approved before has had their identity checked (and a revoked person is shown no code again)
+            if code or not (person["approved_at"] or person["handle"]):
                 if not hmac.compare_digest(str(code or "").strip().upper().encode("utf-8"), self._pcode(person["sub"]).encode("ascii")):
                     raise hp.ProtoError("bad-request", "人的驗證碼不符")
             if person["handle"]:
@@ -153,6 +157,9 @@ class PeopleMixin:
                         or self.db.execute("SELECT 1 FROM people WHERE owner=?", (join_owner,)).fetchone()):
                     raise hp.ProtoError("bad-request", f"沒有 owner {join_owner}")
             owner = join_owner or person["owner"] or "o-" + "".join(secrets.choice(OWNER_CHARS) for _ in range(6))
+            shared = not join_owner and person["owner"] and self._shared_owner(owner, person["sub_key"])
+            if shared and not confirm_join:  # going back into an owner others use is joining it again
+                raise hp.ProtoError("bad-request", f"{owner} 還有別人在用，重新核准等於再併入一次：確認現有成員同意後加 --confirm-join")
             first = None
             if first_machine:
                 if not first_machine.startswith("#"):
@@ -167,16 +174,23 @@ class PeopleMixin:
             self.db.execute("UPDATE people SET state='active', handle=?, owner=?, approved_at=?, approved_by=?, revoked_at=NULL, note=? WHERE sub_key=?",
                             (handle, owner, now, actor, clean(note), person["sub_key"]))
             self.db.execute("UPDATE machines SET owner=? WHERE person_sub_key=? AND state<>'revoked'", (owner, person["sub_key"]))
-            self.audit(actor, "person-approved", handle, f"owner={owner} notice={label} {clean(note)}".strip())
-            if join_owner:
+            self.audit(actor, "person-approved", handle, f"owner={owner} notice={person['notice_label']} {clean(note)}".strip())
+            if join_owner or shared:
                 self.audit(actor, "owner-joined", owner, f"new member {handle}")
             if first is not None:
                 self.db.execute("UPDATE machines SET state='active', approved_at=?, approved_by=? WHERE client_id=?",
                                 (now, actor, first["client_id"]))
                 self.audit(actor, "machine-approved", f"{owner}/{first['name']}")
-            self.db.commit()
+            self._commit()
             self._cond.notify_all()
             return {"handle": handle, "owner": owner, "machine": f"{owner}/{first['name']}" if first is not None else None}
+
+    def _shared_owner(self, owner, sub_key):
+        """Whether anyone but this person is under `owner` (`self` always: it is the administrator's)."""
+        return owner == "self" or bool(
+            self.db.execute("SELECT 1 FROM people WHERE owner=? AND sub_key<>? AND state<>'revoked'", (owner, sub_key)).fetchone()
+            or self.db.execute("SELECT 1 FROM machines WHERE owner=? AND state<>'revoked' AND COALESCE(person_sub_key,'')<>?",
+                               (owner, sub_key)).fetchone())
 
     def _check_room(self, owner, names):
         """Whether these machine names can move under `owner`: no clash, and not past the owner's machine limit."""
@@ -200,7 +214,7 @@ class PeopleMixin:
             for r in self.db.execute("SELECT * FROM machines WHERE person_sub_key=? AND state<>'revoked'", (person["sub_key"],)).fetchall():
                 self._revoke_row(r, actor, reason)
             self.audit(actor, "person-revoked", name, reason)
-            self.db.commit()
+            self._commit()
             self._cond.notify_all()
             return {"name": name, "state": "revoked"}
 

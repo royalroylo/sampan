@@ -16,10 +16,10 @@ def atomic(fn=None, *, immediate=False):
                     result = method(self, *args, **kw)
                 except BaseException:
                     if self.db.in_transaction:
-                        self.db.rollback()
+                        self._rollback()
                     raise
                 if self.db.in_transaction:
-                    self.db.commit()
+                    self._commit()
                 return result
         return run
     return wrap if fn is None else wrap(fn)

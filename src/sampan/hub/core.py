@@ -74,6 +74,7 @@ class HubCore(PeopleMixin):
         self._cond = threading.Condition(self._lock)
         self._pollers = {}  # machine id → the poll that is waiting for it (a newer one replaces it)
         self._auth_lock, self._auth_start, self._auth_held = threading.Lock(), None, 0  # see note_auth_failed
+        self._unfiled = []  # audit lines of the open transaction, see _commit
         self._bursts = {}  # key → [window start (monotonic), events held back since the last line]
         self.audit_file = AuditFile(os.path.join(os.path.dirname(os.path.abspath(self.path)), "audit.log"))
         self._open()
@@ -136,11 +137,22 @@ class HubCore(PeopleMixin):
         with self._lock:
             self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                             (key, str(value)))
-            self.db.commit()
+            self._commit()
 
     @property
     def min_client_proto(self):
         return int(self.meta("min_client_proto", hp.PROTO_MIN))
+
+    def _commit(self):
+        """Commit, and only then copy the audit lines of what was committed to audit.log."""
+        self.db.commit()
+        lines, self._unfiled = self._unfiled, []
+        for line in lines:
+            self.audit_file.append(*line)
+
+    def _rollback(self):
+        self.db.rollback()
+        self._unfiled = []
 
     def audit(self, actor, action, subject="", detail=""):
         """One line in the audit trail (the table, and the same line in audit.log). Never the text of a message, a token or a
@@ -149,7 +161,7 @@ class HubCore(PeopleMixin):
         actor, action, subject, detail = (clean(x) for x in (actor, action, subject, detail))
         at = self._t()
         self.db.execute("INSERT INTO audit(at,actor,action,subject,detail) VALUES(?,?,?,?,?)", (at, actor, action, subject, detail))
-        self.audit_file.append(at, actor, action, subject, detail)
+        self._unfiled.append((at, actor, action, subject, detail))
 
     def burst(self, key, window, actor, action, subject="", detail=""):
         """An event that can come in floods (failed logins, a poll replaced again and again): the first one in a window
@@ -163,12 +175,12 @@ class HubCore(PeopleMixin):
         self._flush_burst(key, entry, actor, action, subject, window)
         self._bursts[key] = [now, 0, actor, action, subject, window]
         self.audit(actor, action, subject, detail)
-        self.db.commit()
+        self._commit()
 
     def _flush_burst(self, key, entry, actor, action, subject, window):
         if entry is not None and entry[1]:
             self.audit(entry[2], entry[3] + "-count", entry[4], f"{entry[1]} more within {int(entry[5])} s")
-            self.db.commit()
+            self._commit()
 
     def flush_bursts(self):
         now = time.monotonic()
@@ -191,7 +203,7 @@ class HubCore(PeopleMixin):
             if held:
                 self.audit("-", "auth-failed-count", "", f"{held} more within {AUTH_FAILED_WINDOW} s")
             self.audit("-", "auth-failed", "", "auth-failed")
-            self.db.commit()
+            self._commit()
 
     def flush_auth_failed(self):
         """Write the held-back count of a window that is over (called from tick, so a quiet minute still reports)."""
@@ -202,7 +214,7 @@ class HubCore(PeopleMixin):
             held, self._auth_held, self._auth_start = self._auth_held, 0, None
         with self._lock:
             self.audit("-", "auth-failed-count", "", f"{held} more within {AUTH_FAILED_WINDOW} s")
-            self.db.commit()
+            self._commit()
 
     # ---------- who is calling ----------
 
@@ -239,7 +251,7 @@ class HubCore(PeopleMixin):
             if not row["sub"]:
                 self.db.execute("UPDATE machines SET sub=? WHERE client_id=?", (p.sub, p.client_id))
                 self.audit(p.client_id, "sub-bound", self.display(row), self._derive("audit", p.sub)[:8])
-                self.db.commit()
+                self._commit()
                 row = self._machine(p)
             elif row["sub"] != p.sub:  # written down, not refused (yet)
                 self.burst(f"sub-mismatch:{p.client_id}", SUB_MISMATCH_WINDOW, p.client_id, "sub-mismatch", self.display(row),
@@ -317,7 +329,7 @@ class HubCore(PeopleMixin):
         seen = hp.parse_time(row["last_seen"])
         if seen is None or self._now() - seen >= SEEN_EVERY:
             self.db.execute("UPDATE machines SET last_seen=? WHERE client_id=?", (self._t(), row["client_id"]))
-            self.db.commit()
+            self._commit()
 
     def _active(self, p):
         """The machine row of an active caller, or ProtoError (unknown → pending-approval after hello, pending, revoked)."""
@@ -406,7 +418,7 @@ class HubCore(PeopleMixin):
             if seen is not None:  # how far this machine's clock is from the hub's (it is told, never relied on)
                 self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                                 (f"skew:{p.client_id}", str(int((seen - self._now()).total_seconds()))))
-            self.db.commit()
+            self._commit()
             m = self._machine(p)
             answer = {"state": m["state"], "machine_id": machine_id, "proto": hp.PROTO, "proto_min": hp.PROTO_MIN,
                       "min_client_proto": self.min_client_proto, "require_sig": True, "server_time": at}
@@ -488,7 +500,7 @@ class HubCore(PeopleMixin):
                                                      (m["machine_id"],))]
                 out.append({"machine_id": m["machine_id"], "name": m["name"], "last_seen": m["last_seen"],
                             "online": self._online(m["last_seen"]), "sessions": sessions})
-            self.db.commit()
+            self._commit()
             return out
 
     # ---------- send ----------
@@ -524,7 +536,7 @@ class HubCore(PeopleMixin):
             if self.meta(key) != day:  # one line a day: the trail is kept a year and must not be fillable by hitting the limit
                 self.audit(m["client_id"], "quota", self.display(m), f"{count} messages, {used} bytes today (owner: {o_count}, {o_used})")
                 self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, day))
-            self.db.commit()
+            self._commit()
             raise hp.ProtoError("rate-limited", "今天的額度用完了")
         for who in (m["client_id"], shared):
             self.db.execute("INSERT INTO quota VALUES(?,?,?,?) ON CONFLICT(client_id,day) DO UPDATE SET count=count+1, bytes=bytes+?",
@@ -591,9 +603,9 @@ class HubCore(PeopleMixin):
                  fields.get("phase"), fields.get("ref"), fields.get("reason") or "",
                  json.dumps(fields["sig"]) if isinstance(fields.get("sig"), dict) else None, digest, stamped))
             except sqlite3.IntegrityError:
-                self.db.rollback()
+                self._rollback()
                 raise unknown from None
-            self.db.commit()
+            self._commit()
             self._cond.notify_all()
             return {"id": fields["id"], "accepted_at": stamped, "duplicate": False, "state": "queued"}
 
@@ -617,7 +629,7 @@ class HubCore(PeopleMixin):
             for r in rows:
                 self.db.execute("UPDATE envelopes SET state='delivered', attempts=attempts+1, last_attempt=? WHERE id=?",
                                 (self._t(now), r["id"]))
-            self.db.commit()
+            self._commit()
             return [dict(self._row_envelope(r), attempt=r["attempts"] + 1) for r in rows]
 
     def poll(self, p, wait=hp.POLL_WAIT):
@@ -677,7 +689,7 @@ class HubCore(PeopleMixin):
                 if r["kind"] == "message":
                     self._hub_receipt(r, "taken" if result == "taken" else "rejected", str(reason)[:200], now)
                 done += 1
-            self.db.commit()
+            self._commit()
             return {"acked": done}
 
     def _hub_receipt(self, orig, phase, reason, now):
@@ -703,7 +715,7 @@ class HubCore(PeopleMixin):
                 raise hp.ProtoError("not-found")
             if r["state"] == "queued":
                 self.db.execute("UPDATE envelopes SET state='cancelled', body=NULL WHERE id=?", (env_id,))
-                self.db.commit()
+                self._commit()
                 return {"cancelled": True, "state": "cancelled"}
             return {"cancelled": r["state"] == "cancelled", "state": r["state"]}
 
@@ -730,7 +742,7 @@ class HubCore(PeopleMixin):
             self.db.execute("DELETE FROM audit WHERE at<=?", (self._t(now - hp.AUDIT_KEEP),))
             self.db.execute("DELETE FROM quota WHERE day<?", ((now - timedelta(days=3)).strftime("%Y-%m-%d"),))
             self.db.execute("DELETE FROM meta WHERE key LIKE 'quota-audited:%' AND value<?", ((now - timedelta(days=3)).strftime("%Y-%m-%d"),))
-            self.db.commit()
+            self._commit()
             last = hp.parse_time(self.meta("last_vacuum"))
             if last is None or (now - last).days >= VACUUM_EVERY_DAYS:
                 self.db.execute("VACUUM")
@@ -777,7 +789,7 @@ class HubCore(PeopleMixin):
 
     def _resolve(self, target):
         """The one machine a reference means: `#ref`, `owner/name` or a name. Current names first, then the names revoked
-        rows had (the newest of one owner's). A name that means more than one machine is an error naming each."""
+        rows had. A name that means more than one machine is an error naming each."""
         target = str(target or "")
         if target.startswith("#") and target[1:].isdigit():
             r = self.db.execute("SELECT * FROM machines WHERE ref=?", (int(target[1:]),)).fetchone()
@@ -792,9 +804,7 @@ class HubCore(PeopleMixin):
         found = [r for r in self.db.execute("SELECT * FROM machines WHERE name=? ORDER BY ref", (name,)) if mine(r)]
         if not found:
             old = [r for r in self._revoked_rows() if _was(r).get("name") == name and mine(r)]
-            if old and len({r["owner"] for r in old}) == 1:
-                old = [max(old, key=lambda r: (r["revoked_at"] or "", r["ref"]))]
-            found = old
+            found = sorted(old, key=lambda r: r["ref"])  # several: they are listed, never guessed between
         if not found:
             raise hp.ProtoError("not-found", f"沒有機器 {target}")
         if len(found) > 1:
@@ -830,7 +840,7 @@ class HubCore(PeopleMixin):
             self.db.execute("UPDATE machines SET state='active', approved_at=?, approved_by=? WHERE client_id=?",
                             (self._t(), actor, r["client_id"]))
             self.audit(actor, "machine-approved", self.display(r))
-            self.db.commit()
+            self._commit()
             idle = self.idle_machines(r["person_sub_key"], but=r["ref"]) if r["kind"] == "person" else []
             return {"name": self.display(r), "state": "active", "idle": idle}
 
@@ -848,10 +858,10 @@ class HubCore(PeopleMixin):
                 if not _was(r):
                     self._tombstone(r, reason)
                     self.audit(actor, "machine-tombstoned", name, f"client {hashlib.sha256(r['client_id'].encode('utf-8')).hexdigest()[:10]}")
-                    self.db.commit()
+                    self._commit()
                 return {"name": name, "state": "revoked", "already": True}
             self._revoke_row(r, actor, reason)
-            self.db.commit()
+            self._commit()
             self._cond.notify_all()
             return {"name": name, "state": "revoked", "kind": r["kind"]}
 

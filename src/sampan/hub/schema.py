@@ -186,8 +186,8 @@ def _tombstone_v1(db, row, reason):
 
 
 def revoke_v1(path, name, *, actor="admin", reason="", now=None):
-    """`hub revoke` while the database is still version 1 (the package is upgraded, the hub not yet restarted): exactly
-    what the 0.31 hub does. None when the database turns out not to be version 1 any more (the caller takes the new way)."""
+    """`hub revoke` while the database is still version 1 (the package is upgraded, the hub not yet restarted): writes
+    exactly what the 0.31 hub writes. None when the database turns out not to be version 1 any more (the caller takes the new way)."""
     path = str(path)
     now = now or datetime.now(timezone.utc)
     at = hp.iso(now)
@@ -218,17 +218,20 @@ def revoke_v1(path, name, *, actor="admin", reason="", now=None):
             wanted, owner = bare, owner if slash else None
             r = db.execute("SELECT * FROM machines WHERE name=? AND (? IS NULL OR owner=?)", (wanted, owner, owner)).fetchone()
             if r is None:
-                best = None
-                for row in db.execute("SELECT * FROM machines WHERE state='revoked'").fetchall():
+                old = []
+                for row in db.execute("SELECT * FROM machines WHERE state='revoked' ORDER BY first_seen").fetchall():
                     try:
                         was = json.loads(row["note"] or "").get("was") or {}
                     except (ValueError, AttributeError):
                         was = {}
-                    if was.get("name") == wanted and owner in (None, row["owner"]) and (best is None or (row["revoked_at"] or "") > (best["revoked_at"] or "")):
-                        best = row
-                if best is None:
+                    if was.get("name") == wanted and owner in (None, row["owner"]):
+                        old.append(row)
+                if not old:
                     raise hp.ProtoError("not-found", f"沒有機器 {name}")
-                r = best
+                if len(old) > 1:  # never guessed between; version 1 has no #ref to name one by
+                    which = "、".join(f"{row['name']}（撤銷於 {row['revoked_at']}）" for row in old)
+                    raise hp.ProtoError("bad-request", f"{name} 有不只一台撤銷過的：{which}。升級資料庫後用 #ref 指定")
+                r = old[0]
             if r["state"] == "revoked":
                 if not (r["note"] or "").startswith('{"was"'):
                     _tombstone_v1(db, r, reason)

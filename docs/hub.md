@@ -181,6 +181,6 @@ sampan hub people revoke alice             # 人和所有機器，1 秒內生效
 
 **機器憑證的 `sub`**：和登記時不同只記稽核（`sub-mismatch`），不拒絕；`sub` 是某個登入者的就拒絕（`sub-is-person`）。身分提供者那邊，機器 client 只開 client credentials，其他流程全部關掉。
 
-**升級到 0.32**：先停舊 hub 再起新的。只有 `hub serve` 會把資料庫升到版本 2，升級前自動備份（`hub.db.bak-v1-<時間>`）；舊 hub 還開著資料庫時拒絕啟動。套件升了、hub 還沒重啟的期間，管理指令唯讀，只有 `revoke` 可以寫。曾經有人登記過之後要回到舊版，要還原備份。
+**升級到 0.32**：先停舊 hub 再起新的。只有 `hub serve` 會把資料庫升到版本 2，升級前自動備份（`hub.db.bak-v1-<時間>`）；舊 hub 還開著資料庫時拒絕啟動。套件升了、hub 還沒重啟的期間，管理指令唯讀，只有 `revoke` 可以寫。曾經有人登記過之後要回到舊版，要還原備份：先停 hub，把 `hub.db-wal`、`hub.db-shm` 移走（留著會套到還原的資料庫上），再把備份放回 `hub.db`。
 
 **撤銷後復原**：機器密鑰遺失、hub 網址換了，或身分提供者重建（`sub` 全換）：在 hub 主機 `sampan hub revoke <#ref>`，那台機器重新登記、重新核准。

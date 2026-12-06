@@ -59,12 +59,12 @@ class AuditFileTest(unittest.TestCase):
         f = Path(path).parent / "audit.log"
         f.write_text("x" * MAX_BYTES)
         hub.audit("admin", "probe")
-        hub.db.commit()
+        hub._commit()
         self.assertTrue((Path(path).parent / "audit.log.1").exists())
         self.assertLess(f.stat().st_size, 1000)
         hub.audit_file.path = str(Path(path).parent / "nodir" / "audit.log")
         hub.audit("admin", "probe2")  # no directory: the table row is written, nothing raises
-        hub.db.commit()
+        hub._commit()
         self.assertTrue(hub.audit_file.failed)
         self.assertEqual(hub.audit_log()[0]["action"], "probe2")
 
