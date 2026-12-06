@@ -115,7 +115,7 @@ class HttpTransport:
             return data
         code = data.get("error") if isinstance(data, dict) else None
         if code in hp.ERRORS:
-            raise hp.ProtoError(code, str(data.get("detail") or ""))
+            raise hp.ProtoError(code, str(data.get("detail") or ""), extra=data)
         if status == 401:
             raise hp.ProtoError("unauthorized")
         raise TransportError(f"HTTP {status}")

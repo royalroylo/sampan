@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import hubproto as hp
-from . import remote, service
+from . import login, remote, service
 from .connect import file_problem
 
 DOWN_WARN = timedelta(minutes=10)  # "the hub has been out of reach for N minutes": a warning from here
@@ -33,7 +33,8 @@ SYNC_HINTS = ("Mobile Documents", "Dropbox", "Google Drive", "GoogleDrive", "One
 def uses_hub(cfg):
     """Whether this machine has anything to do with a hub (so doctor says nothing to a person who never set one up)."""
     state = Path(cfg.state_dir)
-    return any(p.exists() for p in (remote.key_path(cfg), remote.credentials_path(cfg), state / "remote.db"))
+    signing = (remote.hub_dir(cfg) / n for n in (login.IDP_FILE, login.LOGIN_FILE))
+    return any(p.exists() for p in (remote.key_path(cfg), remote.credentials_path(cfg), state / "remote.db", *signing))
 
 
 def _dir_problem(path):
@@ -129,10 +130,12 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
     hub = remote.hub_dir(cfg)
     # --- files
     problems, missing = [], []
+    signed_in = login.logged_in(cfg)
     for label, path in (("owner key", remote.key_path(cfg)), ("credentials", remote.credentials_path(cfg))):
-        if not path.exists():
+        if not path.exists() and not (signed_in and label == "credentials"):
             missing.append(f"沒有 {label}（{path}）")
-    for path in (remote.key_path(cfg), remote.credentials_path(cfg), state_dir / "remote.db", state_dir / "actions.log",
+    signing = [hub / n for n in (login.IDP_FILE, login.LOGIN_FILE, login.SECRET_FILE)]
+    for path in (*signing, remote.key_path(cfg), remote.credentials_path(cfg), state_dir / "remote.db", state_dir / "actions.log",
                  state_dir / "connect.lock", state_dir / "log.salt", *(state_dir / n for n in service.LOG_NAMES)):
         if (p := file_problem(path)):
             problems.append(p)
@@ -145,6 +148,7 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
         out.extend(("fail", p, "chmod 600（檔案）／chmod 700（資料夾）") for p in problems)
     elif not missing:
         out.append(("ok", "hub 的憑證、金鑰、資料庫與日誌檔權限正確（檔 600、資料夾 700）", ""))
+    out.extend(login_checks(cfg, now))
     # --- backups
     out.extend(backup_checks(run, (("hub 資料夾", hub), ("remote.db", state_dir / "remote.db")), platform))
     # --- the daemon and its service
@@ -173,11 +177,24 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
     # --- what the hub said
     state = _read_state(state_dir)
     machine_state = state.get("machine_state")
-    if machine_state == "revoked":
+    if machine_state == "person-pending":
+        out.append(("warn", "帳號還在等管理者核准", _code_hint(cfg)))
+    elif machine_state == "consent-required":
+        out.append(("fail", "使用須知要重新同意", "sampan connect consent"))
+    elif machine_state == "login-required":
+        out.append(("fail", "要重新登入", "sampan connect login"))
+    elif machine_state == "config-mismatch":
+        out.append(("fail", "設定與登入不一致", "sampan connect logout 後重新 sampan connect login"))
+    elif machine_state == "key-lost":
+        out.append(("fail", "這台機器的密鑰和 hub 記的不同", login.KEY_LOST_HINT))
+    elif machine_state == "revoked" and signed_in:
+        out.append(("fail", "hub 已撤銷這台機器或你的帳號", "請問 hub 管理者"))
+    elif machine_state == "revoked":
         out.append(("fail", "hub 已撤銷這台機器",
                     "請 hub 管理者核對；要重新登記：換新的 credentials.toml（新的 OAuth client），sampan connect 會自動重新連，再請管理者核准"))
     elif machine_state == "pending":
-        out.append(("warn", "這台機器還在等 hub 核准", f"驗證碼 {_code_text(state.get('verification_code'))}，請管理者比對後核准"))
+        hint = _code_hint(cfg) if signed_in else f"驗證碼 {_code_text(state.get('verification_code'))}，請管理者比對後核准"
+        out.append(("warn", "這台機器還在等 hub 核准", hint))
     elif machine_state == "unsupported":
         out.append(("fail", "hub 和這個 sampan 的協定不相容", "更新 sampan（sampan update），或請管理者確認 hub 的版本"))
     elif machine_state == "active":
@@ -213,6 +230,34 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
         else:
             out.append(("ok", f"時鐘和 hub 只差 {int(gap.total_seconds())} 秒", ""))
     return out
+
+
+def _code_hint(cfg):
+    """The line to send the administrator, computed here."""
+    try:
+        return "把這一行傳給管理者：" + login.code_line(cfg, login.read_login(cfg))
+    except (login.LoginError, ValueError, TypeError, KeyError):
+        return "sampan connect login"
+
+
+def login_checks(cfg, now):
+    """The signed-in way: the files agree, and how long the sign-in still lasts when the provider said."""
+    if not login.logged_in(cfg):
+        if remote.credentials_path(cfg).exists():
+            return [("info", "用 credentials.toml 連 hub（舊方式，之後的版本會移除）", "改用登入：docs/hub.md")]
+        return []
+    if (why := login.problem(cfg)):
+        return [("fail", why, "")]
+    data = login.read_login(cfg)
+    until = hp.parse_time(data.get("refresh_expires")) if data.get("refresh_expires") else None
+    if until is None:
+        return []
+    left = until - now
+    if left <= timedelta(days=1):
+        return [("fail", f"登入快到期或已到期（{data['refresh_expires']}）", "sampan connect login")]
+    if left <= timedelta(days=7):
+        return [("warn", f"登入 {left.days} 天後到期", "sampan connect login")]
+    return [("ok", f"登入到 {data['refresh_expires']}", "")]
 
 
 def expiry_checks(cfg, state, now):

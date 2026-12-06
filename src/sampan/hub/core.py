@@ -297,16 +297,16 @@ class HubCore(PeopleMixin):
         notice = self.current_notice()
         if notice is None:
             raise hp.ProtoError("notice-unavailable")
+        current = {"notice_id": notice["notice_id"], "notice_label": notice["label"], "notice_text": notice["text"]}
         given = payload.get("consent")
         if given is not None:
             agreed = given.get("notice") if isinstance(given, dict) else None
             if agreed != notice["notice_id"]:
                 self.burst(f"consent-mismatch:{self._throttle(p)}", REFUSED_WINDOW, "hub", "consent-mismatch", "", notice["label"])
-                raise hp.ProtoError("consent-mismatch")
+                raise hp.ProtoError("consent-mismatch", extra=current)  # the client has to show the current one
             return agreed
         if row is None or person is None or person["notice_label"] != notice["label"]:  # every new machine shows it itself
-            raise hp.ProtoError("consent-required", extra={"notice_id": notice["notice_id"], "notice_label": notice["label"],
-                                                          "notice_text": notice["text"]})
+            raise hp.ProtoError("consent-required", extra=current)
         return None
 
     def _record_consent(self, p, person, agreed):

@@ -1,0 +1,459 @@
+"""0.32, the client side: configure, the device flow, the usage notice, the daemon's tokens and states."""
+import os
+import tempfile
+import threading
+import tomllib
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from sampan import hubcheck, hubcmd, login, machine, remote
+from sampan import hubproto as hp
+from sampan.connect import TransportError, write_key
+from sampan.hub.auth import StubVerifier
+from sampan.hub.core import HubCore
+from sampan.hub.server import HubServer
+from tests.fakes import FakeRunner
+from tests.helpers import make_env
+from tests.hub_idp import CLIENT, FakeIdp
+
+
+class Ui(login.Ui):
+    """A person at a terminal who answers from a list; time moves when sleeping."""
+
+    def __init__(self, answers=(), *, tty=True, env=None, platform="linux", opener_ok=True):
+        self.lines, self.answers, self.asked, self.slept, self.opened = [], list(answers), [], [], []
+        self.t = 0.0
+
+        def ask(prompt):
+            self.asked.append(prompt)
+            return self.answers.pop(0)
+
+        def sleep(seconds):
+            self.slept.append(seconds)
+            self.t += seconds
+
+        def open_url(url):
+            self.opened.append(url)
+            return opener_ok
+        super().__init__(out=self.lines.append, ask=ask, tty=tty, sleep=sleep, monotonic=lambda: self.t,
+                         clock=lambda: datetime.now(timezone.utc), env=env if env is not None else {}, platform=platform,
+                         open_url=open_url, version="0.32.0")
+
+    @property
+    def text(self):
+        return "\n".join(self.lines)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        root = Path(tempfile.mkdtemp())
+        self.cfg = make_env(root)
+        self.idp = FakeIdp()
+        self.addCleanup(self.idp.close)
+        self.hub = HubCore(root / "hubdata.db")
+        self.addCleanup(self.hub.close)
+        self.server = HubServer(("127.0.0.1", 0), self.hub, StubVerifier(device_client=CLIENT), max_poll_wait=0.2)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.hub.set_public_origin(self.server.url)
+        self.hub.set_notice(None, None)
+        self.dir = remote.hub_dir(self.cfg)
+
+    def configure(self, ui=None, *, hub=None, yes=False, scope=None, client=CLIENT):
+        ui = ui or Ui(["y"])
+        rc = login.configure(self.cfg, ui, hub=hub or self.server.url, issuer=self.idp.url, client_id=client, scope=scope, yes=yes)
+        return rc, ui
+
+    def log_in(self, ui=None, **kw):
+        if not (self.dir / "idp.toml").exists():
+            self.assertEqual(self.configure()[0], 0)
+        ui = ui or Ui(["同意"])
+        return login.log_in(self.cfg, ui, **kw), ui
+
+    def own(self):
+        return machine.load_or_create(self.cfg.path)
+
+    def code(self):
+        return login.machine_code(self.cfg, self.own().id)
+
+    def approve(self):
+        [person] = self.hub.people()
+        [m] = self.hub.machines()
+        self.hub.approve_person(f"#{person['ref']}", person["pcode"], "alice", first_machine=f"#{m['ref']}", machine_code=self.code())
+
+    def files(self):
+        return {p.name: p.read_bytes() for p in self.dir.iterdir() if p.is_file()} if self.dir.exists() else {}
+
+    def read(self, name):
+        return tomllib.loads((self.dir / name).read_text())
+
+
+class ConfigureTest(Case):
+    def test_writes_a_private_file_without_touching_the_network(self):
+        rc, ui = self.configure()
+        self.assertEqual(rc, 0, ui.text)
+        self.assertEqual(os.stat(self.dir / "idp.toml").st_mode & 0o777, 0o600)
+        self.assertEqual(self.read("idp.toml"), {"hub_url": self.server.url, "issuer": self.idp.url, "client_id": CLIENT, "scope": "openid"})
+        self.assertEqual(self.idp.requests, [])
+        self.assertIn(hp.origin(self.server.url), ui.asked[0] + ui.text)
+        self.assertIn("使用須知", ui.text)
+
+    def test_needs_a_yes(self):
+        self.assertEqual(self.configure(Ui(["n"]))[0], 2)
+        self.assertEqual(self.configure(Ui(tty=False))[0], 2)
+        self.assertFalse((self.dir / "idp.toml").exists())
+        self.assertEqual(self.configure(Ui(tty=False), yes=True)[0], 0)
+
+    def test_bad_values_are_refused(self):
+        for kw in ({"hub": "http://hub.example.com"}, {"hub": "https://u@hub.example.com"}, {"client": ""}, {"client": "a\nb"}):
+            self.assertEqual(self.configure(**kw)[0], 2, kw)
+        self.assertFalse((self.dir / "idp.toml").exists())
+
+    def test_once_logged_in_nothing_changes_without_logging_out(self):
+        self.assertEqual(self.log_in()[0], 0)
+        before = self.files()
+        for kw in ({"hub": "https://hub.example.com"}, {"scope": "openid offline_access"}, {"client": "other"}):
+            rc, ui = self.configure(**kw)
+            self.assertEqual(rc, 2, kw)
+            self.assertIn("logout", ui.text)
+            ui = Ui(["y"])
+            self.assertEqual(login.log_in(self.cfg, ui, hub=kw.get("hub", self.server.url), issuer=self.idp.url,
+                                          client_id=kw.get("client", CLIENT), scope=kw.get("scope")), 2, kw)
+        self.assertEqual(self.files(), before)
+        rc, ui = self.configure(Ui())  # the same values again: nothing to do, nothing asked
+        self.assertEqual((rc, ui.asked, self.files()), (0, [], before))
+        self.assertEqual(login.logout(self.cfg, Ui()), 0)
+        self.assertEqual(self.configure(hub="https://hub.example.com")[0], 0)
+
+    def test_login_with_flags_asks_the_same_question(self):
+        ui = Ui(["n"])
+        self.assertEqual(login.log_in(self.cfg, ui, hub=self.server.url, issuer=self.idp.url, client_id=CLIENT), 2)
+        ui = Ui(tty=False)
+        self.assertEqual(login.log_in(self.cfg, ui, hub=self.server.url, issuer=self.idp.url, client_id=CLIENT), 2)
+        self.assertEqual((self.files(), self.idp.requests), ({}, []))
+
+    def test_login_without_configure_says_to_configure(self):
+        ui = Ui()
+        self.assertEqual(login.log_in(self.cfg, ui), 2)
+        self.assertIn("configure", ui.text)
+
+
+class DeviceFlowTest(Case):
+    def test_success_with_pending_and_slow_down(self):
+        self.idp.script = ["pending", "slow_down", "500", "pending"]
+        rc, ui = self.log_in()
+        self.assertEqual(rc, 0, ui.text)
+        self.assertEqual(ui.slept, [5, 5, 10, 10, 10])
+        data = self.read("login.toml")
+        self.assertEqual((data["hub_url"], data["issuer"], data["client_id"]), (self.server.url, self.idp.url, CLIENT))
+        self.assertEqual(data["token_endpoint"], self.idp.url + "/token")
+        self.assertTrue(data["login_id"] and data["refresh_token"] and data["refresh_expires"])
+        self.assertNotIn("access_token", data)
+        self.assertEqual(data["account_label"], "alice")
+        for name in ("login.toml", "machine.secret"):
+            self.assertEqual(os.stat(self.dir / name).st_mode & 0o777, 0o600)
+        self.assertTrue(all(agent.startswith("sampan-connect/") for _, _, agent in self.idp.requests))
+        self.assertIn("已登入為：alice", ui.text)
+        line = f"hub：{hp.origin(self.server.url)}　機器：{self.own().name}　機器驗證碼：{self.code()}"
+        self.assertIn(line, ui.text)
+        self.assertEqual(self.code(), self.hub.expected_code("#" + str(self.hub.machines()[0]["ref"])))
+        self.assertIn(self.hub.people()[0]["pcode"], ui.text)
+        for secret in (data["refresh_token"], "stub.", login.bound(self.cfg, data["hub_url"])):
+            self.assertNotIn(secret, ui.text)
+
+    def test_denied_and_expired_leave_nothing(self):
+        for step in ("access_denied", "expired_token"):
+            self.idp.script = [step]
+            rc, ui = self.log_in()
+            self.assertEqual(rc, 2)
+            self.assertIn(step, ui.text)
+        self.idp.script = ["pending"] * 100
+        self.assertEqual(self.log_in()[0], 2)  # the time the code lives
+        self.assertFalse((self.dir / "login.toml").exists())
+
+    def test_ctrl_c_leaves_nothing(self):
+        self.configure()
+        ui = Ui()
+
+        def interrupt(seconds):
+            raise KeyboardInterrupt
+        ui.sleep = interrupt
+        self.assertEqual(login.log_in(self.cfg, ui), 130)
+        self.assertEqual(sorted(n for n in self.files() if n.startswith("login.toml")), [])
+
+    def test_the_metadata_has_to_agree(self):
+        self.configure()
+        for override in ({"issuer": "https://other.example.com"}, {"token_endpoint": "http://idp.example.com/token"},
+                         {"device_authorization_endpoint": None}):
+            self.idp.meta_override = override
+            ui = Ui()
+            self.assertEqual(login.log_in(self.cfg, ui), 2, override)
+        self.assertIn("device flow", ui.text)
+        self.assertFalse((self.dir / "login.toml").exists())
+
+    def test_the_browser_opens_only_where_there_is_one(self):
+        for env, platform, opens in (({}, "darwin", True), ({}, "linux", False), ({"DISPLAY": ":0"}, "linux", True),
+                                     ({"SSH_TTY": "/dev/x"}, "darwin", False), ({"SSH_CONNECTION": "a", "DISPLAY": ":0"}, "linux", False)):
+            self.assertEqual(login.can_open(Ui(env=env, platform=platform)), opens, (env, platform))
+        self.assertFalse(login.can_open(Ui(tty=False, platform="darwin")))
+        rc, ui = self.log_in(Ui(["同意"], platform="darwin"))
+        self.assertEqual(ui.opened, [self.idp.url + "/activate?c=ABCD-EFGH"])
+        self.assertIn("已在瀏覽器開啟", ui.text)
+        self.assertIn("ABCD-EFGH", ui.text)
+        self.assertNotIn("不要輸入", ui.text)
+
+    def test_a_browser_that_will_not_open_prints_the_whole_screen(self):
+        rc, ui = self.log_in(Ui(["同意"], platform="darwin", opener_ok=False))
+        self.assertEqual(rc, 0)
+        self.assertIn(self.idp.url + "/activate", ui.text)
+        self.assertIn("不要輸入", ui.text)
+        login.logout(self.cfg, Ui())
+        rc, ui = self.log_in(Ui(["同意"], platform="darwin"), browser=False)
+        self.assertEqual(ui.opened, [])
+
+
+class NoticeTest(Case):
+    def test_only_the_exact_words_agree(self):
+        for answer in ("yes", "同意 ", "i agree", ""):
+            rc, ui = self.log_in(Ui([answer]))
+            self.assertEqual(rc, 2, repr(answer))
+            self.assertEqual(self.hub.people(), [])
+            self.assertIn("connect consent", ui.text)
+        self.assertEqual(login.consent(self.cfg, Ui(["I agree"])), 0)
+        self.assertEqual(len(self.hub.people()), 1)
+        self.assertEqual(self.read("login.toml")["notice"], self.hub.current_notice()["notice_id"])
+
+    def test_needs_a_terminal(self):
+        self.configure()
+        ui = Ui(tty=False)
+        self.assertEqual(login.log_in(self.cfg, ui), 2)
+        self.assertEqual((self.hub.people(), ui.asked), ([], []))
+
+    def test_a_notice_that_a_terminal_would_change_is_not_shown(self):
+        for bad in ("a\x1b[2Jb", "a\\b", "a\tb", "x" * 9000):
+            self.assertIsNone(login.checked_notice(bad))
+        self.assertEqual(login.checked_notice("第一行\n　x".replace("　", "")), "第一行\nx")
+
+    def test_a_new_version_halts_the_daemon_until_consent(self):
+        self.log_in()
+        self.approve()
+        conn, store = self.daemon()
+        conn.tick()
+        self.assertEqual(conn.state, "active")
+        path = Path(tempfile.mkdtemp()) / "n.txt"
+        path.write_text("v2 words\n")
+        self.hub.set_notice(str(path), "v2")
+        conn.tick()
+        conn.tick()
+        self.assertEqual(conn.state, "consent-required")
+        before = len(self.hub.audit_log(limit=1000))
+        conn.tick()
+        self.assertEqual(len(self.hub.audit_log(limit=1000)), before)
+        old = self.code()
+        ui = Ui(["同意"])
+        self.assertEqual(login.consent(self.cfg, ui), 0)
+        self.assertIn("v2 words", ui.text)
+        self.assertNotEqual(self.code(), old)
+        self.assertIn(self.code(), ui.text)
+        fresh = self.watcher_result
+        self.assertIsNotNone(fresh())
+        store.close()
+
+    def test_a_new_label_for_the_same_words_still_wakes_the_daemon(self):
+        self.log_in()
+        self.approve()
+        conn, store = self.daemon()
+        path = Path(tempfile.mkdtemp()) / "n.txt"
+        path.write_text(hp.default_notice())
+        self.hub.set_notice(str(path), "v2")
+        conn.tick()
+        self.assertEqual(conn.state, "consent-required")
+        stop = threading.Event()
+        asked = []
+        self.hub.fetch, real = (lambda *a, **k: asked.append(1)), self.hub.fetch
+        hubcmd.run_loop(self.cfg, FakeRunner(), conn, store, stop=stop, once=True)
+        self.hub.fetch = real
+        self.assertEqual(asked, [])
+        self.assertEqual(login.consent(self.cfg, Ui(["同意"])), 0)
+        self.assertIsNotNone(self.watcher_result())
+        store.close()
+
+    def daemon(self):
+        write_key_once(self.cfg)
+        store = remote.open_store(self.cfg)
+        self.watcher_result = hubcmd.credentials_watcher(self.cfg, lambda: datetime.now(timezone.utc), "0.32.0")
+        conn, problem = hubcmd.build_connector(self.cfg, FakeRunner(), store, version="0.32.0", status_fn=lambda: [])
+        self.assertIsNone(problem)
+        return conn, store
+
+
+def write_key_once(cfg):
+    path = remote.key_path(cfg)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not path.exists():
+        write_key(path)
+
+
+class DaemonTest(NoticeTest.__bases__[0]):
+    daemon = NoticeTest.daemon
+
+    def setUp(self):
+        super().setUp()
+        self.log_in()
+
+    def source(self):
+        return login.RefreshTokenSource(self.cfg, clock=lambda: datetime.now(timezone.utc), version="0.32.0")
+
+    def test_the_states_of_a_person_machine(self):
+        conn, store = self.daemon()
+        conn.tick()
+        self.assertEqual(conn.state, "person-pending")
+        self.assertEqual(store.get("verification_code"), self.code())
+        self.approve()
+        conn.tick()
+        self.assertEqual(conn.state, "active")
+        self.assertEqual(store.get("owner"), self.hub.people()[0]["owner"])
+        store.close()
+
+    def test_a_rotated_refresh_token_is_stored_and_does_not_restart_the_daemon(self):
+        conn, store = self.daemon()
+        first = self.read("login.toml")["refresh_token"]
+        conn.tick()
+        self.assertNotEqual(self.read("login.toml")["refresh_token"], first)
+        self.assertEqual(os.stat(self.dir / "login.toml").st_mode & 0o777, 0o600)
+        self.assertIsNone(self.watcher_result())
+        store.close()
+
+    def test_a_login_made_meanwhile_is_never_overwritten(self):
+        source = self.source()
+        old = self.read("login.toml")
+        real = login.token_request
+
+        def meanwhile(*a, **kw):
+            answer = real(*a, **kw)
+            login._write_private(self.dir / "login.toml", login._toml({**old, "login_id": "newer", "refresh_token": "the-new-one"}))
+            self.idp.refresh_tokens.add("the-new-one")
+            login.token_request = real
+            return answer
+        login.token_request = meanwhile
+        self.addCleanup(setattr, login, "token_request", real)
+        with self.assertRaises(TransportError):
+            source()  # what came back belongs to the old sign-in
+        self.assertEqual((self.read("login.toml")["login_id"], self.read("login.toml")["refresh_token"]), ("newer", "the-new-one"))
+        self.assertTrue(source())  # the next pass uses the new one
+        self.assertEqual(self.read("login.toml")["login_id"], "newer")
+
+    def test_invalid_grant_means_log_in_again_and_a_server_error_does_not(self):
+        conn, store = self.daemon()
+        self.idp.refresh_mode = "500"
+        out = conn.tick()
+        self.assertIn("error", out)
+        self.assertNotEqual(conn.state, "login-required")
+        self.idp.refresh_mode = "invalid_grant"
+        conn.tick()
+        self.assertEqual(conn.state, "login-required")
+        asked = len(self.idp.requests)
+        conn.tick()
+        self.assertEqual(len(self.idp.requests), asked)
+        store.close()
+
+    def test_files_that_disagree_send_nothing(self):
+        conn, store = self.daemon()
+        text = (self.dir / "login.toml").read_text().replace(self.server.url, "https://hub.example.com")
+        (self.dir / "login.toml").write_text(text)
+        asked = len(self.idp.requests)
+        conn.tick()
+        self.assertEqual(conn.state, "config-mismatch")
+        self.assertEqual((len(self.idp.requests), self.hub.machines()[0]["last_seen"] is not None), (asked, True))
+        self.assertIn("不一致", login.problem(self.cfg))
+        store.close()
+
+    def test_two_kinds_of_credentials_are_refused(self):
+        write_key_once(self.cfg)
+        (self.dir / "credentials.toml").write_text('hub_url="https://h"\ntoken_url="https://t"\nclient_id="a"\nclient_secret="b"\n')
+        os.chmod(self.dir / "credentials.toml", 0o600)
+        store = remote.open_store(self.cfg)
+        conn, problem = hubcmd.build_connector(self.cfg, FakeRunner(), store)
+        store.close()
+        self.assertIsNone(conn)
+        self.assertIn("credentials.toml", problem)
+        titles = [c[1] for c in self.checks()]
+        self.assertTrue(any("同時" in t for t in titles), titles)
+
+    def checks(self):
+        return hubcheck.client_checks(self.cfg, FakeRunner(), now=datetime.now(timezone.utc), platform="linux", sampan_path="/x/sampan")
+
+    def test_doctor_speaks_of_expiry_and_never_of_secrets(self):
+        data = self.read("login.toml")
+        soon = hp.iso(datetime.now(timezone.utc) + timedelta(hours=5))
+        login.write_login(self.cfg, {**data, "refresh_expires": soon})
+        checks = self.checks()
+        self.assertTrue(any(level == "fail" and "登入" in title for level, title, _ in checks), checks)
+        key = login.bound(self.cfg, data["hub_url"])
+        os.chmod(self.dir / "machine.secret", 0o644)
+        self.assertTrue(any(level == "fail" and "machine.secret" in title for level, title, _ in self.checks()))
+        text = str(self.checks())
+        for secret in (data["refresh_token"], key):
+            self.assertNotIn(secret, text)
+
+    def test_logout_revokes_and_keeps_the_machine_secret(self):
+        token = self.read("login.toml")["refresh_token"]
+        secret = (self.dir / "machine.secret").read_bytes()
+        self.assertEqual(login.logout(self.cfg, Ui()), 0)
+        self.assertEqual(self.idp.revoked, [token])
+        self.assertFalse((self.dir / "login.toml").exists())
+        self.assertEqual(self.log_in()[0], 0)
+        self.assertEqual((self.dir / "machine.secret").read_bytes(), secret)
+        self.assertEqual(self.code(), self.hub.expected_code("#" + str(self.hub.machines()[0]["ref"])))  # shown again
+
+    def test_a_lost_secret_says_what_to_do(self):
+        self.approve()
+        login.logout(self.cfg, Ui())
+        os.unlink(self.dir / "machine.secret")
+        rc, ui = self.log_in()
+        self.assertEqual(rc, 2)
+        self.assertIn("hub 網址", ui.text)
+        self.assertIn("hub revoke", ui.text)
+
+
+class OwnerGuardTest(unittest.TestCase):
+    def pair(self):
+        from tests.test_connect import two_nodes
+        hub, clock, a, b = two_nodes()
+        self.addCleanup(hub.close)
+        b.conn.tick()
+        a.send("desktop")
+        a.conn.tick()
+        from tests.hub_helpers import principal
+        [item] = hub.fetch(principal("desktop"))
+        return hub, b, item
+
+    def test_an_envelope_of_another_owner_is_refused_after_one_more_hello(self):
+        hub, b, item = self.pair()
+        self.assertEqual(b.store.get("owner"), "self")
+        for owner in ("o-other", None):
+            item = {**item, "id": hp.new_id(), "stamp": {**item["stamp"], "owner": owner}}
+            b.transport.extra_poll = [item]
+            self.assertEqual(b.conn.pull()["rejected"], 0)
+            self.assertTrue(b.conn.hello_due())
+            b.conn.hello()
+            b.transport.extra_poll = [item]
+            self.assertEqual(b.conn.pull()["rejected"], 1)
+        self.assertEqual(b.delivered, [])
+        self.assertTrue(any("owner-mismatch" in line for line in b.logs))
+
+    def test_the_owner_follows_each_hello_and_an_older_hub_without_one_is_not_checked(self):
+        hub, b, item = self.pair()
+        b.store.put("owner", "o-stale")
+        b.transport.extra_poll = [item]
+        b.conn.pull()
+        b.conn.tick()
+        self.assertEqual(b.store.get("owner"), "self")
+        b.store.put("owner", "")
+        b.transport.extra_poll = [item]
+        self.assertEqual(b.conn.pull()["taken"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

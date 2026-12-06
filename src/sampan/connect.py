@@ -19,6 +19,8 @@ SLOW_FLOOR = 30
 HELLO_EVERY = 60  # seconds between two hellos (they carry what the machine publishes and its busy/idle)
 KEY_FILE = "owner.key"
 KEY_KID = "k1"
+HALT_TEXT = {"consent-required": "使用須知要重新同意：sampan connect consent", "login-required": "要重新登入：sampan connect login",
+             "config-mismatch": "設定與登入不一致：sampan connect logout 後重新 login"}
 
 
 class TransportError(Exception):
@@ -90,13 +92,22 @@ def file_problem(path):
 
 
 class Connector:
-    def __init__(self, store, transport, hooks, *, machine_id, machine_name, version, keys, kid=KEY_KID, clock, key_path=None):
+    STATES = ("unknown", "pending", "active", "revoked", "unsupported", "person-pending", "consent-required", "login-required",
+              "config-mismatch", "key-lost")
+    HALTED = ("consent-required", "login-required", "config-mismatch")  # nothing is asked again until a person acts
+
+    def __init__(self, store, transport, hooks, *, machine_id, machine_name, version, keys, kid=KEY_KID, clock, key_path=None,
+                 local_code=None):
         self.store, self.transport, self.hooks = store, transport, hooks
         self.machine_id, self.machine_name, self.version = machine_id, machine_name, version
         self.keys, self.kid, self.clock = keys, kid, clock
         self.key_path, self._use_cache, self._key_problem = key_path, {}, None
         self._key_sig = self._key_file_sig()
-        self.state = store.get("machine_state", "unknown")  # unknown | pending | active | revoked | unsupported
+        self.state = store.get("machine_state", "unknown")  # one of STATES
+        if self.state in self.HALTED:
+            self.state = "unknown"  # a restart asks once more
+        self.local_code = local_code  # a signed-in machine computes its own verification code; None: the hub's is shown
+        self._suspects = set()  # envelopes of another owner, waiting for one more hello before they are refused
         self.code = store.get("verification_code", "")
         self._last_hello = None
         self._last_refusal = ""
@@ -109,6 +120,7 @@ class Connector:
         self._last_refusal = ""
         self.state = "unknown"
         self.store.put("machine_state", "unknown")
+        self.store.put("owner", "")
         self.hooks.log("憑證檔變了：用新的憑證重新連 hub")
 
     def _ok(self):
@@ -182,10 +194,7 @@ class Connector:
         try:
             resp = self.transport.hello(payload)
         except hp.ProtoError as e:
-            if e.code == "revoked":
-                self._set_state("revoked")
-            elif e.code == "upgrade-required":
-                self._set_state("unsupported")
+            self._refused_as(e.code)
             line = f"hello 被拒：{e.message}"
             if line != self._last_refusal:  # the same refusal every retry is one line, not one per retry
                 self.hooks.log(line)
@@ -201,13 +210,13 @@ class Connector:
             raise hp.ProtoError("upgrade-required", "hub 的協定版本不相容")
         if not resp.get("require_sig", True):
             self.hooks.log("hub 說不用簽章：忽略（簽章不能被降級）")
-        self.code = resp.get("code", "")
+        self.code = self.local_code() if self.local_code else resp.get("code", "")
         self.store.put("verification_code", self.code)
+        if resp.get("state") == "active":  # on every active hello: approval changes the owner; an older hub sends none
+            self.store.put("owner", str(resp.get("owner") or ""))
         self._set_state(resp.get("state", "pending"))
         self._last_hello = self.clock()
         return resp
-
-    STATES = ("unknown", "pending", "active", "revoked", "unsupported")
 
     def _set_state(self, state):
         if state not in self.STATES:  # what the hub says is printed and stored: only the known words
@@ -216,6 +225,14 @@ class Connector:
             self.hooks.log(f"機器狀態：{self.state} → {state}")
         self.state = state
         self.store.put("machine_state", state)
+
+    def _refused_as(self, code):
+        state = {"revoked": "revoked", "upgrade-required": "unsupported", "consent-required": "consent-required",
+                 "consent-mismatch": "consent-required", "machine-key-lost": "key-lost", "person-pending": "person-pending"}.get(code)
+        if state:
+            if state == "consent-required" and self.state != state:
+                self.hooks.log("使用須知要重新同意：執行 sampan connect consent")
+            self._set_state(state)
 
     def hello_due(self):
         return self._last_hello is None or (self.clock() - self._last_hello).total_seconds() >= HELLO_EVERY
@@ -247,8 +264,8 @@ class Connector:
                     if e.code in ("pending-approval", "unauthorized"):
                         break
                     continue
-                if e.code == "revoked":  # this machine, not the envelope: keep everything for when it is approved again
-                    self._set_state("revoked")
+                if e.code in ("revoked", "consent-required", "person-pending"):  # this machine, not the envelope: keep it
+                    self._refused_as(e.code)
                     self.store.outbox_retry(env_id, e.message, floor=SLOW_FLOOR)
                     retried += 1
                     break
@@ -294,6 +311,9 @@ class Connector:
             return None if env.get("phase") in HUB_PHASES and hp.is_id(env.get("ref")) else "bad-envelope"
         if env.get("kind") not in hp.KINDS or not stamp.get("sender_machine"):
             return "bad-envelope"
+        owner = self.store.get("owner", "")
+        if owner and stamp.get("owner") != owner:  # a guard, not the boundary: the hub stamps it
+            return "owner-mismatch"
         reason = hp.verify_reason(env, self.keys, stamp["sender_machine"])  # None, "unknown-kid" or "bad-signature"
         if reason is None:
             from . import keyring
@@ -314,6 +334,10 @@ class Connector:
                 repeats += 1
                 continue
             problem = self._check_inbound(env)
+            if problem == "owner-mismatch" and env_id not in self._suspects:
+                self._suspects.add(env_id)  # our owner may be what is out of date: ask the hub, then judge
+                self._last_hello = None
+                continue
             if problem is not None:
                 rejected.append((env_id, problem))
                 self.hooks.log(f"拒收信封 {env_id[:8]}：{problem}")
@@ -356,6 +380,8 @@ class Connector:
         A pass that got any answer from the hub (a refusal too) counts as reachable; only a network failure is "down"."""
         out = {"state": self.state}
         self.reload_keys()
+        if self._halted(out):
+            return out
         if self.hello_due() or self.state != "active":
             try:
                 self.hello()
@@ -364,6 +390,8 @@ class Connector:
                 out["state"], out["error"] = self.state, e.message
                 return out
             except TransportError as e:
+                if self._halted(out):
+                    return out
                 self._down()
                 out["error"] = f"hub 連不上：{e}"
                 return out
@@ -378,14 +406,26 @@ class Connector:
             out["pull"] = self.pull(wait)
             self._ok()
         except TransportError as e:
+            if self._halted(out):
+                return out
             self._down()
             out["error"] = f"hub 連不上：{e}"
         except hp.ProtoError as e:
             self._ok()
-            if e.code == "revoked":
-                self._set_state("revoked")
+            self._refused_as(e.code)
             out["error"] = e.message
         return out
+
+    def _halted(self, out):
+        """Whether a person has to act before anything is sent (the sign-in says so, or the hub asked for consent)."""
+        token = getattr(self.transport, "token", None)
+        state = getattr(token, "halted", None)
+        if state:
+            self._set_state(state)
+        if self.state not in self.HALTED:
+            return False
+        out["state"], out["error"] = self.state, HALT_TEXT[self.state]
+        return True
 
     def _refresh_peers(self, out):
         """The owner's other machines and what they publish, kept for `machine/session` addressing (with each hello)."""

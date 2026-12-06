@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import actionlog, machine, remote
+from . import actionlog, login, machine, remote
 from . import hubproto as hp
 from .connect import KEY_KID, Connector, TransportError, file_problem, load_keys, write_key
 from .hubhttp import load_credentials, transport_from_credentials
@@ -428,7 +428,10 @@ def build_connector(cfg, run, store, *, clock=_utcnow, transport=None, version=N
     """(Connector, None), or (None, why not): credentials, keys and machine id are all there."""
     version = version or current_version()
     creds = None
-    if transport is None:
+    signed_in = login.logged_in(cfg)
+    if signed_in and (problem := login.problem(cfg)) and "不一致" not in problem:  # a mismatch halts the daemon, see run_loop
+        return None, problem
+    if transport is None and not signed_in:
         try:
             creds = load_credentials(remote.credentials_path(cfg))
         except (ValueError, OSError) as e:
@@ -445,19 +448,22 @@ def build_connector(cfg, run, store, *, clock=_utcnow, transport=None, version=N
     if not own.id:
         return None, "讀不到或寫不了 machine.toml，沒有機器 id"
     try:
-        transport = transport or transport_from_credentials(creds, clock=clock, version=version)
-    except ValueError as e:
-        return None, f"credentials.toml 的網址不能用：{e}"
+        if transport is None:
+            transport = (login.transport(cfg, clock=clock, version=version) if signed_in
+                         else transport_from_credentials(creds, clock=clock, version=version))
+    except (ValueError, login.LoginError) as e:
+        return None, f"{'login.toml' if signed_in else 'credentials.toml'} 的內容不能用：{e}"
 
     def log(line):
         actionlog.append(cfg, "hub", [line])
     hooks = remote.make_hooks(cfg, run, store, log=log, now_fn=clock, **({"status_fn": status_fn} if status_fn else {}))
     return Connector(store, transport, hooks, machine_id=own.id, machine_name=own.name, version=version, keys=keys,
-                     kid=KEY_KID if KEY_KID in keys else sorted(keys)[0], clock=clock, key_path=remote.key_path(cfg)), None
+                     kid=KEY_KID if KEY_KID in keys else sorted(keys)[0], clock=clock, key_path=remote.key_path(cfg),
+                     local_code=(lambda: login.machine_code(cfg, own.id)) if signed_in else None), None
 
 
 BACKOFF = {  # machine state → (first wait, longest wait) in seconds between two passes that did not get anywhere
-    "active": (2, 60), "pending": (15, 60), "unknown": (15, 60), "unsupported": (300, 1800), "revoked": (600, 3600)}
+    "active": (2, 60), "pending": (15, 60), "person-pending": (15, 60), "key-lost": (600, 3600), "unknown": (15, 60), "unsupported": (300, 1800), "revoked": (600, 3600)}
 JITTER = 0.2  # each wait is moved by up to ±20%, so machines that lost the hub together do not come back together
 CREDS_CHECK_EVERY = 5  # seconds: how often a long wait looks at whether credentials.toml changed
 
@@ -469,19 +475,21 @@ def retry_delay(state, failures, rng=random.random):
 
 
 def credentials_watcher(cfg, clock, version):
-    """() -> a new transport when credentials.toml changed since the last call (and loads), else None. The first call only
-    notes the file as it is: the transport the daemon started with already came from it."""
+    """() -> a new transport when the credentials or the sign-in changed since the last call (and load), else None. The
+    first call only notes things as they are: the transport the daemon started with already came from them. A refresh
+    token the daemon rotated itself is no change."""
     path = remote.credentials_path(cfg)
-    seen = {"sig": None}
 
     def sig():
+        if login.logged_in(cfg):
+            return ("login", login.signature(cfg))
         try:
             st = os.stat(path)
         except OSError:
             return None
         return (st.st_mtime_ns, st.st_ino, st.st_size)
 
-    seen["sig"] = sig()
+    seen = {"sig": sig()}
 
     def changed():
         now = sig()
@@ -489,11 +497,13 @@ def credentials_watcher(cfg, clock, version):
             return None
         seen["sig"] = now
         try:
+            if now[0] == "login":
+                return login.transport(cfg, clock=clock, version=version)
             creds = load_credentials(path)
             if isinstance(creds, str):  # half written, or too open: wait for the next change rather than log it every time
                 return None
             return transport_from_credentials(creds, clock=clock, version=version)
-        except (ValueError, OSError):  # a bad url, not UTF-8: keep talking through the transport we have
+        except (ValueError, OSError, TypeError, KeyError, login.LoginError):  # keep talking through what we have
             return None
     return changed
 
@@ -548,7 +558,8 @@ def run_loop(cfg, run, conn, store, *, stop, once=False, wait=IDLE_WAIT, sleep=t
             if conn.state == "active" and store.outbox_due():  # only what is due: a message waiting for its retry is not
                 if conn.send_outbox()["sent"]:
                     pace.poke()
-            remote.process_cancels(store, conn.transport)
+            if conn.state not in conn.HALTED:
+                remote.process_cancels(store, conn.transport)
         except TransportError as e:
             out["error"] = f"hub 連不上：{e}"
         except Exception as e:  # noqa: BLE001  the daemon must not die of one bad pass; the reason goes to the log
