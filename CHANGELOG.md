@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 
 Upgrading a hub host: stop the old hub, upgrade, start it. `hub serve` migrates `hub.db` to version 2 after a backup. Clients need nothing; machine credentials keep working (now "the old way", to be removed later).
 
+### Known limits (0.32.0, for 0.32.1)
+- `sampan connect login` that ends without consent (declined, or no terminal) exits 2 while the account stays signed in; the machine is not registered and the daemon waits (`sampan connect consent`, or `logout`).
+- A sign-in again after `logout`, and `sampan connect consent`, make the hub audit one `consent-mismatch` line (the client asks for the notice by sending an empty consent). It does not mean the notice was tampered with.
+- `doctor` and `status` do not say "hub answers 401: it may not support sign-in yet"; only `login` does.
+
 ### Added
 - Signing in to a hub as a person: `sampan connect configure / login / consent / logout` (OAuth device flow with OIDC discovery). Hub side: `hub serve --device-client --roles-claim --require-role --public-url`, a usage notice people must agree to (`--notice-file`, `--notice-version`, `--notice-edit`), `sampan hub people [approve|revoke]`, per-machine secrets and verification codes, and a person drill (`scripts/hub-drill/person.sh`).
 - Limits per owner (machines, daily messages and bytes, mailbox total, connections at once). They apply as soon as the hub is upgraded.

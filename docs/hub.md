@@ -25,6 +25,7 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
    - `configure` 不連網，只記下三個值；會請你確認 hub 的網域。
    - `login` 開瀏覽器（SSH 或沒有圖形介面時改印網址與驗證碼）；`--open`／`--no-open` 可強制。畫面上的驗證碼只有**你自己剛執行**這個指令時才輸入。
    - 第一次會顯示 hub 的使用須知，讀完輸入「同意」（或 `I agree`）才會登記。沒有旗標可以代為同意。
+   - **沒有同意或不是在互動終端機**：`sampan connect login` 回結束碼 2，但**帳號已經登入**（`login.toml` 已存）；這台機器還沒登記，常駐程式會停在等同意。要用就在終端機執行 `sampan connect consent`；不要用就 `sampan connect logout`。
    - 最後印一行「hub：…　機器：…　機器驗證碼：…」。**把這一行用文字傳給管理者**；網域不是管理者告訴你的那個就不要繼續。
    - 須知改版：常駐程式停下來等你，執行 `sampan connect consent`。登入過期或被停用：`sampan connect login`。登出：`sampan connect logout`。
    - 檔案在 `~/.config/sampan/hub/`（600）：`idp.toml`、`login.toml`（refresh token）、`machine.secret`（這台機器的密鑰，只產生一次、不要複製到別台）。

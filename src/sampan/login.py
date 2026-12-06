@@ -7,6 +7,7 @@ Nothing here prints a token or the secret.
 """
 import base64
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -33,6 +34,8 @@ DEFAULT_SCOPE = "openid"
 MUST_AGREE = ("hub_url", "issuer", "client_id")  # idp.toml and login.toml may not differ in these
 AGREE_WORDS = ("同意", "I agree")
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+MAX_LIFE = 1800  # seconds a device code is waited for, whatever the identity provider says
+MAX_INTERVAL = 60  # seconds between two polls
 CONSENT_HINT = "要完成同意請執行 sampan connect consent"
 KEY_LOST_HINT = ("這台機器的密鑰和 hub 記的不同（密鑰遺失，或 hub 網址已變：請確認網址是管理者給你的那個）。"
                  "請管理者執行 sampan hub revoke <這台機器> 後重新 sampan connect login。")
@@ -109,7 +112,9 @@ def _write_private(path, data):
 
 def _toml(values):
     # a JSON string is a TOML basic string (control characters are refused before anything gets here)
-    return "".join(f"{k} = {json.dumps(str(v), ensure_ascii=False)}\n" for k, v in values.items() if v is not None).encode("utf-8")
+    # json leaves U+007F as it is, and TOML does not allow it in a string: escaped here
+    return "".join(f"{k} = {json.dumps(str(v), ensure_ascii=False).replace(chr(127), chr(92) + 'u007f')}\n"
+                   for k, v in values.items() if v is not None).encode("utf-8")
 
 
 @contextlib.contextmanager
@@ -150,8 +155,15 @@ def secret(cfg, *, create=False):
                 fh.write(os.urandom(SECRET_BYTES))
                 fh.flush()
                 os.fsync(fh.fileno())
-            with contextlib.suppress(FileExistsError):
+            try:
                 os.link(temp, path)  # fails when it exists: a secret is never replaced
+            except FileExistsError:
+                pass
+            except OSError as e:
+                if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS):
+                    raise LoginError(f"沒辦法建立機器密鑰（{path}）：{e.strerror or type(e).__name__}") from None
+                if not path.exists():  # a file system without hard links: rename instead (the lock of a login covers the gap)
+                    os.replace(temp, path)
         finally:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temp)
@@ -185,6 +197,10 @@ def code_line(cfg, data):
             f"機器驗證碼：{machine_code(cfg, own.id, data)}")
 
 
+class Mismatch(str):
+    """The reason idp.toml and login.toml disagree: a string, but recognisable as that reason by its type."""
+
+
 def mismatch(cfg, data=None):
     """Why login.toml and idp.toml cannot both be right, or None. Nothing is sent while they disagree."""
     data = data or read_login(cfg)
@@ -192,7 +208,7 @@ def mismatch(cfg, data=None):
         return None
     idp = read_idp(cfg) or {}
     if any(idp.get(k) != data.get(k) for k in MUST_AGREE):
-        return "設定與登入不一致（idp.toml 與 login.toml 不同）：請 sampan connect logout 後重新 sampan connect login"
+        return Mismatch("設定與登入不一致（idp.toml 與 login.toml 不同）：請 sampan connect logout 後重新 sampan connect login")
     return None
 
 
@@ -347,6 +363,15 @@ def _open(ui, url):
         return False
 
 
+def _page(url, what):
+    """A page the person is sent to: https (or loopback), and no `user@` in front of the host (it would make another
+    domain look like the one in the address)."""
+    url = check_url(str(url), what=what)
+    if "@" in urllib.parse.urlsplit(url).netloc:
+        raise ValueError(f"{what} 的網址含 @，看起來像偽裝的網域：不開啟")
+    return url
+
+
 def device_flow(ui, endpoints, client_id, scope, *, browser=None):
     """RFC 8628: show the code, then ask until the person finished, refused, or the code ran out."""
     status, data = token_request(endpoints["device_authorization_endpoint"], {"client_id": client_id, "scope": scope},
@@ -354,20 +379,21 @@ def device_flow(ui, endpoints, client_id, scope, *, browser=None):
     if status != 200 or not all(data.get(k) for k in ("device_code", "user_code", "verification_uri")):
         raise LoginError(f"身分提供者拒絕開始登入（{data.get('error') or f'HTTP {status}'}）")
     try:
-        page = check_url(str(data["verification_uri"]), what="verification_uri")
+        page = _page(data["verification_uri"], "verification_uri")
         full = data.get("verification_uri_complete")
-        full = check_url(str(full), what="verification_uri_complete") if full else None
+        full = _page(full, "verification_uri_complete") if full else None
     except ValueError as e:
         raise LoginError(str(e)) from None
     code = hp.printable(data["user_code"])
-    interval = max(1, _seconds(data.get("interval")) or 5)
-    lives = _seconds(data.get("expires_in")) or 300
+    interval = min(MAX_INTERVAL, max(1, _seconds(data.get("interval")) or 5))
+    lives = min(MAX_LIFE, _seconds(data.get("expires_in")) or 300)
     opened = (browser if browser is not None else can_open(ui)) and _open(ui, full or page)
     if opened:
         ui.out(f"已在瀏覽器開啟 {hp.printable(full or page)}；請確認網域是你認得的，頁面上的驗證碼是 {code}")
         ui.out("（沒有開起來的話，把上面的網址自己貼到瀏覽器。）")
     else:
-        ui.out(f"登入：  {hp.printable(page)}        ← 請確認這個網域是你認得的")
+        ui.out(f"登入網域：{hp.printable(hp.origin(page))}        ← 請確認這個網域是你認得的")
+        ui.out(f"網址：  {hp.printable(page)}")
         if full:
             ui.out(f"        {hp.printable(full)}")
         ui.out(f"驗證碼：{code}   ← 只有「你剛剛自己」執行這個指令時才輸入這組碼")
@@ -384,7 +410,7 @@ def device_flow(ui, endpoints, client_id, scope, *, browser=None):
             return answer
         error = answer.get("error")
         if error == "slow_down":
-            interval += 5
+            interval = min(MAX_INTERVAL, interval + 5)
         elif error != "authorization_pending":
             why = {"access_denied": "你（或身分提供者）拒絕了登入", "expired_token": "驗證碼過期了"}.get(error, "登入失敗")
             raise LoginError(f"{why}（{hp.printable(error or f'HTTP {status}')}）")
@@ -510,7 +536,8 @@ def _agree(cfg, ui, link, refusal):
     for line in text.split("\n"):
         ui.out(line)
     if ui.ask("要同意請輸入：同意（I agree）> ") not in AGREE_WORDS:
-        raise LoginError(f"沒有同意，沒有送出任何東西。{CONSENT_HINT}")
+        raise LoginError(f"沒有同意，沒有送出任何東西。帳號已登入但這台機器不會連線（常駐程式停在等同意）。"
+                         f"{CONSENT_HINT}；不要用的話 sampan connect logout")
     shown = hp.notice_id(text)
     answer = _hello(link, cfg, ui, consent=shown)
     # consented_at changes even when the text did not (a new version label): the daemon watches for it and carries on

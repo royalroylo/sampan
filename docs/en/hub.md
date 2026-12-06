@@ -25,6 +25,7 @@ The hub is a relay: every machine connects to it (HTTPS long polling), so no mac
    - `configure` does not use the network; it records the three values and asks you to confirm the hub's domain.
    - `login` opens a browser (over SSH or without a display it prints the address and code instead); `--open` / `--no-open` force it. Enter a code only when **you have just run** this command.
    - The first time it shows the hub's usage notice; type `I agree` (or `同意`) to register. No flag can agree for you.
+   - **If you do not agree, or there is no interactive terminal**: `sampan connect login` exits with 2 but **you are signed in** (`login.toml` is saved); the machine is not registered and the daemon waits for consent. To use it, run `sampan connect consent` in a terminal; if you do not want it, `sampan connect logout`.
    - At the end it prints one line with the hub domain, the machine name and the machine verification code. **Send that line to the administrator as text**; if the domain is not the one they told you, stop.
    - A new notice version: the daemon waits for you to run `sampan connect consent`. An expired or disabled sign-in: `sampan connect login`. To sign out: `sampan connect logout`.
    - The files are in `~/.config/sampan/hub/` (mode 600): `idp.toml`, `login.toml` (the refresh token), `machine.secret` (this machine's secret, made once, never copy it).

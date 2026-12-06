@@ -19,6 +19,7 @@ class FakeIdp:
         self.refresh_tokens = set()
         self.requests, self.revoked, self.n = [], [], 0
         self.meta_override = {}
+        self.device_override = {}  # fields laid over the device authorization answer
         idp = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -47,7 +48,8 @@ class FakeIdp:
                 if self.path == "/device":
                     return self.answer(200, {"device_code": "dev-code", "user_code": "ABCD-EFGH", "interval": 5, "expires_in": 300,
                                              "verification_uri": idp.url + "/activate",
-                                             "verification_uri_complete": idp.url + "/activate?c=ABCD-EFGH"})
+                                             "verification_uri_complete": idp.url + "/activate?c=ABCD-EFGH",
+                                             **idp.device_override})
                 if self.path == "/revoke":
                     idp.revoked.append(form.get("token"))
                     return self.answer(200, {})

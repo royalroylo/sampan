@@ -429,7 +429,7 @@ def build_connector(cfg, run, store, *, clock=_utcnow, transport=None, version=N
     version = version or current_version()
     creds = None
     signed_in = login.logged_in(cfg)
-    if signed_in and (problem := login.problem(cfg)) and "不一致" not in problem:  # a mismatch halts the daemon, see run_loop
+    if signed_in and (problem := login.problem(cfg)) and not isinstance(problem, login.Mismatch):  # a mismatch halts the daemon, see run_loop
         return None, problem
     if transport is None and not signed_in:
         try:

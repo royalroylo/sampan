@@ -1,4 +1,5 @@
 """0.32, the client side: configure, the device flow, the usage notice, the daemon's tokens and states."""
+import errno
 import os
 import tempfile
 import threading
@@ -543,6 +544,60 @@ class DaemonTest(NoticeTest.__bases__[0]):
         with self.assertRaises(TransportError) as cm:
             hubhttp.request_json(f"http://127.0.0.1:{srv.server_port}/x", method="POST", body={})
         self.assertIn("使用須知", str(cm.exception))
+
+    # ---- the second review
+
+    def test_the_wait_and_the_poll_interval_have_a_ceiling(self):
+        self.configure()
+        self.idp.device_override = {"expires_in": 10**9, "interval": 10**6}
+        self.idp.script = ["500"] * 100000  # the identity provider never answers properly
+        ui = Ui(["同意"])
+        self.assertEqual(login.log_in(self.cfg, ui), 2)
+        self.assertLessEqual(max(ui.slept), login.MAX_INTERVAL)
+        self.assertLessEqual(sum(ui.slept), login.MAX_LIFE + login.MAX_INTERVAL)
+        self.assertIn("過期", ui.text)
+
+    def test_the_domain_line_is_the_origin_and_an_at_sign_is_refused(self):
+        rc, ui = self.log_in(Ui(["同意"], opener_ok=False))
+        self.assertIn(f"登入網域：{hp.origin(self.idp.url + '/activate')}", ui.text)
+        login.logout(self.cfg, Ui())
+        self.idp.device_override = {"verification_uri": "https://accounts.example.com@evil.example/activate"}
+        rc, ui = self.log_in(Ui(["同意"]))
+        self.assertEqual(rc, 2)
+        self.assertIn("@", ui.text)
+        self.assertEqual(ui.opened, [])
+
+    def test_a_del_character_in_what_the_provider_sent_still_reads_back(self):
+        text = login._toml({"refresh_token": "a\x7fb", "x": "ü"}).decode()
+        self.assertEqual(tomllib.loads(text), {"refresh_token": "a\x7fb", "x": "ü"})
+
+    def test_a_file_system_without_hard_links_still_gets_its_secret(self):
+        os.unlink(self.dir / "machine.secret")
+        with mock.patch("os.link", side_effect=OSError(errno.EPERM, "no")):
+            value = login.secret(self.cfg, create=True)
+        self.assertEqual((self.dir / "machine.secret").read_bytes(), value)
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith(".machine")], [])
+        os.unlink(self.dir / "machine.secret")
+        with mock.patch("os.link", side_effect=OSError(errno.EIO, "disk")), self.assertRaises(login.LoginError):
+            login.secret(self.cfg, create=True)
+
+    def test_a_mismatch_is_told_by_its_type_not_its_words(self):
+        text = (self.dir / "login.toml").read_text().replace(self.server.url, "https://hub.example.com")
+        (self.dir / "login.toml").write_text(text)
+        self.assertIsInstance(login.problem(self.cfg), login.Mismatch)
+        store = remote.open_store(self.cfg)
+        write_key_once(self.cfg)
+        conn, why = hubcmd.build_connector(self.cfg, FakeRunner(), store)
+        store.close()
+        self.assertIsNotNone(conn, why)
+
+    def test_declining_the_notice_says_the_sign_in_stays_and_what_to_do(self):
+        login.logout(self.cfg, Ui())
+        rc, ui = self.log_in(Ui(["no"]))
+        self.assertEqual(rc, 2)
+        self.assertTrue((self.dir / "login.toml").exists())
+        self.assertIn("已登入", ui.text)
+        self.assertIn("connect logout", ui.text)
 
 
 class OwnerGuardTest(unittest.TestCase):
