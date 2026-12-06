@@ -417,7 +417,7 @@ class Connector:
         except hp.ProtoError as e:
             self._ok()
             self._refused_as(e.code)
-            if e.code == "unauthorized" and self.commit:
+            if e.code == "unauthorized" and self.commit and self.commit():
                 self._last_hello = None  # a signed-in machine the hub no longer knows: say hello again, it says why
             out["error"] = e.message
         return out

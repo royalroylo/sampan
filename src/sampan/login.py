@@ -143,16 +143,15 @@ def secret(cfg, *, create=False):
     path = _path(cfg, SECRET_FILE)
     if create and not path.exists():
         private_dir(path.parent)
-        temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
         try:
             fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as fh:
                 fh.write(os.urandom(SECRET_BYTES))
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.link(temp, path)  # fails when it exists: a secret is never replaced
-        except FileExistsError:
-            pass
+            with contextlib.suppress(FileExistsError):
+                os.link(temp, path)  # fails when it exists: a secret is never replaced
         finally:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temp)
@@ -533,7 +532,7 @@ def register(cfg, ui, *, ask_notice=False):
         if not need:
             try:
                 answer = _hello(link, cfg, ui)
-                need = not read_login(cfg).get("notice")  # a sign-in that never showed a notice: show it now
+                need = not (read_login(cfg) or {}).get("notice")  # a sign-in that never showed a notice: show it now
             except hp.ProtoError as e:
                 if e.code not in ("consent-required", "consent-mismatch"):
                     raise
