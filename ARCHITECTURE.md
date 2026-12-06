@@ -34,7 +34,7 @@ What does not happen: nothing in detection, the registry or the leaf modules imp
 All external programs (`tmux`, `ps`, `lsof`, `claude`, `launchctl`, `git`, `uv`) go through one injected `run(args)`
 callable (`runner.py`). That is what makes the suite fast and safe: tests pass a `FakeRunner`.
 
-The hub (`hub/`, the `sampan hub` side on a hub host): `core.py` (machines, envelopes, who is calling), `people.py` (people, the usage notice), `schema.py` (database version 2, the migration only `hub serve` runs, the version 1 revoke), `auth.py` (token to `Principal`), `server.py` (HTTP). Everything both ends must compute the same way (origin, bound key, commit, machine code, notice rules) is in `hubproto.py`.
+The hub (`hub/`, the `sampan hub` side on a hub host): `core.py` (machines, envelopes, who is calling), `people.py` (people, the usage notice), `schema.py` (database version 2, the migration only `hub serve` runs, the version 1 revoke), `auth.py` (token to `Principal`), `server.py` (HTTP). On the client, `login.py` signs a person in (configure, device flow, notice, refresh tokens, logout) and gives the connector its transport. Everything both ends must compute the same way (origin, bound key, commit, machine code, notice rules) is in `hubproto.py`.
 
 ## Invariants
 

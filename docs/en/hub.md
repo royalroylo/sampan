@@ -2,7 +2,7 @@
 
 sampan manages the sessions of one machine. The hub lets a session on **another machine of yours** receive messages and answer them, used the same way: `sampan send laptop/proj-a "…"`, or an agent's MCP `send` and `dispatch_result`.
 
-The hub is a relay: every machine connects to it (HTTPS long polling), so no machine opens an inbound port. **The first phase is only for one person's machines**; other people's messages are not supported yet.
+The hub is a relay: every machine connects to it (HTTPS long polling), so no machine opens an inbound port. **Messages only travel between one person's own machines**; one hub can serve several people, who cannot see or reach each other.
 
 > The hub sees message text in the clear (it is a relay, not end-to-end encrypted), keeps it 14 days after delivery, and expires what was never taken after 7 days. Only each machine's `dispatches.db` has the full history.
 
@@ -10,14 +10,31 @@ The hub is a relay: every machine connects to it (HTTPS long polling), so no mac
 
 - **`sampan connect`** (one daemon per machine): standard library only, every request carries `User-Agent: sampan-connect/<version>`, never follows a redirect (it says so when a proxy's login page blocks it).
 - **`sampan hub serve`** (on one host only): the separate package `sampan[hub]` (checking tokens needs PyJWT and cryptography); it listens on `127.0.0.1` only, so put a tunnel or reverse proxy in front.
-- Authentication: your OIDC identity provider. One OAuth client per machine (client credentials); the hub accepts RS256 tokens only and checks issuer, audience (the array must **contain** it), `azp` and `exp` (and `nbf` when the token has one; many identity providers do not send it); 15 minutes is a good token lifetime.
+- Authentication: your OIDC identity provider. Each person signs in with their own account (device flow); the old way is one OAuth client per machine (client credentials). The hub accepts RS256 tokens only and checks issuer, audience (the array must **contain** it), `azp` and `exp` (and `nbf` when the token has one; many identity providers do not send it); 15 minutes is a good token lifetime.
 - Messages carry an **HMAC-SHA256 signature**: all your machines share one "owner key" that you put on each of them **by hand**, never through the hub. So even a hub that has been taken over cannot make a message look as if it came from another of your machines (it can still read, drop or delay messages).
 
 ## Setup
 
 **Every machine:**
 1. On the first one: `sampan connect keygen`. It creates `~/.config/sampan/hub/owner.key` (mode 600, with a `# created=date` line above the key) and prints one line; put that line in the same place on your other machines your own way (not in a chat, a memory or the hub), mode 600.
-2. Create `~/.config/sampan/hub/credentials.toml` (mode 600, or sampan refuses it):
+2. Sign in. The administrator gives you one line (**take it only from a channel you already use with them**: in person, a video call, your usual direct messages; never from a web page, a stranger or a forwarded link):
+   ```
+   sampan connect configure --hub https://hub.example.com --issuer https://idp.example.com --client-id sampan-device
+   sampan connect login
+   ```
+   - `configure` does not use the network; it records the three values and asks you to confirm the hub's domain.
+   - `login` opens a browser (over SSH or without a display it prints the address and code instead); `--open` / `--no-open` force it. Enter a code only when **you have just run** this command.
+   - The first time it shows the hub's usage notice; type `I agree` (or `同意`) to register. No flag can agree for you.
+   - At the end it prints one line with the hub domain, the machine name and the machine verification code. **Send that line to the administrator as text**; if the domain is not the one they told you, stop.
+   - A new notice version: the daemon waits for you to run `sampan connect consent`. An expired or disabled sign-in: `sampan connect login`. To sign out: `sampan connect logout`.
+   - The files are in `~/.config/sampan/hub/` (mode 600): `idp.toml`, `login.toml` (the refresh token), `machine.secret` (this machine's secret, made once, never copy it).
+   - While signed in, changing the hub or identity provider needs `logout` first.
+3. `sampan hub publish <session> [--as alias]`: **no session is visible to other machines by default**; publish explicitly.
+4. `sampan connect` (in the foreground; for a daemon use launchd or systemd). `sampan connect status` shows this machine's state and what is missing.
+
+**The old way (machine credentials, to be removed in a later version)**: no sign-in, one OAuth client per machine. Only for the administrator's own machines (no usage notice to agree to). A machine cannot have both `credentials.toml` and `login.toml`. Do this instead of step 2:
+
+- Create `~/.config/sampan/hub/credentials.toml` (mode 600, or sampan refuses it):
    ```toml
    hub_url = "https://hub.example.com"
    token_url = "https://idp.example.com/oauth2/token"
@@ -31,8 +48,6 @@ The hub is a relay: every machine connects to it (HTTPS long polling), so no mac
    access_secret_expires = "2027-06-30"
    ```
    Keep the credentials out of environment variables and launchd plists.
-3. `sampan hub publish <session> [--as alias]`: **no session is visible to other machines by default**; publish explicitly.
-4. `sampan connect` (in the foreground; for a daemon use launchd or systemd). `sampan connect status` shows this machine's state and what is missing.
 
 **The hub host:**
 - Run the hub as its own OS user (directory 0700), not as the user your agents run as, and keep the hub's directory out of Time Machine, syncing and other backups.
@@ -151,9 +166,9 @@ sampan speaks standard OAuth / OIDC and does not decide what sits in front of it
 - **Log rotation**: with `--log-file` (5 MB × 3 files, mode 600) nothing else is needed; with standard output, let launchd, systemd or the system's log rotation handle it and make sure the file is mode 600. `audit.log` rotates by itself at 5 MB.
 - **The identity provider and its token endpoint**: sampan is not tied to a product; standard OIDC (RS256, client credentials) is enough; the token endpoint needs no gateway header.
 
-## Several people: sign-in, approval, isolation (0.32, hub side)
+## Several people: sign-in, approval, isolation (0.32)
 
-> This version has the hub side only. There is no `sampan connect configure` / `login` yet, so only the drill uses a person's sign-in; machine credentials work as before.
+> The user's steps are under Setup above.
 
 **Turning it on**: give `sampan hub serve` four more flags (it refuses to start with only some; none of them means the hub behaves as before): `--device-client <id>` (the OAuth client people sign in through with the device flow), `--roles-claim <path>` (where the roles are in the token, `.` for nesting), `--require-role <name>`, `--public-url <the hub's public URL>`. For example `--device-client sampan-device --roles-claim roles --require-role sampan-user --public-url https://hub.example.com`. A person's access token may live at most 900 seconds (`exp - iat`). The client allow-list may not contain the device client's id or anything starting with `person:`.
 
@@ -184,3 +199,17 @@ sampan hub people revoke alice             # the person and every machine, withi
 **Upgrading to 0.32**: stop the old hub before starting the new one. Only `hub serve` migrates the database to version 2, after a backup (`hub.db.bak-v1-<time>`); it refuses to start while an old hub has the database open. Between upgrading the package and restarting the hub, admin commands are read-only and only `revoke` can write. Once any person has registered, going back to an older version means restoring the backup: stop the hub first, move `hub.db-wal` and `hub.db-shm` away (left there they would be applied to the restored database), then put the backup back as `hub.db`.
 
 **Recovery**: a lost machine secret, a changed hub URL, or a rebuilt identity provider (every `sub` changed): run `sampan hub revoke <#ref>` on the hub host, then have the machine register and be approved again.
+
+### Connecting your own identity system
+
+sampan uses plain OAuth / OIDC and no particular product. The identity provider needs:
+
+1. **OIDC discovery** at `<issuer>/.well-known/openid-configuration`, with `issuer` exactly as registered and https endpoints.
+2. **The device authorization grant (RFC 8628)** on a public client for people (no client secret), issuing refresh tokens.
+3. **Access tokens that are RS256 JWTs** living at most 900 seconds, with `iat`, `exp`, `sub`; `aud` containing the hub's audience; `azp` equal to that device client's id; and a claim holding roles (a list of strings or a space-separated string) that contains the `--require-role` name. Give its path with `--roles-claim`.
+4. If sign-ins should last long, pass the scope that takes (for example `offline_access`) with `configure --scope`.
+5. For clients used as machine credentials, enable client credentials only and turn every other flow off.
+
+### Stopping a person
+
+First `sampan hub people revoke <name>` on the hub host (immediate), then **disable the account** or remove the role at the identity provider. Ending their browser session does not necessarily end long-lived tokens already issued.

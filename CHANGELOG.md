@@ -5,14 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-Upgrading a hub host: stop the old hub, upgrade, start it. `hub serve` migrates `hub.db` to version 2 after a backup. Clients need nothing; machine credentials keep working.
+Upgrading a hub host: stop the old hub, upgrade, start it. `hub serve` migrates `hub.db` to version 2 after a backup. Clients need nothing; machine credentials keep working (now "the old way", to be removed later).
 
 ### Added
-- Hub side of signing in as a person (the client side, `sampan connect login`, is not there yet): `hub serve --device-client --roles-claim --require-role --public-url`, a usage notice people must agree to (`--notice-file`, `--notice-version`, `--notice-edit`), `sampan hub people [approve|revoke]`, per-machine secrets and verification codes, and a person drill (`scripts/hub-drill/person.sh`).
+- Signing in to a hub as a person: `sampan connect configure / login / consent / logout` (OAuth device flow with OIDC discovery). Hub side: `hub serve --device-client --roles-claim --require-role --public-url`, a usage notice people must agree to (`--notice-file`, `--notice-version`, `--notice-edit`), `sampan hub people [approve|revoke]`, per-machine secrets and verification codes, and a person drill (`scripts/hub-drill/person.sh`).
 - Limits per owner (machines, daily messages and bytes, mailbox total, connections at once). They apply as soon as the hub is upgraded.
 - A machine client whose `sub` changed is audited (`sub-mismatch`) and shown by `hub status --host`.
 
 ### Changed
+- A machine refuses an envelope the hub stamped for another owner (`owner-mismatch`).
 - Machine names are unique per owner. `approve` and `revoke` take `#ref`, `owner/name` or an unambiguous name; `hub machines` (also `--json`), the audit trail and `hub status --host` show the owner.
 - `hub.db` writes a machine's last-seen time at most every 30 seconds.
 - Another owner's envelope id gets the same answer as a target that does not exist.

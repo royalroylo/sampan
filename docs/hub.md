@@ -2,7 +2,7 @@
 
 sampan 管的是一台機器上的 session。hub 讓你**自己的另一台機器**上的 session 也能收到訊息、回覆，用法和本機一樣：`sampan send laptop/proj-a "…"`，或 agent 用 MCP 的 `send`、`dispatch_result`。
 
-hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用開任何連入的埠。**第一階段只處理同一個人的機器之間**；別人的訊息還不支援。
+hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用開任何連入的埠。**訊息只在同一個人的機器之間傳**；一個 hub 可以給好幾個人用，彼此看不到、送不到。
 
 > hub 看得到訊息明文（它只是中繼站，不做端到端加密），送達確認後內容只留 14 天，沒送達的 7 天後過期。除了 hub 自己，每台機器的 `dispatches.db` 才有完整歷史。
 
@@ -10,14 +10,31 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
 
 - **`sampan connect`**（每台機器一個常駐程式）：只用標準函式庫，每個請求都帶 `User-Agent: sampan-connect/<版本>`，不跟隨轉址（被代理的登入頁擋住時它會說）。
 - **`sampan hub serve`**（只放在一台主機上）：獨立套件 `sampan[hub]`（驗證 token 需要 PyJWT 與 cryptography），只聽 `127.0.0.1`，對外請用 Tunnel 或反向代理。
-- 認證：沿用你的 OIDC 身分提供者。每台機器一個 OAuth client（client credentials），hub 只收 RS256 的 token，檢查 issuer、audience（陣列裡要**包含**它）、`azp`、`exp`（`nbf` 有才檢查，許多身分提供者的 token 沒有它）；token 建議 15 分鐘。
+- 認證：沿用你的 OIDC 身分提供者。每個人用自己的帳號登入（device flow）；舊方式是每台機器一個 OAuth client（client credentials）。hub 只收 RS256 的 token，檢查 issuer、audience（陣列裡要**包含**它）、`azp`、`exp`（`nbf` 有才檢查，許多身分提供者的 token 沒有它）；token 建議 15 分鐘。
 - 訊息帶 **HMAC-SHA256 簽章**：你的每台機器共用一把「owner key」，由你**手動**放到每台機器，不經過 hub。所以即使 hub 被入侵，也偽造不出「來自你另一台機器」的訊息（它仍能讀、丟、延遲訊息）。
 
 ## 設定
 
 **每台機器：**
 1. 在第一台：`sampan connect keygen`。它建立 `~/.config/sampan/hub/owner.key`（權限 600，前面有一行 `# created=日期` 記建立日）並印出一行；用你自己的方式（不要貼進對話、記憶或 hub）放到其他機器的同一個位置，權限 600。
-2. 放 `~/.config/sampan/hub/credentials.toml`（權限 600，不然 sampan 拒絕用）：
+2. 登入。管理者會給你一行指令（**只從管理者既有的管道拿**：當面、視訊、你們本來就在用的私訊；不要照網頁、陌生訊息或別人轉的連結執行）：
+   ```
+   sampan connect configure --hub https://hub.example.com --issuer https://idp.example.com --client-id sampan-device
+   sampan connect login
+   ```
+   - `configure` 不連網，只記下三個值；會請你確認 hub 的網域。
+   - `login` 開瀏覽器（SSH 或沒有圖形介面時改印網址與驗證碼）；`--open`／`--no-open` 可強制。畫面上的驗證碼只有**你自己剛執行**這個指令時才輸入。
+   - 第一次會顯示 hub 的使用須知，讀完輸入「同意」（或 `I agree`）才會登記。沒有旗標可以代為同意。
+   - 最後印一行「hub：…　機器：…　機器驗證碼：…」。**把這一行用文字傳給管理者**；網域不是管理者告訴你的那個就不要繼續。
+   - 須知改版：常駐程式停下來等你，執行 `sampan connect consent`。登入過期或被停用：`sampan connect login`。登出：`sampan connect logout`。
+   - 檔案在 `~/.config/sampan/hub/`（600）：`idp.toml`、`login.toml`（refresh token）、`machine.secret`（這台機器的密鑰，只產生一次、不要複製到別台）。
+   - 已登入時要換 hub 或身分提供者，先 `logout`。
+3. `sampan hub publish <session> [--as 別名]`：**預設沒有任何 session 被其他機器看見**，要明確發布。
+4. `sampan connect`（前景；要常駐就交給 launchd 或 systemd）。`sampan connect status` 看這台機器的狀態與缺什麼。
+
+**舊方式（機器憑證，之後的版本會移除）**：不用登入，每台機器一個 OAuth client。只給管理者自己的機器用（不要求同意使用須知）。一台機器不能同時有 `credentials.toml` 和 `login.toml`。用下面這個步驟代替上面的第 2 步：
+
+- 放 `~/.config/sampan/hub/credentials.toml`（權限 600，不然 sampan 拒絕用）：
    ```toml
    hub_url = "https://hub.example.com"
    token_url = "https://idp.example.com/oauth2/token"
@@ -31,8 +48,6 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
    access_secret_expires = "2027-06-30"
    ```
    憑證不要放進環境變數或 launchd plist。
-3. `sampan hub publish <session> [--as 別名]`：**預設沒有任何 session 被其他機器看見**，要明確發布。
-4. `sampan connect`（前景；要常駐就交給 launchd 或 systemd）。`sampan connect status` 看這台機器的狀態與缺什麼。
 
 **hub 主機：**
 - 建一個專屬的 OS 使用者跑 hub（資料夾 0700），不要和你的 agent 同一個使用者；資料庫與備份排除（hub 資料夾不要進 Time Machine、同步或其他備份）。
@@ -151,9 +166,9 @@ sampan 只做標準的 OAuth／OIDC，不替你決定前面放什麼。下面分
 - **日誌輪替**：用 `--log-file`（5 MB × 3 份，權限 600）就不用另外設；用標準輸出的話，讓 launchd／systemd 或系統的日誌輪替處理，並確認檔案權限是 600。稽核檔 `audit.log` 另外自己會在 5 MB 換檔。
 - **身分提供者與 token 端點**：sampan 不綁特定產品，只要是標準的 OIDC（RS256、client credentials）就行；token 端點不需要任何閘道標頭。
 
-## 多人：登入、核准、隔離（0.32，hub 端）
+## 多人：登入、核准、隔離（0.32）
 
-> 這一版只有 hub 端。`sampan connect configure`／`login` 還沒有，所以人的登入目前只有演練腳本用得到；機器憑證的做法照舊。
+> 使用者端的步驟在上面「設定」。
 
 **開啟**：`sampan hub serve` 另外給四個旗標（缺一個就不啟動；都不給＝和以前一樣）：`--device-client <id>`（人用 device flow 登入的 OAuth client）、`--roles-claim <路徑>`（token 裡的角色，巢狀用 `.`）、`--require-role <名稱>`、`--public-url <hub 的公開網址>`。例：`--device-client sampan-device --roles-claim roles --require-role sampan-user --public-url https://hub.example.com`。人的 access token 壽命（`exp - iat`）要在 900 秒內。允許清單不能含 device client 的 id 或 `person:` 開頭的項目。
 
@@ -184,3 +199,17 @@ sampan hub people revoke alice             # 人和所有機器，1 秒內生效
 **升級到 0.32**：先停舊 hub 再起新的。只有 `hub serve` 會把資料庫升到版本 2，升級前自動備份（`hub.db.bak-v1-<時間>`）；舊 hub 還開著資料庫時拒絕啟動。套件升了、hub 還沒重啟的期間，管理指令唯讀，只有 `revoke` 可以寫。曾經有人登記過之後要回到舊版，要還原備份：先停 hub，把 `hub.db-wal`、`hub.db-shm` 移走（留著會套到還原的資料庫上），再把備份放回 `hub.db`。
 
 **撤銷後復原**：機器密鑰遺失、hub 網址換了，或身分提供者重建（`sub` 全換）：在 hub 主機 `sampan hub revoke <#ref>`，那台機器重新登記、重新核准。
+
+### 怎麼接你自己的身分系統
+
+sampan 只用標準的 OAuth／OIDC，不綁產品。身分提供者要做到：
+
+1. **OIDC discovery**：`<issuer>/.well-known/openid-configuration`，其中 `issuer` 和你登記的一字不差，端點是 https。
+2. **device authorization grant（RFC 8628）**：開一個給人用的公開 client（沒有 client secret），發 refresh token。
+3. **access token 是 RS256 簽的 JWT**，壽命 900 秒內，帶 `iat`、`exp`、`sub`；`aud` 含 hub 的 audience；`azp` 等於那個 device client 的 id；有一個 claim 放角色（字串陣列或空白分隔字串），要含 `--require-role` 指定的名稱。claim 的路徑用 `--roles-claim` 指定。
+4. 若要讓登入維持很久，需要的 scope（例如 `offline_access`）用 `configure --scope` 帶。
+5. 機器憑證用的 client 只開 client credentials，其他流程全部關掉。
+
+### 停用一個人
+
+先在 hub 主機 `sampan hub people revoke <名稱>`（立即生效），再到身分提供者**停用帳號**或拿掉角色。只結束對方的瀏覽器工作階段不一定能讓已發出的長期 token 失效。
