@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.32.0] - 2026-12-06
 
-Upgrading a hub host: stop the old hub, upgrade, start it. `hub serve` migrates `hub.db` to version 2 after a backup. Clients need nothing; machine credentials keep working (now "the old way", to be removed later). A hub started without the new flags (`--device-client`, `--roles-claim`, `--require-role`, `--public-url`) behaves as before for machine clients; going back to 0.31 after the migration means restoring the backup (see docs/hub.md).
+Upgrading a hub host: stop the old hub, upgrade, start it. `hub serve` migrates `hub.db` to version 2 after a backup. Clients need nothing; machine credentials keep working (now "the old way", to be removed later). A hub started without the new flags (`--device-client`, `--roles-claim`, `--require-role`, `--public-url`) still serves machine credentials, but the per-owner limits apply to them at once, all as owner `self` (8 machines, 12 connections, 2000 messages and 8 MB a day, 5 MB of mailbox): check the machine count first (docs/hub.md). Going back to 0.31 after the migration: with machine credentials only the new database still opens; once any person has registered, restore the backup.
 
 ### Added
 - Signing in to a hub as a person: `sampan connect configure / login / consent / logout` (OAuth device flow with OIDC discovery). Hub side: `hub serve --device-client --roles-claim --require-role --public-url`, a usage notice people must agree to (`--notice-file`, `--notice-version`, `--notice-edit`), `sampan hub people [approve|revoke]`, per-machine secrets and verification codes, and a person drill (`scripts/hub-drill/person.sh`).
