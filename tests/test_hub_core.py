@@ -517,7 +517,7 @@ class StorageTest(unittest.TestCase):
         hub.close()
         again = HubCore(path, clock=clock)
         self.assertEqual([m["name"] for m in again.machines()], ["laptop", "desktop"])
-        self.assertEqual(again.db.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(again.db.execute("PRAGMA user_version").fetchone()[0], 3)
         self.assertEqual(again.status()["machines"], {"active": 2})
 
     def test_concurrent_sends_all_land_once(self):

@@ -86,8 +86,9 @@ class UpgradeTest(Case):
         before = dump(self.path)
         backup = schema.upgrade(self.path)
         after = dump(self.path)
-        for table in ("published", "envelopes", "quota", "audit"):
+        for table in ("published", "quota", "audit"):
             self.assertEqual(after[table], before[table], table)
+        self.assertEqual([{k: e[k] for k in before["envelopes"][0]} for e in after["envelopes"]], before["envelopes"])
         old = {m["client_id"]: m for m in before["machines"]}
         for m in after["machines"]:
             self.assertEqual({k: m[k] for k in old[m["client_id"]]}, old[m["client_id"]])
@@ -151,11 +152,11 @@ class UpgradeTest(Case):
             t.start()
         for t in threads:
             t.join(30)
-        self.assertEqual((schema.version(self.path), len(self.backups())), (2, 1))
+        self.assertEqual((schema.version(self.path), len(self.backups())), (3, 1))
 
     def test_a_newer_database_is_refused(self):
         with contextlib.closing(sqlite3.connect(self.path)) as db:
-            db.execute("PRAGMA user_version=3")
+            db.execute("PRAGMA user_version=4")
         for fn in (schema.upgrade, HubCore):
             with self.assertRaises(schema.UpgradeError):
                 fn(self.path)

@@ -635,12 +635,16 @@ def _hub_db(args, env=os.environ):
     return Path(args.db or env.get("SAMPAN_HUB_DB") or Path.home() / ".local" / "state" / "sampan-hub" / "hub.db")
 
 
-V1_NOTE = "資料庫還是 v1：請重啟 hub 以完成遷移"
+def old_note(version):
+    return f"資料庫還是 v{version}：請重啟 hub 以完成遷移"
 
 
-def _open_core(args, *, write=False):
-    """(core, None) or (None, why not). These commands never migrate: a version 1 database is read only, and writing to
-    it waits for `hub serve` (revoke alone has its own way, see cmd_revoke)."""
+V1_NOTE = old_note(1)
+
+
+def _open_core(args, *, write=False, revoking=False):
+    """(core, None) or (None, why not). These commands never migrate: an older database is read only, and writing to it
+    waits for `hub serve`. revoking: the one exception, a version 2 database takes it as it is (version 1: cmd_revoke)."""
     from .hub import schema
     from .hub.core import HubCore
     path = _hub_db(args)
@@ -651,9 +655,12 @@ def _open_core(args, *, write=False):
     except PermissionError:
         return None, "denied"
     try:
-        if schema.version(path) == 1:
+        found = schema.version(path)
+        if found == 2 and revoking:
+            return HubCore(path, compat=True), None
+        if found in (1, 2):
             if write:
-                return None, "資料庫還是 v1：請先重啟 hub 以升級資料庫"
+                return None, f"資料庫還是 v{found}：請先重啟 hub 以升級資料庫"
             return HubCore(path, readonly=True), None
         return HubCore(path), None
     except schema.UpgradeError as e:
@@ -681,7 +688,7 @@ def cmd_machines(args, out):
         out(f"❌ {problem}")
         return 2
     rows = core.machines()
-    now, old = core.clock(), core.version == 1
+    now, old = core.clock(), core.version if core.version < 3 else None
     core.close()
     if getattr(args, "json", False):
         out(_json_text([{"ref": m["ref"], "owner": _owner_text(m["owner"]), "name": m["name"], "kind": m["kind"], "state": m["state"],
@@ -708,7 +715,7 @@ def cmd_machines(args, out):
         out(f"{ref}{p(_owner_text(m['owner']))}/{p(m['name'])}　{p(m['state'])}　最後連線 {p(m['last_seen'] or '-')}　"
             f"版本 {p(hp.clean_version(m['version']) or '-')}{extra}")
     if old:
-        out(f"⚠ {V1_NOTE}")
+        out(f"⚠ {old_note(old)}")
     return 0
 
 
@@ -721,9 +728,13 @@ def cmd_people(args, out):
     if sub not in (None, "approve", "revoke") or (sub and not target):
         out("❌ 用法：sampan hub people [approve|revoke <#ref 或名稱>]")
         return 2
-    core, problem = _open_core(args, write=True)
+    core, problem = _open_core(args, write=sub is not None, revoking=sub == "revoke")
     if core is None:
         out(f"❌ {problem}")
+        return 2
+    if core.version == 1:  # no people table to read
+        core.close()
+        out("❌ 資料庫還是 v1：請先重啟 hub 以升級資料庫")
         return 2
     p = hp.printable
     try:
@@ -806,7 +817,7 @@ def cmd_revoke(args, out):
         if path.exists() and schema.version(path) == 1:  # upgraded, not restarted yet: an emergency does not wait
             result = schema.revoke_v1(path, args.name, actor="admin", reason=reason)
         if result is None:
-            core, problem = _open_core(args, write=True)
+            core, problem = _open_core(args, write=True, revoking=True)
             if core is None:
                 out(f"❌ {problem}")
                 return 2
@@ -930,8 +941,8 @@ def cmd_hub_status(args, out, *, run=None, now=None, platform=None, uid=None, fe
         skews = {f"{_owner_text(owner)}/{name}": v for (owner, name), v in core.skews().items()}
         rows = {"machines": machines, "stuck": core.stuck(hubcheck.stuck_cutoff(now)),
                 "events": core.event_counts(hp.iso(now - timedelta(hours=24))), "notice_warning": core.meta("notice_warning", "")}
-        if core.version == 1:
-            out(f"⚠ {V1_NOTE}")
+        if core.version < 3:
+            out(f"⚠ {old_note(core.version)}")
         core.close()
     else:
         out("機器與信封：讀不到資料庫（不是 hub 專屬使用者？）")

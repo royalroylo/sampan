@@ -1,7 +1,8 @@
-"""The hub database's layout (version 2) and how a version 1 database gets there.
+"""The hub database's layout (version 3) and how a version 1 or 2 database gets there.
 
-Only `hub serve` migrates (`upgrade`), after it holds its listen address. Administration commands that meet a version 1
-database read it as it is, and `revoke_v1` is the one write they may still do (an emergency must not wait for a restart).
+Only `hub serve` migrates (`upgrade`), after it holds its listen address. Administration commands that meet an older
+database read it as it is, and revoking is the one write they may still do (an emergency must not wait for a restart):
+`revoke_v1` for version 1, `HubCore(compat=True)` for version 2.
 """
 import hashlib
 import json
@@ -15,7 +16,7 @@ from urllib.parse import quote
 from .. import hubproto as hp
 from .auditlog import AuditFile, clean
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 MACHINES = """
 CREATE TABLE {name} (
@@ -55,8 +56,28 @@ OTHERS = (
 )
 
 
+# version 3: channels (messages between people). Added the same way to a new database and an old one.
+CHANNELS = (
+    "CREATE TABLE channels (name TEXT PRIMARY KEY, charter TEXT NOT NULL, paused INT NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
+    "CREATE TABLE channel_members (channel TEXT NOT NULL, sub_key TEXT NOT NULL, added_at TEXT NOT NULL, PRIMARY KEY (channel, sub_key))",
+    """CREATE TABLE channel_bindings (
+    channel TEXT NOT NULL, sub_key TEXT NOT NULL, machine_id TEXT NOT NULL, session_id TEXT NOT NULL, public TEXT NOT NULL,
+    primary_at TEXT NOT NULL DEFAULT '', first_seen TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL,
+    PRIMARY KEY (channel, machine_id, session_id), UNIQUE (channel, sub_key, public)
+)""",
+    # `owner` of an envelope is the receiving side's; `sender_owner` the sending side's (the same without a channel)
+    "ALTER TABLE envelopes ADD COLUMN channel TEXT",
+    "ALTER TABLE envelopes ADD COLUMN sender_person TEXT",
+    "ALTER TABLE envelopes ADD COLUMN sender_public TEXT",
+    "ALTER TABLE envelopes ADD COLUMN to_person TEXT",
+    "ALTER TABLE envelopes ADD COLUMN to_public TEXT",
+    "ALTER TABLE envelopes ADD COLUMN sender_owner TEXT",
+    "CREATE INDEX envelopes_channel ON envelopes(channel, sender_person, stamped_at)",
+)
+
+
 class OldSchema(RuntimeError):
-    """A version 1 database where version 2 is needed: restart `hub serve` to migrate it."""
+    """An older database where version 3 is needed: restart `hub serve` to migrate it."""
 
 
 class UpgradeError(RuntimeError):
@@ -70,6 +91,28 @@ def _new_parts(db):
         db.execute(REF_TRIGGER.format(table=table))
 
 
+def _to_v3(db):
+    for sql in CHANNELS:
+        db.execute(sql)
+    db.execute("UPDATE envelopes SET sender_owner=owner")
+    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+
+def _to_v2(db):
+    columns = [r[1] for r in db.execute("PRAGMA table_info(machines)")]
+    db.execute(MACHINES.format(name="machines_new"))
+    names = ",".join(columns)
+    order = "ORDER BY first_seen, client_id"
+    db.execute(f"INSERT INTO machines_new({names},ref) SELECT {names}, ROW_NUMBER() OVER ({order}) FROM machines")
+    count = db.execute("SELECT COUNT(*) FROM machines_new").fetchone()[0]
+    db.execute("DROP TABLE machines")
+    db.execute("ALTER TABLE machines_new RENAME TO machines")
+    db.execute("INSERT OR REPLACE INTO meta VALUES('next_ref',?)", (str(count),))
+    db.execute("INSERT OR REPLACE INTO meta VALUES('hub_secret',?)", (secrets.token_hex(32),))
+    _new_parts(db)
+    db.execute("PRAGMA user_version=2")
+
+
 def create(db):
     """A fresh database."""
     for sql in OTHERS:
@@ -78,7 +121,7 @@ def create(db):
     db.execute("INSERT INTO meta VALUES('next_ref','0')")
     db.execute("INSERT INTO meta VALUES('hub_secret',?)", (secrets.token_hex(32),))
     _new_parts(db)
-    db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    _to_v3(db)
     db.commit()
 
 
@@ -113,8 +156,8 @@ def _nobody_else_has_it_open(path, retries, pause):
     raise UpgradeError("資料庫被別的連線開著，可能是舊 hub 還在跑；請先停掉它再啟動")
 
 
-def _backup(path):
-    target = f"{path}.bak-v1-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+def _backup(path, found):
+    target = f"{path}.bak-v{found}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
     os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     source, copy = sqlite3.connect(path, timeout=5.0), sqlite3.connect(target)
     try:
@@ -126,7 +169,7 @@ def _backup(path):
 
 
 def upgrade(path, *, retries=3, pause=1.0):
-    """Take a version 1 database to version 2, after a backup next to it. The backup's path, or None when there was
+    """Take a version 1 or 2 database to version 3, after a backup next to it. The backup's path, or None when there was
     nothing to do. UpgradeError leaves the database as it was."""
     path = str(path)
     if not os.path.exists(path):
@@ -134,7 +177,7 @@ def upgrade(path, *, retries=3, pause=1.0):
     found = version(path)
     if found > SCHEMA_VERSION:
         raise UpgradeError(f"資料庫是版本 {found}，比這個 sampan 新；請升級 sampan")
-    if found != 1:
+    if found not in (1, 2):
         return None
     _nobody_else_has_it_open(path, retries, pause)
     db = sqlite3.connect(path, timeout=5.0, isolation_level=None)
@@ -142,22 +185,14 @@ def upgrade(path, *, retries=3, pause=1.0):
         db.execute("PRAGMA secure_delete=ON")
         db.execute("BEGIN IMMEDIATE")  # from here no one else writes: the backup is the state the migration starts from
         try:
-            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+            found = db.execute("PRAGMA user_version").fetchone()[0]
+            if found not in (1, 2):
                 db.execute("COMMIT")
                 return None
-            backup = _backup(path)
-            columns = [r[1] for r in db.execute("PRAGMA table_info(machines)")]
-            db.execute(MACHINES.format(name="machines_new"))
-            names = ",".join(columns)
-            order = "ORDER BY first_seen, client_id"
-            db.execute(f"INSERT INTO machines_new({names},ref) SELECT {names}, ROW_NUMBER() OVER ({order}) FROM machines")
-            count = db.execute("SELECT COUNT(*) FROM machines_new").fetchone()[0]
-            db.execute("DROP TABLE machines")
-            db.execute("ALTER TABLE machines_new RENAME TO machines")
-            db.execute("INSERT OR REPLACE INTO meta VALUES('next_ref',?)", (str(count),))
-            db.execute("INSERT OR REPLACE INTO meta VALUES('hub_secret',?)", (secrets.token_hex(32),))
-            _new_parts(db)
-            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            backup = _backup(path, found)
+            if found == 1:
+                _to_v2(db)
+            _to_v3(db)
             db.execute("COMMIT")
             return backup
         except BaseException as e:

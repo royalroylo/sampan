@@ -67,9 +67,10 @@ class Limits:
 
 
 class HubCore(PeopleMixin):
-    def __init__(self, path, *, clock=utcnow, limits=None, readonly=False):
+    def __init__(self, path, *, clock=utcnow, limits=None, readonly=False, compat=False):
+        """compat: also open a version 2 database for writing, for revoking only (self.version says which it is)."""
         self.path, self.clock, self.limits = str(path), clock, limits or Limits()
-        self.readonly, self.version = readonly, schema.SCHEMA_VERSION
+        self.readonly, self.version, self.compat = readonly, schema.SCHEMA_VERSION, compat
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._pollers = {}  # machine id → the poll that is waiting for it (a newer one replaces it)
@@ -82,7 +83,7 @@ class HubCore(PeopleMixin):
     # ---------- storage ----------
 
     def _open(self):
-        """Create or open the database. A version 1 database is never migrated here (that is `hub serve`'s job, through
+        """Create or open the database. An older database is never migrated here (that is `hub serve`'s job, through
         schema.upgrade): OldSchema, except read only, where it is read as it is."""
         if self.readonly:
             self.db = sqlite3.connect(f"file:{quote(self.path)}?mode=ro", uri=True, check_same_thread=False, timeout=5.0)
@@ -97,9 +98,9 @@ class HubCore(PeopleMixin):
             os.umask(old)
         self.db.row_factory = sqlite3.Row
         found = 0 if fresh else self.db.execute("PRAGMA user_version").fetchone()[0]
-        if found == 1:
+        if found in (1, 2) and not (found == 2 and self.compat):
             self.db.close()
-            raise schema.OldSchema("資料庫還是 v1：請重啟 hub 以完成遷移")
+            raise schema.OldSchema(f"資料庫還是 v{found}：請重啟 hub 以完成遷移")
         if found > schema.SCHEMA_VERSION:
             self.db.close()
             raise schema.UpgradeError(f"資料庫是版本 {found}，比這個 sampan 新；請升級 sampan")
@@ -108,6 +109,8 @@ class HubCore(PeopleMixin):
         self.db.execute("PRAGMA foreign_keys=ON")
         if found == 0:
             schema.create(self.db)
+        else:
+            self.version = found
         try:
             os.chmod(self.path, 0o600)
         except OSError:
@@ -706,6 +709,8 @@ class HubCore(PeopleMixin):
             "state,body,body_len,phase,ref,reason,stamped_at,hub) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
             (rid, "receipt", None, "hub", None, "", orig["owner"], orig["from_machine"], orig["from_session"], self._t(now),
              self._t(now + hp.EXPIRY_SELF), "queued", "", 0, phase, orig["id"], reason, self._t(now)))
+        if self.version >= 3:
+            self.db.execute("UPDATE envelopes SET sender_owner=owner WHERE id=?", (rid,))
         self._cond.notify_all()
 
     @atomic
