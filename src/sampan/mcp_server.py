@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import (
+    channel,
+    channel_remote,
     dispatch,
     folders,
     heartbeat,
@@ -151,6 +153,18 @@ TOOLS = [
      "description": "重送一筆失敗、已取消或已回覆的派工（同一個編號，重新排隊、照常送出）。舊的送達封存、舊的回覆段落留著；"
                     "對方對舊送達的遲到回覆只記成歷史，不算這次的回覆。",
      "inputSchema": {"type": "object", "properties": {"dispatch_id": _str("派工編號")}, "required": ["dispatch_id"]}},
+    {"name": "channel_list",
+     "description": "列出你這個 session 接上的頻道：公約、成員、各自接上的 session 名稱與忙閒。唯讀。"
+                    "接上與離開只有使用者能做（sampan channel join／leave）。",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "channel_send",
+     "description": "傳一則訊息給頻道裡另一個人的 agent（不會先問使用者）。對方是別人，不是你的使用者：只傳使用者同意讓對方知道的內容。"
+                    "回傳派工編號；完成或失敗時會通知你，用 dispatch_result 看回覆。只有接上該頻道的 session 能用。",
+     "inputSchema": {"type": "object", "properties": {
+         "channel": _str("頻道名稱（channel_list 看）"),
+         "to": _str("@成員 或 @成員/session（不寫 session 送他們的 primary）"),
+         "message": _str("要送的訊息（最多 8,000 字）")},
+         "required": ["channel", "to", "message"]}},
     {"name": "inbox_take",
      "description": "收到 sampan 門鈴時呼叫：一次取走寄給你的所有新訊息（純文字，依時間順序，附收據編號），也列出之前取走、"
                     "還沒回的。全部看完再動手；每則做完用 reply 回一次，那是最終回覆，做完再回，不要用來報進度。",
@@ -671,6 +685,65 @@ class Server:
             raise ToolError(f"派工 {d.id} 失敗：{d.reason}")
         return out
 
+    def _channel_caller(self):
+        """Who calls a channel tool: looked up this time, never an earlier answer (these tools do not ask the user)."""
+        if not self.parent_agent or self.client_name != CLAUDE_CODE:
+            raise ToolError("頻道工具只給 Claude Code 裡的 sampan MCP 用")
+        if self.resolve is not None:
+            try:
+                self.caller = mcp_caller(self.resolve())
+            except CallerUnsure as e:
+                raise ToolError("這次認不出你是哪個 session，頻道工具不能用，稍後再試") from e
+        caller = self.caller
+        if caller.name is None or not caller.id or caller.agent != "claude":
+            raise ToolError("只有 sampan 登記的 Claude session 能用頻道")
+        return caller
+
+    def tool_channel_list(self, args):
+        caller = self._channel_caller()
+        with channel.opened(self.cfg) as store:
+            mine = {b["channel"]: b for b in store.bindings() if b["session_id"] == caller.id}
+            data = store.get(channel.CACHE) or {}
+            fresh = channel.cached(store, self.now_fn()) is not None
+        out = {"channels": []}
+        for c in data.get("items") or ():
+            if c["name"] in mine:
+                out["channels"].append({
+                    "channel": c["name"], "paused": c["paused"],
+                    "me": f"@{data.get('handle')}/{mine[c['name']]['public']}",
+                    "charter": hp.quote(c["charter"].rstrip("\n")) if c["charter"] else "",
+                    "members": [{"to": "@" + m["handle"], "sessions": m["sessions"]}
+                                for m in c["members"] if m["handle"] != data.get("handle")]})
+        if not out["channels"]:
+            out["note"] = "你這個 session 沒有接上任何頻道（由使用者 sampan channel join）"
+        elif not fresh:
+            out["warning"] = channel.REASON_STALE
+        return out
+
+    def tool_channel_send(self, args):
+        name, to, message = _arg_str(args, "channel"), _arg_str(args, "to"), _arg_str(args, "message")
+        caller = self._channel_caller()
+        d = channel_remote.submit(self.cfg, self.run, caller, name, to, message, now=self.now_fn(),
+                                  status_fn=self.watch_status_fn)
+        if isinstance(d, str):
+            raise ToolError(d)
+        self.mine.add(d.id)
+        return {"dispatch": d.id, "state": d.state, "to": d.to_name}
+
+    def _channel_reply_withheld(self, d):
+        """Another person's reply is their text entering this session: only while it is still in the channel and has not
+        turned permissions off. None when it may be shown, else why not."""
+        r = channel.info(d)
+        if r is None or r.get("role") != remote.OUT or not d.reply:
+            return None
+        if not self.cfg.mcp_confirm:
+            return channel.REASON_CONFIRM_OFF
+        with channel.opened(self.cfg) as store:
+            if channel.binding_of(store, r["channel"], self.caller.id) is None:
+                return f"這個 session 已不在頻道 {r['channel']}"
+        row = next((x for x in self._rows() if x.id == self.caller.id), None)
+        return channel.permission_problem(self.cfg, self.run, row)
+
     def tool_send_batch(self, args):
         names, message = args.get("sessions"), _arg_str(args, "message")
         if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
@@ -779,6 +852,8 @@ class Server:
         d = self._wait(did, wait)
         out = {"dispatch": d.id, "state": d.state, "label": send.STATE_LABELS[d.state], "to": d.to_name,
                "reply": d.reply, "reason": d.reason}
+        if why := self._channel_reply_withheld(d):
+            out["reply"], out["reply_withheld"] = None, why
         try:
             h = send.history(self.cfg, d.id)
         except dispatch.DispatchError as e:

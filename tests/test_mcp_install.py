@@ -294,7 +294,8 @@ class McpInstallTest(Base):
                 mock.patch("sampan.mcp_install.install", return_value=0) as i, \
                 mock.patch("sampan.doctor.current_sampan", return_value=SP):
             self.assertEqual(cli.main(["mcp", "install", "--dry-run"]), 0)
-        self.assertEqual(i.call_args.kwargs, {"sampan_path": SP, "dry_run": True, "profiles": [], "allow_inbox": False})
+        self.assertEqual(i.call_args.kwargs, {"sampan_path": SP, "dry_run": True, "profiles": [], "allow_inbox": False,
+                                              "allow_channel": False})
         with mock.patch("sampan.cli.load_config", return_value=self.cfg), \
                 mock.patch("sampan.mcp_install.uninstall", return_value=0) as u:
             self.assertEqual(cli.main(["mcp", "uninstall"]), 0)

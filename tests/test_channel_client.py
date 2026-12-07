@@ -85,8 +85,9 @@ class Joined(Machine):
         self.directory()
         self.store.bind("team", ID, "api", "alice")
 
-    def directory(self, names=("team",), paused=False, handle="alice", now=NOW):
-        channel.save_directory(self.cfg, self.store, [{"name": n, "paused": paused, "members": []} for n in names], handle, now)
+    def directory(self, names=("team",), paused=False, handle="alice", now=NOW, members=("alice", "bob")):
+        entries = [{"name": n, "paused": paused, "members": [{"handle": m, "sessions": []} for m in members]} for n in names]
+        channel.save_directory(self.cfg, self.store, entries, handle, now)
 
     def queued(self, person="bob", to_id=ID, expires=NOW + timedelta(hours=48)):
         with dispatch.transaction(self.cfg.state_dir) as items:
@@ -139,6 +140,17 @@ class LeavingTest(Joined):
         self.assertEqual(self.store.bindings(), [])
         got = self.stored(d.id)
         self.assertEqual((got.state, got.reason), ("failed", "not-joined"))
+
+    def test_what_a_removed_member_sent_never_goes_in(self):
+        d = self.queued()
+        self.directory(members=("alice",))
+        self.assertEqual((self.stored(d.id).state, self.stored(d.id).reason), ("failed", "not-joined"))
+        self.assertEqual(len(self.store.bindings()), 1)
+
+    def test_a_sender_the_list_does_not_show_yet_waits(self):
+        self.directory(members=("alice",))
+        v = channel.gate(self.cfg, None, self.queued(), self.row, NOW, store=self.store, permission=lambda *a: None)
+        self.assertEqual(v.kind, "wait")
 
     def test_another_account_does_not_inherit_the_bindings(self):
         self.directory(handle="carol")

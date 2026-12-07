@@ -114,11 +114,19 @@ def _clean_channel(c):
             "bound": [s for s in c.get("bound") or () if isinstance(s, str)]}
 
 
+def _handles(entry):
+    return {m["handle"] for m in entry["members"]}
+
+
 def save_directory(cfg, store, channels, handle, now):
     """Keep the hub's channel list. A binding whose channel is no longer in it (removed), or that another account made,
     is dropped for good: coming back takes another `sampan channel join`."""
     items = [x for x in (_clean_channel(c) for c in channels) if x is not None]
     handle = handle if hp.channel_name_ok(handle) else ""
+    before = {c["name"]: _handles(c) for c in (store.get(CACHE) or {}).get("items") or ()}
+    for c in items:  # someone who was a member and is not any more: what of theirs still waits here never goes in
+        for gone in before.get(c["name"], set()) - _handles(c):
+            drop_queued(cfg, now, channel=c["name"], sender=gone, store=store)
     store.put(CACHE, {"at": _iso(now), "handle": handle, "items": items})
     if not handle:
         return
@@ -177,6 +185,8 @@ def membership(cfg, store, channel, person, session_id, now):
     entry = cache["channels"].get(channel)
     if entry is None or cache["handle"] != handle:
         return _drop("not-joined", "已經不在這個頻道")
+    if person not in _handles(entry):  # removed, or added since the list was taken: not before the list shows them
+        return _wait("other", "寄件人不在頻道成員名單")
     if entry["paused"]:
         return _wait("other", REASON_PAUSED)
     return None
@@ -207,15 +217,17 @@ def fail(d, code, now):
     d.state, d.status, d.reason, d.done_at, d.reply = "failed", "failed", code, _iso(now), None
 
 
-def drop_queued(cfg, now, *, channel=None, session_id=None, code="not-joined", store=None):
+def drop_queued(cfg, now, *, channel=None, session_id=None, sender=None, code="not-joined", store=None):
     """What still waits, of this channel and session (None: of all): received messages not yet taken fail, and our own
-    that have not reached the other machine are taken back."""
+    that have not reached the other machine are taken back. sender: only what that member sent us."""
     with opened(cfg, store) as s:
         withdraw = []
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
             for d in items:
                 r = info(d)
                 if r is None or d.state in dispatch.FINISHED or (channel is not None and r["channel"] != channel):
+                    continue
+                if sender is not None and (r.get("role") != "in" or r.get("person") != sender):
                     continue
                 if r.get("role") == "in":
                     if d.state != "queued" or (session_id is not None and d.to_id != session_id):

@@ -80,6 +80,12 @@ def build_parser():
     cn.add_argument("--service", action="store_true", help="給 launchd／systemd 啟動用：常駐連 hub（不查是誰在執行；其他情況請不帶）")
     cn.add_argument("--print", dest="print_only", action="store_true", help="install：只印出會寫的檔與會跑的指令，什麼都不做")
     cn.add_argument("--yes", action="store_true", help="install／uninstall：不問確認（只有使用者自己要求時才加）")
+    ch = sub.add_parser("channel", help="頻道：把這台機器的 session 接上／離開（本人在終端機執行），跟其他人的 agent 傳訊")
+    ch.add_argument("action", choices=("join", "leave", "list"))
+    ch.add_argument("name", nargs="?", help="頻道名稱")
+    ch.add_argument("session", nargs="?", help="session 名稱")
+    ch.add_argument("--as", dest="public", help="join：別人看到的名字（預設 session 名稱）")
+    ch.add_argument("--primary", action="store_true", help="join：別人只寫 @你 時送到這個 session")
     hb = sub.add_parser("hub", help="hub：這台機器發布 session（publish）、看對方（peers）；hub 主機上 serve、machines、approve、revoke")
     hb.add_argument("action", choices=("publish", "unpublish", "peers", "status", "serve", "machines", "people", "approve", "revoke", "audit", "install", "channel"))
     hb.add_argument("name", nargs="?", help="session 名稱（publish、unpublish）、機器（approve、revoke：#ref、owner/名稱或名稱），或 people 的 approve／revoke")
@@ -221,6 +227,8 @@ def build_parser():
         mi.add_argument("--dry-run", action="store_true")
         mi.add_argument("--profile", action="append", default=[], help="只處理這個 profile（可重複；Codex 用它的 profile 名稱）；預設全部")
         if verb == "install":
+            mi.add_argument("--allow-channel", action="store_true",
+                            help="不問，直接允許 channel_list、channel_send（agent 不用每次按允許就能把內容傳給頻道裡的其他人）")
             mi.add_argument("--allow-inbox", action="store_true",
                             help="不問，直接在各 Claude profile 的 settings.json 允許 inbox_take、reply（取信和回覆不用每次按允許）")
     sub.add_parser("status", help="登記表與實際狀態的差異、最後活動、context 用量")
@@ -368,6 +376,7 @@ def _init(no_launchd, yes=False, hook=False):
 
 
 ALLOW_QUESTION = "讓 agent 取信和回覆不用每次按允許？(y/N): "
+CHANNEL_QUESTION = "（頻道）讓接上頻道的 agent 不用每次按允許，就能把內容傳給頻道裡的其他人？(y/N): "
 
 
 def _want_inbox_allow(flag, *, dry_run=False, isatty=None, ask=input):
@@ -383,6 +392,39 @@ def _want_inbox_allow(flag, *, dry_run=False, isatty=None, ask=input):
     except EOFError:
         answer = ""
     return (answer or "").strip().lower() == "y"
+
+
+def _want_channel_allow(flag, *, dry_run=False, isatty=None, ask=input):
+    """The same for the channel tools, a question of its own: sending to other people without being asked."""
+    if flag:
+        return True
+    tty = isatty() if isatty is not None else bool(sys.stdin and sys.stdin.isatty())
+    if dry_run or not tty:
+        return False
+    try:
+        answer = ask(CHANNEL_QUESTION)
+    except EOFError:
+        answer = ""
+    return (answer or "").strip().lower() == "y"
+
+
+def _cmd_channel(cfg, run, args):
+    """sampan channel: join and leave are the user's alone (refused to an agent, like hub publish); list only reads."""
+    import os
+
+    from . import channelcmd
+    from .send import command_caller
+    if args.action == "list":
+        return channelcmd.cmd_list(cfg, out)
+    if not args.name or not args.session:
+        out(f"❌ 用法：sampan channel {args.action} <頻道> <session>")
+        return 2
+    if cfg.mcp_confirm and _agent_refused(cfg, command_caller(cfg, run, os.getpid()), out):
+        return 2
+    if args.action == "leave":
+        return channelcmd.cmd_leave(cfg, out, args.name, args.session)
+    return channelcmd.cmd_join(cfg, run, out, input, args.name, args.session, public=args.public, primary=args.primary,
+                               stdin_tty=bool(sys.stdin and sys.stdin.isatty()))
 
 
 def _shows_upgrade_notice(args):
@@ -966,9 +1008,14 @@ def _dispatch(cfg, args):
         from .doctor import current_sampan
         from .runner import run
         if args.action == "install":
+            if args.allow_channel and cfg.mcp_confirm:
+                from .send import command_caller
+                if _agent_refused(cfg, command_caller(cfg, run, os.getpid()), out):
+                    return 2
             allow = _want_inbox_allow(args.allow_inbox, dry_run=args.dry_run)
             return mcp_install.install(cfg, run, out, sampan_path=current_sampan(), dry_run=args.dry_run, profiles=args.profile,
-                                       allow_inbox=allow)
+                                       allow_inbox=allow,
+                                       allow_channel=_want_channel_allow(args.allow_channel, dry_run=args.dry_run))
         return mcp_install.uninstall(cfg, run, out, dry_run=args.dry_run, profiles=args.profile)
     if cmd == "mcp":
         from . import mcp_server, procs
@@ -1031,6 +1078,8 @@ def _dispatch(cfg, args):
                                    **({"over_limit": True} if over else {}))
     if cmd == "rc":
         return _cmd_rc(cfg, run, args)
+    if cmd == "channel":
+        return _cmd_channel(cfg, run, args)
     if cmd in ("connect", "hub"):
         return _cmd_hub(cfg, run, args)
     if cmd == "model":

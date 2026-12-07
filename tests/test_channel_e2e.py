@@ -175,6 +175,12 @@ class TakeBackTheRightTest(Case):
         self.assertEqual(self.blocked().reason, "not-joined")
         self.assertEqual(self.b.store.bindings(), [])
 
+    def test_after_the_sender_is_removed(self):
+        self.p.message()
+        self.p.hub.channel_remove("team", "alice")
+        self.b.refresh()
+        self.assertEqual(self.blocked().reason, "not-joined")
+
     def test_while_paused(self):
         self.p.message()
         self.p.hub.channel_pause("team", True)
