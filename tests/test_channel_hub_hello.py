@@ -1,7 +1,9 @@
 """What a machine says about its joined sessions, and what a member is shown."""
 import json
 import unittest
+from unittest import mock
 
+from sampan.hub import channels
 from tests.channel_helpers import binding, channel_hub, hello
 from tests.hub_helpers import hello_payload, principal
 from tests.hub_person import Device, enroll
@@ -69,6 +71,15 @@ class HelloTest(Case):
         hello(self.hub, self.bob)
         rows = [(a["action"], a["detail"]) for a in self.hub.audit_log(100) if a["action"] in ("channel-joined", "channel-left")]
         self.assertEqual(rows, [("channel-left", "bob/api"), ("channel-joined", "bob/api")])
+
+    def test_changing_the_list_over_and_over_cannot_fill_the_audit_trail(self):
+        with mock.patch.object(channels, "BINDING_LINES_A_DAY", 4):
+            for _ in range(10):
+                hello(self.hub, self.bob, [binding("sid-b")])
+                hello(self.hub, self.bob, [binding("sid-c")])
+        rows = self.hub.audit_log(500)
+        self.assertEqual(len([a for a in rows if a["action"] in ("channel-joined", "channel-left")]), 4)
+        self.assertEqual([a["detail"] for a in rows if a["action"] == "limit"], ["channel-binding-audit"])
 
     def test_revoking_a_machine_drops_its_bindings(self):
         hello(self.hub, self.bob, [binding("sid-b")])

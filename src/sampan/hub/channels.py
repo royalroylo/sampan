@@ -4,12 +4,15 @@ machine says in hello which of its sessions joined; envelopes are routed by thos
 Nothing handed to another person names a machine, an account or an owner: only the channel, the sender's handle and the
 public name of their session.
 """
+from datetime import timedelta
+
 from .. import hubproto as hp
 from .atomic import atomic
 
 NO_SUCH = "沒有頻道 {name}"
 MAX_BINDINGS = 50  # of one machine
 STATUSES = ("idle", "busy", "offline")
+BINDING_LINES_A_DAY = 200  # join and leave lines of one person in the audit trail: a client chooses how often it changes its list
 
 
 class ChannelMixin:
@@ -129,12 +132,26 @@ class ChannelMixin:
                              b.get("status") if b.get("status") in STATUSES else "", at))
             kept[key] = public
         handle = person["handle"] if person is not None else ""
-        for key, public in kept.items():
-            if key not in old:
-                self.audit(m["client_id"], "channel-joined", key[0], f"{handle}/{public}")
-        for key, row in old.items():
-            if key not in kept:
-                self.audit(m["client_id"], "channel-left", key[0], f"{handle}/{row['public']}")
+        changes = [("channel-joined", key[0], public) for key, public in kept.items() if key not in old]
+        changes += [("channel-left", key[0], row["public"]) for key, row in old.items() if key not in kept]
+        if changes:
+            self._audit_bindings(m, handle, changes)
+
+    def _audit_bindings(self, m, handle, changes):
+        """One line a change, up to BINDING_LINES_A_DAY for a person (their machines together); then one line that says
+        the rest of the day is not written. Does not commit."""
+        key = f"binding-lines:{m['person_sub_key'] or m['client_id']}"
+        day = self._now().strftime("%Y-%m-%d")
+        seen_day, _, count = (self.meta(key) or "").partition(" ")
+        written = int(count) if seen_day == day else 0
+        for action, channel, public in changes:
+            if written < BINDING_LINES_A_DAY:
+                self.audit(m["client_id"], action, channel, f"{handle}/{public}")
+            elif written == BINDING_LINES_A_DAY:
+                self.audit(m["client_id"], "limit", handle, "channel-binding-audit")
+            written += 1
+        self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (key, f"{day} {min(written, BINDING_LINES_A_DAY + 1)}"))
 
     def _bound(self, channel, sub_key, public=""):
         """The binding a message to this person reaches: the named public session, else the primary one (the latest chosen
@@ -174,6 +191,121 @@ class ChannelMixin:
         with self._lock:
             peers = self.peers(p)
             return {"peers": peers, "channels": self._channel_view(self._active(p))}
+
+    # ---------- envelopes ----------
+
+    @staticmethod
+    def _channel_envelope(r):
+        """What the other person's machine is handed: these fields and no others."""
+        env = {"v": hp.PROTO, "id": r["id"], "kind": r["kind"], "to": {"machine": r["to_machine"], "session": r["to_session"]},
+               "channel": r["channel"], "from": {"person": r["sender_person"], "session": r["sender_public"] or ""},
+               "created": r["created"], "expires": r["expires"], "body": r["body"] or "", "body_len": r["body_len"] or 0,
+               "stamp": {"hub": bool(r["hub"])}}
+        if r["kind"] == "reply":
+            env.update(in_reply_to=r["in_reply_to"], status=r["status"], reason=r["reason"] or "")
+        if r["kind"] == "receipt":
+            env.update(ref=r["ref"], phase=r["phase"], reason=r["reason"] or "")
+        return env
+
+    def _channel_receipt(self, orig, phase, reason, now):
+        """The hub's receipt for a channel message, to a sender who is still in the channel."""
+        sender = self.db.execute("SELECT * FROM people WHERE handle=?", (orig["sender_person"],)).fetchone()
+        if sender is None or not self._member(orig["channel"], sender["sub_key"]):
+            return
+        code = "" if phase == "taken" else "expired" if phase == "expired" else hp.reason_code(reason)
+        self.db.execute(
+            "INSERT INTO envelopes(id,kind,from_name,from_session,owner,to_machine,to_session,created,expires,state,body,body_len,"
+            "phase,ref,reason,stamped_at,hub,channel,sender_person,sender_public,to_person,to_public,sender_owner)"
+            " VALUES(?,'receipt','hub','',?,?,?,?,?,'queued','',0,?,?,?,?,1,?,?,?,?,?,?)",
+            (hp.new_id(), orig["sender_owner"], orig["from_machine"], orig["from_session"], self._t(now),
+             self._t(now + hp.EXPIRY_PERSON), phase, orig["id"], code, self._t(now), orig["channel"], orig["to_person"],
+             orig["to_public"], orig["sender_person"], orig["sender_public"], orig["sender_owner"]))
+        self._cond.notify_all()
+
+    def _count_envelopes(self, where, *args):
+        return self.db.execute(f"SELECT COUNT(*) FROM envelopes WHERE channel IS NOT NULL AND hub=0 AND {where}", args).fetchone()[0]
+
+    def _channel_full(self, to_machine, size):
+        row = self.db.execute("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM envelopes WHERE to_machine=? AND channel IS NOT NULL"
+                              " AND hub=0 AND state IN ('queued','delivered')", (to_machine,)).fetchone()
+        return row["n"] + 1 > hp.CHANNEL_MAILBOX_CAP or row["b"] + size > hp.CHANNEL_MAILBOX_BYTES
+
+    def _channel_limits(self, channel, sender, to_person, to_machine, size, now):
+        """The brakes on messages (replies and receipts are not counted: one each per message)."""
+        hour, day = self._t(now - timedelta(hours=1)), self._t(now - timedelta(days=1))
+        sent = "channel=? AND kind='message' AND sender_person=? AND stamped_at>?"
+        for what, full in (
+                ("channel-hourly", lambda: self._count_envelopes(sent, channel, sender, hour) >= hp.CHANNEL_HOURLY),
+                ("channel-daily", lambda: self._count_envelopes(sent, channel, sender, day) >= hp.CHANNEL_DAILY),
+                ("channel-total", lambda: self._count_envelopes("channel=? AND kind='message' AND stamped_at>?", channel, day)
+                 >= hp.CHANNEL_TOTAL_DAILY),
+                ("channel-untaken", lambda: self._count_envelopes(
+                    "kind='message' AND sender_person=? AND to_person=? AND state IN ('queued','delivered')", sender, to_person)
+                 >= hp.CHANNEL_UNTAKEN),
+                ("channel-mailbox", lambda: self._channel_full(to_machine, size))):
+            if full():
+                self.note_limit(f"{channel}/{sender}", what)
+                raise hp.ProtoError("channel-limit")
+
+    def _send_channel(self, p, m, fields, digest, now):
+        """A channel envelope of an active machine, already validated and not seen before. Everyone who may not send it
+        gets the same `unknown-target`, whatever the reason (a member alone is told the channel is paused)."""
+        denied = hp.ProtoError("unknown-target")
+        if not self.db.in_transaction:
+            self.db.execute("BEGIN IMMEDIATE")  # membership looked at and the envelope written as one step
+        name, kind = fields["to"]["channel"], fields["kind"]
+        channel = self.db.execute("SELECT * FROM channels WHERE name=?", (name,)).fetchone()
+        if channel is None or m["kind"] != "person" or not self._member(name, m["person_sub_key"]):
+            raise denied
+        me = self._person_by_key(m["person_sub_key"])["handle"]
+        size = hp.envelope_size(fields)
+        if kind == "message":
+            mine = self.db.execute("SELECT * FROM channel_bindings WHERE channel=? AND machine_id=? AND session_id=?",
+                                   (name, m["machine_id"], fields["from_session_id"])).fetchone()
+            if mine is None:
+                raise denied
+            if channel["paused"]:
+                raise hp.ProtoError("channel-paused")
+            to = fields["to"]
+            person = self.db.execute("SELECT * FROM people WHERE handle=? AND state='active'", (to["person"],)).fetchone()
+            if person is None or person["sub_key"] == m["person_sub_key"] or not self._member(name, person["sub_key"]):
+                raise denied
+            target = self._bound(name, person["sub_key"], to["session"])
+            if target is None:
+                raise denied
+            self._channel_limits(name, me, person["handle"], target["machine_id"], size, now)
+            route = {"owner": target["owner"], "to_machine": target["machine_id"], "to_session": target["session_id"],
+                     "from_session": mine["session_id"], "sender_public": mine["public"], "to_person": person["handle"],
+                     "to_public": target["public"]}
+        else:
+            ref = fields["in_reply_to"] if kind == "reply" else fields["ref"]
+            orig = self.db.execute("SELECT * FROM envelopes WHERE id=? AND channel=? AND kind='message' AND to_machine=? AND to_person=?"
+                                   " AND state IN ('delivered','taken')", (ref, name, m["machine_id"], me)).fetchone()
+            if orig is None:
+                raise denied
+            sender = self.db.execute("SELECT * FROM people WHERE handle=? AND state='active'", (orig["sender_person"],)).fetchone()
+            there = self.db.execute("SELECT 1 FROM machines WHERE machine_id=? AND state='active'", (orig["from_machine"],)).fetchone()
+            if sender is None or there is None or not self._member(name, sender["sub_key"]):
+                raise denied
+            column = "in_reply_to" if kind == "reply" else "ref"
+            if self._count_envelopes(f"channel=? AND kind=? AND {column}=?", name, kind, ref):
+                raise hp.ProtoError("bad-envelope", "這則已經回過了")
+            if self._channel_full(orig["from_machine"], size):
+                raise hp.ProtoError("mailbox-full")
+            route = {"owner": orig["sender_owner"], "to_machine": orig["from_machine"], "to_session": orig["from_session"],
+                     "from_session": orig["to_session"], "sender_public": orig["to_public"], "to_person": orig["sender_person"],
+                     "to_public": orig["sender_public"]}
+        self._quota(m, size)
+        stamped = self._t(now)
+        row = {"id": fields["id"], "kind": kind, "from_machine": m["machine_id"], "from_name": "", "channel": name,
+               "sender_person": me, "sender_owner": m["owner"], "in_reply_to": fields.get("in_reply_to"), "ref": fields.get("ref"),
+               "created": fields["created"], "expires": fields["expires"], "state": "queued", "body": fields.get("body") or "",
+               "body_len": len(fields.get("body") or ""), "size": size, "status": fields.get("status"), "phase": fields.get("phase"),
+               "reason": fields.get("reason") or "", "digest": digest, "stamped_at": stamped, **route}
+        self.db.execute(f"INSERT INTO envelopes({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+        self._commit()
+        self._cond.notify_all()
+        return {"id": fields["id"], "accepted_at": stamped, "duplicate": False, "state": "queued"}
 
     # ---------- leaving ----------
 

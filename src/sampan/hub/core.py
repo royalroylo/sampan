@@ -517,6 +517,8 @@ class HubCore(PeopleMixin, ChannelMixin):
     # ---------- send ----------
 
     def _row_envelope(self, r):
+        if r["channel"]:
+            return self._channel_envelope(r)
         env = {"v": hp.PROTO, "id": r["id"], "kind": r["kind"], "to": {"machine": r["to_machine"], "session": r["to_session"]},
                "from_session": r["from_session"] or "", "thread_id": r["thread_id"], "in_reply_to": r["in_reply_to"],
                "created": r["created"], "expires": r["expires"], "body": r["body"] or "", "body_len": r["body_len"] or 0,
@@ -554,9 +556,10 @@ class HubCore(PeopleMixin, ChannelMixin):
                             (who, day, 1, size, size))
 
     def _mailbox_full(self, to_machine, size, owner):
-        row = self.db.execute("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM envelopes WHERE to_machine=? AND state IN ('queued','delivered')",
-                              (to_machine,)).fetchone()
-        total = self.db.execute("SELECT COALESCE(SUM(size),0) FROM envelopes WHERE owner=? AND state IN ('queued','delivered')",
+        # channel envelopes are counted apart (_channel_full): other people cannot fill the owner's own mailbox
+        row = self.db.execute("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM envelopes WHERE to_machine=? AND channel IS NULL"
+                              " AND state IN ('queued','delivered')", (to_machine,)).fetchone()
+        total = self.db.execute("SELECT COALESCE(SUM(size),0) FROM envelopes WHERE owner=? AND channel IS NULL AND state IN ('queued','delivered')",
                                 (owner,)).fetchone()[0]
         if total + size > self.limits.owner_mailbox_bytes:
             self.note_limit(owner, "owner-mailbox")
@@ -578,11 +581,13 @@ class HubCore(PeopleMixin, ChannelMixin):
             known = self.db.execute("SELECT * FROM envelopes WHERE id=?", (fields["id"],)).fetchone()
             unknown = hp.ProtoError("unknown-target", "機器沒登記、還沒核准或已撤銷")
             if known is not None:
-                if known["owner"] != m["owner"]:  # another owner's id: the same answer as a target that is not there
+                if known["sender_owner"] != m["owner"]:  # another owner's id: the same answer as a target that is not there
                     raise unknown
                 if known["from_machine"] != m["machine_id"] or known["digest"] != digest:
                     raise hp.ProtoError("bad-envelope", "這個 id 已用在別的信封")
                 return {"id": fields["id"], "accepted_at": known["stamped_at"], "duplicate": True, "state": known["state"]}
+            if hp.is_channel(fields):
+                return self._send_channel(p, m, fields, digest, now)
             if fields["kind"] == "receipt" and fields.get("phase") != "sent":
                 raise hp.ProtoError("bad-envelope", "client 只能送 phase=sent 的 receipt")
             to = fields["to"]
@@ -596,7 +601,8 @@ class HubCore(PeopleMixin, ChannelMixin):
             else:
                 orig_id = fields.get("in_reply_to") if fields["kind"] == "reply" else fields.get("ref")
                 orig = self.db.execute("SELECT * FROM envelopes WHERE id=?", (orig_id,)).fetchone()
-                if orig is None or orig["kind"] != "message" or orig["from_machine"] != to["machine"] or orig["to_machine"] != m["machine_id"]:
+                if (orig is None or orig["kind"] != "message" or orig["channel"] is not None or orig["from_machine"] != to["machine"]
+                        or orig["to_machine"] != m["machine_id"]):
                     raise hp.ProtoError("unknown-target", "回覆或回條要指向送給你的訊息")
             size = hp.envelope_size(fields)  # the whole envelope counts, not just the text
             if self._mailbox_full(to["machine"], size, m["owner"]):
@@ -606,13 +612,13 @@ class HubCore(PeopleMixin, ChannelMixin):
             try:
                 self.db.execute(
                     "INSERT INTO envelopes(id,kind,from_machine,from_name,from_sub,from_session,owner,to_machine,to_session,thread_id,"
-                "in_reply_to,created,expires,state,body,body_len,size,status,phase,ref,reason,sig,digest,stamped_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "in_reply_to,created,expires,state,body,body_len,size,status,phase,ref,reason,sig,digest,stamped_at,sender_owner)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (fields["id"], fields["kind"], m["machine_id"], m["name"], p.sub, fields.get("from_session") or "", m["owner"],
                  to["machine"], to["session"], fields.get("thread_id"), fields.get("in_reply_to"), fields["created"],
                  fields["expires"], "queued", fields.get("body") or "", len(fields.get("body") or ""), size, fields.get("status"),
                  fields.get("phase"), fields.get("ref"), fields.get("reason") or "",
-                 json.dumps(fields["sig"]) if isinstance(fields.get("sig"), dict) else None, digest, stamped))
+                 json.dumps(fields["sig"]) if isinstance(fields.get("sig"), dict) else None, digest, stamped, m["owner"]))
             except sqlite3.IntegrityError:
                 self._rollback()
                 raise unknown from None
@@ -621,7 +627,7 @@ class HubCore(PeopleMixin, ChannelMixin):
             return {"id": fields["id"], "accepted_at": stamped, "duplicate": False, "state": "queued"}
 
     def _known(self, fields, owner):
-        return isinstance(fields, dict) and self.db.execute("SELECT 1 FROM envelopes WHERE id=? AND owner=?",
+        return isinstance(fields, dict) and self.db.execute("SELECT 1 FROM envelopes WHERE id=? AND sender_owner=?",
                                                             (fields.get("id"), owner)).fetchone()
 
     # ---------- receive ----------
@@ -633,10 +639,18 @@ class HubCore(PeopleMixin, ChannelMixin):
             m = self._active(p)
             now = self._now()
             stale = self._t(now - timedelta(seconds=self.limits.visibility_timeout))
-            rows = self.db.execute(
-                "SELECT * FROM envelopes WHERE to_machine=? AND owner=? AND expires>? AND (state='queued' OR (state='delivered' AND last_attempt<=?))"
-                " AND (from_machine IS NULL OR from_machine IN (SELECT machine_id FROM machines WHERE state='active'))"  # not from a revoked machine
-                " ORDER BY seq LIMIT ?", (m["machine_id"], m["owner"], self._t(now), stale, min(limit, hp.POLL_BATCH))).fetchall()
+            able = self.meta(f"channel:{m['client_id']}") == "1"  # an older client is handed no channel envelopes
+
+            def waiting():
+                return self.db.execute(
+                    "SELECT * FROM envelopes WHERE to_machine=? AND owner=? AND expires>? AND (state='queued' OR (state='delivered' AND last_attempt<=?))"
+                    " AND (from_machine IS NULL OR from_machine IN (SELECT machine_id FROM machines WHERE state='active'))"  # not from a revoked machine
+                    " AND (channel IS NULL OR (? AND (kind<>'message' OR channel NOT IN (SELECT name FROM channels WHERE paused=1))))"
+                    " ORDER BY seq LIMIT ?", (m["machine_id"], m["owner"], self._t(now), stale, able, min(limit, hp.POLL_BATCH))).fetchall()
+            rows = waiting()
+            if rows and not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")  # looked at again under the write lock: a removal in between stays removed
+                rows = waiting()
             for r in rows:
                 self.db.execute("UPDATE envelopes SET state='delivered', attempts=attempts+1, last_attempt=? WHERE id=?",
                                 (self._t(now), r["id"]))
@@ -685,6 +699,8 @@ class HubCore(PeopleMixin, ChannelMixin):
             m = self._active(p)
             now = self._now()
             done = 0
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
             for i in ids[:hp.POLL_BATCH * 5]:
                 r = self.db.execute("SELECT * FROM envelopes WHERE id=? AND to_machine=? AND owner=?", (i, m["machine_id"], m["owner"])).fetchone()
                 if r is None:
@@ -696,7 +712,8 @@ class HubCore(PeopleMixin, ChannelMixin):
                     self.db.execute("UPDATE envelopes SET state='taken', taken_at=?, body_purge_at=? WHERE id=?",
                                     (self._t(now), self._t(now + hp.BODY_KEEP), i))
                 else:
-                    self.db.execute("UPDATE envelopes SET state='rejected', reason=?, body=NULL WHERE id=?", (str(reason)[:200], i))
+                    why = hp.reason_code(reason) if r["channel"] else str(reason)[:200]
+                    self.db.execute("UPDATE envelopes SET state='rejected', reason=?, body=NULL WHERE id=?", (why, i))
                 if r["kind"] == "message":
                     self._hub_receipt(r, "taken" if result == "taken" else "rejected", str(reason)[:200], now)
                 done += 1
@@ -706,6 +723,9 @@ class HubCore(PeopleMixin, ChannelMixin):
     def _hub_receipt(self, orig, phase, reason, now):
         """The hub's own receipt for a message, to the machine that sent it (no signature: the hub says it, not the owner)."""
         if not orig["from_machine"]:
+            return
+        if self.version >= 3 and orig["channel"]:
+            self._channel_receipt(orig, phase, reason, now)
             return
         rid = hp.new_id()
         self.db.execute(
@@ -722,7 +742,7 @@ class HubCore(PeopleMixin, ChannelMixin):
         """Take back an envelope the target has not been handed. {cancelled, state}."""
         with self._lock:
             m = self._active(p)
-            r = self.db.execute("SELECT * FROM envelopes WHERE id=? AND from_machine=? AND owner=?",
+            r = self.db.execute("SELECT * FROM envelopes WHERE id=? AND from_machine=? AND sender_owner=?",
                                 (env_id, m["machine_id"], m["owner"])).fetchone()
             if r is None:
                 raise hp.ProtoError("not-found")

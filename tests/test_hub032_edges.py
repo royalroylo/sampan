@@ -67,7 +67,7 @@ class HeadersTest(HttpCase):
                    self.call(server, "/v1/peers", token="garbage")}
         self.assertEqual(len(answers), 1, answers)
         self.assertEqual(next(iter(answers))[0], 401)
-        self.assertEqual(self.call(server, "/v1/peers", d), (200, b'{"peers": []}'))
+        self.assertEqual(self.call(server, "/v1/peers", d), (200, b'{"peers": [], "channels": []}'))
 
     def test_an_owner_has_a_share_of_the_connections_and_a_stranger_takes_none_of_it(self):
         server = self.serve(max_per_owner=1, max_pending_conns=1)
