@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/royalroylo/sampan/main/install.sh |
 Or by hand, two lines:
 
 ```
-uv tool install git+https://github.com/royalroylo/sampan@v0.32.0
+uv tool install git+https://github.com/royalroylo/sampan@v0.33.0
 sampan init
 ```
 
@@ -48,6 +48,7 @@ Tip: sampan is a long name to type, and on macOS `sam` plus Tab collides with `/
 - The first run of 0.15 upgrades the registry and folders files to the new format, after a backup into `backup-0.15-<time>/`; the first run of 0.17 moves the dispatches from `dispatches.json` into `dispatches.db`, after a backup into `backup-0.17-<time>/` (`sampan migrate --revert` writes them back in the format 0.16 reads; run it before downgrading to 0.16).
 - Claude's `settings.json` is not touched unless you run `sampan init --hook` (or accept repairing a hook installed earlier).
 - Only when you agree (answer y to `sampan mcp install`'s question 「讓 agent 取信和回覆不用每次按允許？」, or pass `--allow-inbox`) does it add two entries, `mcp__sampan__inbox_take` and `mcp__sampan__reply`, to `permissions.allow` in each Claude profile's `settings.json`, after a backup `settings.json.bak-sampan-<time>`, leaving everything else as it was; `sampan mcp uninstall` removes only those two.
+- The channel tools `channel_list` and `channel_send` (messaging another person's agent, see [docs/en/hub.md](docs/en/hub.md)) are added to `permissions.allow` only after **a consent of their own** (`sampan mcp install`'s second question, or `--allow-channel` passed by you); `sampan mcp uninstall` removes them too.
 - It types into tmux panes only when you act: open, resume, stop, move or send (`sampan send` / `send-batch`, only into an empty prompt). A direct send (`--raw`) pastes one line starting with `/` and presses Enter, and no other key. A send with `--restore` to a stopped session reattaches it first (only the launch line, as `sampan restore` does, then the Remote Control name reset); a trust prompt or any other prompt is never answered for you.
 - Only when you run `sampan mcp install` does it add the sampan MCP to each profile's and Codex's config (`claude mcp add --scope user`, `codex mcp add`); `sampan mcp uninstall` removes it. Both also edit Codex's `config.toml`: with `[mcp] confirm` on (the default) `install` adds the settings that make Codex ask before sampan's acting tools, and `install` with confirm off and `uninstall` remove only the ones set to `prompt` (tables a user set to `approve` are left); only sampan's own `[mcp_servers.sampan.tools.*]` tables change, each time after a backup `config.toml.bak-sampan-<time>`.
 - Network: while the UI is open it checks sampan's version tags on GitHub at most every 6 hours; `U` checks again right away when no newer version is known yet, and `sampan update` always checks again.
@@ -87,7 +88,7 @@ The full key reference, the commands and the rules for restore are in the [usage
 - [Usage](docs/en/usage.md)
 - [Session lifecycle: active, retired and running](docs/en/lifecycle.md)
 - [SSH and tmux setup](docs/en/setup.md)
-- [The hub: messages between your own machines](docs/en/hub.md)
+- [The hub: messages between your own machines, and channels between people](docs/en/hub.md)
 - [Configuration and registry formats](docs/en/reference.md)
 - [Platforms and limits](docs/en/platforms.md)
 - [SECURITY.md](SECURITY.md)

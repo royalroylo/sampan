@@ -136,7 +136,8 @@ while IFS= read -rsN1 ch; do
     case "$ch" in
         $'\033') IFS= read -rsN5 -t 1 rest
             if [ "$rest" = "[200~" ]; then inpaste=1; fi ;;
-        $'\r'|$'\n') t="$buf"; buf=""; submit "$t"; collapsed=""; draw ;;
+        $'\r'|$'\n') t="$buf"; buf=""; c="$collapsed"; collapsed=""; draw; collapsed="$c"  # the box empties before the turn
+            submit "$t"; collapsed=""; draw ;;
         $'\025') buf=""; collapsed=""; draw ;;
         $'\177') buf=${buf%?}; draw ;;
         *) buf+="$ch"; draw ;;

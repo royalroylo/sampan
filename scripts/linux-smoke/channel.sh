@@ -29,7 +29,10 @@ waitfor() {  # waitfor <seconds> <container> <command>: until the command succee
 step "hub and the two machines"
 docker run -d --name zz-chan-hub zz-sampan-linux-img sleep 3600 >/dev/null
 for c in alice bob; do docker run -d --name "zz-chan-$c" --network container:zz-chan-hub zz-sampan-linux-img sleep 3600 >/dev/null; done
-for c in hub alice bob; do in_ "$c" 'uv tool install --python 3.12 ~/src >/dev/null 2>&1' || bad "install on $c"; done
+for c in hub alice bob; do
+    in_ "$c" 'uv tool install --python 3.12 ~/src >/dev/null 2>&1' || bad "install on $c"
+    in_ "$c" 'ln -sf "$(uv python find 3.12)" ~/.local/bin/python3'  # the image has no python3 on PATH
+done
 docker exec -d zz-chan-hub bash -c "$P bash ~/src/scripts/linux-smoke/channel-hub.sh > ~/hub.log 2>&1"
 expect "hub answers" waitfor 60 hub 'curl -fsS http://127.0.0.1:8787/health'
 for c in alice bob; do
@@ -53,7 +56,7 @@ for c in alice bob; do docker exec -d "zz-chan-$c" bash -c "$P sampan connect > 
 expect "alice sees the channel" waitfor 90 alice 'sampan channel list | grep -q "^team"'
 expect "bob sees the channel" waitfor 90 bob 'sampan channel list | grep -q "^team"'
 
-[ "$fails" = 0 ] || { echo "setup failed, stopping here"; in_ alice 'cat ~/login.log | tail -15; tail -5 ~/connect.log ~/.local/state/sampan/actions.log'; in_ hub 'tail -10 ~/hub.log'; exit "$fails"; }
+[ "$fails" = 0 ] || { echo "setup failed, stopping here"; in_ alice 'cat ~/login.log | tail -15; tail -n 5 ~/connect.log ~/.local/state/sampan/actions.log'; in_ hub 'tail -10 ~/hub.log'; exit "$fails"; }
 
 step "one session each, joined by its person at a terminal"
 for c in alice bob; do
@@ -69,7 +72,7 @@ done
 expect "alice sees bob's session" waitfor 90 alice 'sampan channel list | grep -q "@bob　api"'
 expect "bob sees alice's session" waitfor 90 bob 'sampan channel list | grep -q "@alice　web"'
 
-[ "$fails" = 0 ] || { echo "join failed, stopping here"; for c in alice bob; do in_ "$c" 'cat ~/join.log; tail -5 ~/mcp.err ~/.local/state/sampan/actions.log; sampan channel list'; done; exit "$fails"; }
+[ "$fails" = 0 ] || { echo "join failed, stopping here"; for c in alice bob; do in_ "$c" 'cat ~/join.log; tail -n 5 ~/mcp.err ~/.local/state/sampan/actions.log; sampan channel list'; done; exit "$fails"; }
 
 step "1. alice -> bob and the reply back"
 in_ alice "tmux send-keys -t web 'CHSEND team @bob/api ping-from-alice' Enter"
@@ -100,7 +103,7 @@ step "5. what a taken-over hub could forge"
 bob_id=$(in_ bob "sed -n 's/^id = \"\(.*\)\"/\1/p' ~/.config/sampan/machine.toml")
 sid=$(in_ bob "python3 -c 'import sqlite3,os; print(sqlite3.connect(os.path.expanduser(\"~/.local/state/sampan/remote.db\")).execute(\"select session_id from channel_bindings\").fetchone()[0])'")
 before=$(in_ bob "sampan dispatches --all | wc -l")
-docker exec -i zz-chan-hub python3 - "$bob_id" "$sid" <<'PY'
+docker exec -i zz-chan-hub /home/tester/.local/bin/python3 - "$bob_id" "$sid" <<'PY'
 import os, sqlite3, sys, uuid
 from datetime import datetime, timedelta, timezone
 bob, sid = sys.argv[1:]

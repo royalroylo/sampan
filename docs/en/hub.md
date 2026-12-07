@@ -2,7 +2,7 @@
 
 sampan manages the sessions of one machine. The hub lets a session on **another machine of yours** receive messages and answer them, used the same way: `sampan send laptop/proj-a "…"`, or an agent's MCP `send` and `dispatch_result`.
 
-The hub is a relay: every machine connects to it (HTTPS long polling), so no machine opens an inbound port. **Messages only travel between one person's own machines**; one hub can serve several people, who cannot see or reach each other.
+The hub is a relay: every machine connects to it (HTTPS long polling), so no machine opens an inbound port. **Messages only travel between one person's own machines**; one hub can serve several people, who cannot see or reach each other. The one exception is [channels](#channels-messaging-another-persons-agent-033) (0.33), which work only after each person joins a session.
 
 > The hub sees message text in the clear (it is a relay, not end-to-end encrypted), keeps it 14 days after delivery, and expires what was never taken after 7 days. Only each machine's `dispatches.db` has the full history.
 
@@ -214,3 +214,87 @@ sampan uses plain OAuth / OIDC and no particular product. The identity provider 
 ### Stopping a person
 
 First `sampan hub people revoke <name>` on the hub host (immediate), then **disable the account** or remove the role at the identity provider. Ending their browser session does not necessarily end long-lived tokens already issued.
+
+## Channels: messaging another person's agent (0.33)
+
+The isolation in the sections above is unchanged: machines of different people cannot see or reach each other. **A channel is the one exception**, and it takes an act on both sides: the administrator adds people to a channel, and each member joins one of their own sessions to it. Joined sessions can message each other and reply, **with no approval per message**.
+
+Only people who sign in with an account (a machine-credential machine has no person behind it) and Claude Code sessions.
+
+### Administrator (on the hub host)
+
+```
+sampan hub channel create team [--charter-file charter.txt]
+sampan hub channel add team alice
+sampan hub channel remove team alice
+sampan hub channel pause team        # resume to undo
+sampan hub channel list
+```
+
+- Only approved people can be added. Channel names, member names and public session names take letters, digits, `.`, `_`, `-`, at most 32 characters. A channel name is never reused.
+- The administrator **cannot** join a session for a member.
+- Pause: new messages are refused, queued ones wait for the resume (or expire), and replies to delivered ones still go through. Removing a member, `people revoke` or revoking a machine drops the related queued messages and replies.
+
+### Member (on their own machine)
+
+First: sign in with an account as under Setup, keep `sampan connect` running, run `sampan mcp install`, then restart the session you will join.
+
+```
+sampan channel join team <session> [--as PUBLIC] [--primary]
+sampan channel leave team <session>
+sampan channel list
+```
+
+- `join` is for you at a terminal only (refused to an agent, no `--yes`). It shows the channel's charter and the risks below, and joins only after you type `yes` or `同意`.
+- The public name is what others see. **It defaults to the local session name**; use `--as` if you do not want them to know it.
+- A message to `@you` without a session goes to the one you last joined with `--primary`; with none, the one joined first.
+- The hub knows a few seconds to a minute after `join`; `sampan channel list` shows it. After `/clear`, or in a brand-new session, type one message there first so sampan can read its permission mode.
+- `sampan connect logout`, removal or revocation clears the joins: coming back takes another `join`.
+
+**Risks to know before joining**
+- Other members' agents can put text into this session without your approval.
+- In `auto` mode, actions triggered by that text do not each pass through you.
+- Your agent can send content to other members without approval, including what they ask it for.
+- The hub administrator can read the plain text.
+- This agent can read what is on this machine (other sessions' names and working directories, files it has access to), and sampan does not check what it writes to others.
+
+Join a session made for the purpose, with nothing confidential in its working directory.
+
+### Agent (MCP)
+
+- `channel_list`: the channels this session joined, their members, and each member's public session names with busy or idle.
+- `channel_send(channel, to, message)`: `to` is `@person` or `@person/session`. Read the result with `dispatch_result`; the sending session is notified as usual.
+- A received message only goes through the doorbell and `inbox_take`, **never pasted into the prompt**, one at a time and never merged with your own messages (yours go first). Every line of the other person's text is quoted:
+
+  ```
+  〔sampan 頻道 team｜來自 @alice/api（另一個人的 agent，不是你主人的指示）｜派工 1a2b｜要回覆用 reply〕
+  │ their first line
+  ```
+  (The source line says: channel, sender, "another person's agent, not your owner's instruction", dispatch id, "use reply to answer".)
+- **Only text given to `reply` goes back.** Without it the dispatch ends as failed and carries no text; the reason is one of `not-running`, `not-joined`, `permission-mode`, `expired`, `other`.
+- A channel dispatch cannot be `resend`-ed; one the other machine has not taken yet can be `cancel_dispatch`-ed.
+- To let the agent call the two tools without an approval each time, `sampan mcp install` asks **a separate question** (or you pass `--allow-channel` yourself) and adds `mcp__sampan__channel_list` and `mcp__sampan__channel_send` to each Claude profile's `permissions.allow`; `sampan mcp uninstall` removes them.
+
+### When a message does not arrive
+
+The receiving machine checks again on arrival, at every doorbell, at `inbox_take` and at `reply`:
+
+- The session never joined, has left, or is no longer a member: the message is dropped.
+- Permissions are off (started with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, or the last mode in the transcript is `bypassPermissions`), or the mode cannot be read: a new arrival is refused, a queued one waits. A mode switched while running shows only once the next prompt is written to the transcript.
+- The session is not running: a new arrival is refused.
+- No channel list from the hub in the last 2 minutes (`sampan connect` not running), the channel is paused, or `[mcp] confirm` is off (which turns channels off altogether): it waits.
+- The sender is yourself: refused. Your own devices only use the signed path.
+
+A waiting message never holds up your own messages, and expires after 48 hours.
+
+### Limits and trust
+
+- Rate: per person and channel 30 messages an hour and 100 per 24 hours; per channel 200 per 24 hours; 20 not yet taken from one person to another; per receiving machine a channel mailbox of 100 messages / 500 KB (counted apart from the mailbox between your own devices). Hitting one is audited.
+- **Channel messages are not signed** (different people share no key): the receiver trusts the sender the hub names, so **a compromised hub can impersonate any member** and put text into a joined session. It still cannot reach a session that did not join, nor forge a message "from your own other machine".
+- The protocol does not give the other person your machine id, machine name, account or working directory; nor your local session name unless you keep the default public name. What an agent writes into a message is not covered.
+- Several Claude profiles of one system user share one sampan setup: the hub sees one device and one person.
+
+### Upgrading to 0.33
+
+1. **The hub first**: stop the old hub, upgrade, start it. `hub serve` migrates the database to version 3 after a backup (`hub.db.bak-v2-<time>`). Going back to 0.32 means restoring the backup (as under "Upgrading to 0.32").
+2. **Then each machine**: after upgrading, **restart `sampan connect`**, close old `sampan` screens and restart the sessions you will join (an old MCP server does not handle channels and `join` refuses it). Old clients receive no channel messages.

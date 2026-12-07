@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-08
+
+Upgrading: **the hub first** (stop the old hub, upgrade, start it; `hub serve` migrates `hub.db` to version 3 after a backup, and going back to 0.32 means restoring it). Then each machine: upgrade, **restart `sampan connect`**, close old `sampan` screens, and restart the sessions that will join a channel. Machines that use no channel work as before; old clients receive no channel messages.
+
+### Added
+- Channels: a Claude session of one person can message a session of another and get a reply. Hub side: `sampan hub channel create / add / remove / pause / resume / list`. Member side, at a terminal: `sampan channel join / leave / list`. Agent side: the MCP tools `channel_list` and `channel_send` (no approval per message); replies use `reply` and `dispatch_result` as before. `sampan mcp install` asks separately before allowing the two tools (`--allow-channel`).
+- A received channel message only goes through the doorbell and `inbox_take` (never pasted), alone, with every line quoted and the sender named as another person's agent; only an explicit `reply` goes back. It is refused or held for a session that did not join, runs with permissions off, or whose mode cannot be read.
+- Channel limits (per sender, per channel, not yet taken, and a mailbox of their own) and audit lines for channel changes.
+
+### Changed
+- A machine signed in as a person may run `sampan connect` without an owner key (it can then use channels only).
+
+### Known limits
+- Channel messages are not signed: a compromised hub can impersonate a member towards joined sessions.
+- Claude Code sessions only. No retraction, correction or broadcast.
+- A permission mode switched while a session runs is seen only after its next prompt.
+- Tried with two people in Linux containers with a stand-in agent; not yet on WSL.
+
 ## [0.32.0] - 2026-12-06
 
 Upgrading a hub host: stop the old hub, upgrade, start it. `hub serve` migrates `hub.db` to version 2 after a backup. Clients need nothing; machine credentials keep working (now "the old way", to be removed later). A hub started without the new flags (`--device-client`, `--roles-claim`, `--require-role`, `--public-url`) still serves machine credentials, but the per-owner limits apply to them at once, all as owner `self` (8 machines, 12 connections, 2000 messages and 8 MB a day, 5 MB of mailbox): check the machine count first (docs/hub.md). Going back to 0.31 after the migration: with machine credentials only the new database still opens; once any person has registered, restore the backup.
