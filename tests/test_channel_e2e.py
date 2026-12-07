@@ -130,8 +130,8 @@ class NeverMergedNeverPastedTest(Case):
         self.assertFalse([x for x in self.b.pasted() if "SECRET-WORDS" in x])
         self.assertIsNotNone(with_beat)
 
-    def test_an_older_mcp_server_gets_no_doorbell(self):
-        self.b.beat(version="0.32.0")
+    def test_a_server_without_the_channel_rules_gets_no_doorbell(self):
+        self.b.beat(version="0.99.0")
         self.p.message()
         self.assertEqual((self.b.pasted(), self.received().reason), ([], doorbell.REASON_CHANNEL_NO_MCP))
 
@@ -142,7 +142,7 @@ class NeverMergedNeverPastedTest(Case):
         self.assertEqual(old, [])
 
     def test_it_expires_after_48_hours_and_not_after_30_minutes(self):
-        self.b.beat(version="0.32.0")
+        self.b.beat(version="0.99.0")
         sent = self.p.message()
         self.clock.advance(hours=2)
         self.b.refresh()

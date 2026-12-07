@@ -69,7 +69,7 @@ class Box:
     def mode(self, mode):
         self.record({"type": "user", "permissionMode": mode, "message": {"role": "user", "content": "hi"}})
 
-    def beat(self, version="0.33.0"):
+    def beat(self, version="0.32.1.dev5;channel"):
         with dispatch.transaction(self.cfg.state_dir) as items:
             items.conn.execute("INSERT OR REPLACE INTO inboxes (session_id, nonce, agent, conversation, pid, started, version, at) "
                                "VALUES (?, 'n', 'claude', ?, ?, ?, ?, ?)",

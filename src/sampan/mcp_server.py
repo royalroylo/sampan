@@ -949,7 +949,8 @@ class Server:
                 return
             with dispatch.transaction(self.cfg.state_dir, wait_s=2) as items:
                 heartbeat.beat(items.conn, session_id=caller.id, agent=caller.agent, conversation=row.sid,
-                               nonce=self.nonce, pid=os.getpid(), started=self.started, version=current_version(),
+                               nonce=self.nonce, pid=os.getpid(), started=self.started,
+                               version=current_version() + heartbeat.CHANNEL_MARK,
                                now=self.now_fn(), alive=os.kill, start_of=self.start_of)
         except Exception as e:  # noqa: BLE001  (a heartbeat must never stop the server or its watcher)
             _log(f"心跳寫不進去：{e!r}")

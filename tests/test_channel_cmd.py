@@ -6,7 +6,7 @@ import json
 import unittest
 from unittest import mock
 
-from sampan import channel, channelcmd, cli, mcp_install, mcp_server
+from sampan import channel, channelcmd, cli, dispatch, heartbeat, mcp_install, mcp_server
 from sampan.send import Caller, CallerUnsure
 from sampan.status import State
 from tests.channel_box import Pair
@@ -76,7 +76,7 @@ class JoinTest(Case):
         self.b.mode("bypassPermissions")
         self.refused("bypassPermissions")
         self.b.mode("auto")
-        self.b.beat(version="0.32.0")
+        self.b.beat(version="0.99.0")
         self.refused("sampan mcp install")
         self.b.beat()
         self.b.set_row(state=State.STOPPED)
@@ -182,6 +182,13 @@ class ToolTest(Case):
         self.a.mode("auto")
         self.a.cfg = dataclasses.replace(self.a.cfg, mcp_confirm=False)
         self.assertEqual(self.refused(self.make(self.a)), channel.REASON_CONFIRM_OFF)
+
+    def test_the_server_says_it_knows_the_channel_rules(self):
+        server = self.make(self.a, start_of=lambda pid: "2026-10-26T08:00:00")
+        server.beat()
+        with dispatch.transaction(self.a.cfg.state_dir) as items:
+            versions = [r["version"] for r in items.conn.execute("SELECT version FROM inboxes WHERE nonce=?", (server.nonce,))]
+        self.assertEqual([v.endswith(heartbeat.CHANNEL_MARK) for v in versions], [True])
 
     def test_send_does_not_ask_the_user(self):
         tools = {t["name"]: t for t in mcp_server.tools_list(True)}

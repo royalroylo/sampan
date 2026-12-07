@@ -57,9 +57,9 @@ def cmd_join(cfg, run, out, ask, name, session, *, public=None, primary=False, s
             return _refuse(out, f"{found.tmux} 沒在執行")
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
             beat = heartbeat.valid(items.conn, session_id=row.id, conversation=row.sid, now=now, alive=alive,
-                                   start_of=lambda pid: procs.start_time(pid, run), minimum=channel.MIN_BEAT)
+                                   start_of=lambda pid: procs.start_time(pid, run), channel=True)
         if beat is None:
-            return _refuse(out, f"{found.tmux} 沒有可用的 sampan MCP（要 0.33 以上）：sampan mcp install，再重開那個 session")
+            return _refuse(out, f"{found.tmux} 沒有支援頻道的 sampan MCP：sampan mcp install，再重開那個 session")
         if why := channel.permission_problem(cfg, run, row):
             return _refuse(out, why)
         shown = public or found.tmux

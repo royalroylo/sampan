@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import dispatch, doorbell, heartbeat
+from . import dispatch, doorbell
 from . import hubproto as hp
 from .claude_state import find_transcript, last_permission_mode
 from .procs import is_descendant, list_procs
@@ -16,7 +16,6 @@ from .remote_store import RemoteStore
 from .status import State
 from .tmux import Tmux
 
-MIN_BEAT = heartbeat.CHANNEL_MIN_VERSION
 CACHE = "channels"  # remote.db state: what the hub last said, and when
 CACHE_FRESH_S = 120
 BYPASS = "bypassPermissions"
