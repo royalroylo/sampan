@@ -53,9 +53,9 @@ def forget(conn, nonce):
     conn.execute("DELETE FROM inboxes WHERE nonce = ?", (nonce,))
 
 
-def _version_ok(v):
+def _version_ok(v, minimum=MIN_VERSION):
     try:
-        return tuple(int(x) for x in (v or "").split(".")[:2]) >= MIN_VERSION
+        return tuple(int(x) for x in (v or "").split(".")[:2]) >= minimum
     except ValueError:
         return False
 
@@ -70,15 +70,15 @@ def _pid_alive(alive, pid):
     return True
 
 
-def valid(conn, *, session_id, conversation, now, alive=os.kill, start_of=procs.start_time):
+def valid(conn, *, session_id, conversation, now, alive=os.kill, start_of=procs.start_time, minimum=MIN_VERSION):
     """The newest heartbeat of session_id that is fresh (within HEARTBEAT_S), whose process is alive with the recorded
-    start time, that serves `conversation` (what the registry sees now) and comes from sampan 0.17 or later; else None."""
+    start time, that serves `conversation` (what the registry sees now) and comes from sampan `minimum` (0.17) or later; else None."""
     try:
         rows = conn.execute("SELECT * FROM inboxes WHERE session_id = ? ORDER BY at DESC", (session_id,)).fetchall()
     except sqlite3.Error:
         return None
     for row in rows:
-        if row["conversation"] != conversation or not _version_ok(row["version"]):
+        if row["conversation"] != conversation or not _version_ok(row["version"], minimum):
             continue
         if _live(row, now, alive, start_of) and row["started"]:
             return row

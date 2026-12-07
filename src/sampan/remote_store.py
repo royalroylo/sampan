@@ -24,6 +24,10 @@ CREATE TABLE peers (machine_id TEXT PRIMARY KEY, name TEXT, sessions TEXT, updat
 CREATE TABLE published (session TEXT PRIMARY KEY, alias TEXT);
 CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT);
 """
+# added beside version 1 rather than as a new version: an older sampan ignores it, and downgrading costs nothing
+CHANNEL_BINDINGS = """CREATE TABLE IF NOT EXISTS channel_bindings (
+    channel TEXT, session_id TEXT, public TEXT, primary_at TEXT, handle TEXT, joined_at TEXT, PRIMARY KEY (channel, session_id)
+)"""
 BACKOFF_MAX = 300  # seconds between two tries of one envelope, at most
 
 
@@ -44,6 +48,8 @@ class RemoteStore:
             self.db.executescript(SCHEMA)
             self.db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             self.db.commit()
+        self.db.execute(CHANNEL_BINDINGS)
+        self.db.commit()
         try:
             os.chmod(self.path, 0o600)
         except OSError:
@@ -161,6 +167,27 @@ class RemoteStore:
     def peers_get(self):
         return [{"machine_id": r["machine_id"], "name": r["name"], "sessions": json.loads(r["sessions"]), "updated": r["updated"]}
                 for r in self.db.execute("SELECT * FROM peers ORDER BY name")]
+
+    def bind(self, channel, session_id, public, handle, primary_at=""):
+        """This session (its registry id) joined channel. primary_at: when --primary chose it (the others of the channel
+        lose it), "" to keep what it had."""
+        with self._lock:
+            if primary_at:
+                self.db.execute("UPDATE channel_bindings SET primary_at='' WHERE channel=?", (channel,))
+            self.db.execute("INSERT INTO channel_bindings VALUES(?,?,?,?,?,?) ON CONFLICT(channel,session_id) DO UPDATE SET"
+                            " public=excluded.public, handle=excluded.handle,"
+                            " primary_at=CASE WHEN excluded.primary_at='' THEN primary_at ELSE excluded.primary_at END",
+                            (channel, session_id, public, primary_at, handle, self._t()))
+            self.db.commit()
+
+    def unbind(self, channel, session_id):
+        with self._lock:
+            n = self.db.execute("DELETE FROM channel_bindings WHERE channel=? AND session_id=?", (channel, session_id)).rowcount
+            self.db.commit()
+            return n > 0
+
+    def bindings(self):
+        return [dict(r) for r in self.db.execute("SELECT * FROM channel_bindings ORDER BY channel, public")]
 
     def publish(self, session, alias=""):
         with self._lock:

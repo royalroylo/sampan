@@ -73,6 +73,29 @@ def find_transcript(profiles, session_id, prefer=None):
     return None
 
 
+@cache_by_stat
+def _last_permission_mode(path):
+    for line in reverse_lines(path):
+        if '"permissionMode"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and not rec.get("isSidechain") and isinstance(rec.get("permissionMode"), str):
+            return rec["permissionMode"]
+    return None
+
+
+def last_permission_mode(path):
+    """The permission mode a transcript last recorded (a typed message carries it, and a switch may write a record of
+    its own); None when there is none or it cannot be read."""
+    try:
+        return _last_permission_mode(path)
+    except OSError:
+        return None
+
+
 def transcript_owners(profiles, path):
     """Names of the profiles whose projects dir holds path, compared by realpath (a projects/ shared through a
     symlink counts for every profile that links it)."""
