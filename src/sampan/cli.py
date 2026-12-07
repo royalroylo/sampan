@@ -81,9 +81,11 @@ def build_parser():
     cn.add_argument("--print", dest="print_only", action="store_true", help="install：只印出會寫的檔與會跑的指令，什麼都不做")
     cn.add_argument("--yes", action="store_true", help="install／uninstall：不問確認（只有使用者自己要求時才加）")
     hb = sub.add_parser("hub", help="hub：這台機器發布 session（publish）、看對方（peers）；hub 主機上 serve、machines、approve、revoke")
-    hb.add_argument("action", choices=("publish", "unpublish", "peers", "status", "serve", "machines", "people", "approve", "revoke", "audit", "install"))
+    hb.add_argument("action", choices=("publish", "unpublish", "peers", "status", "serve", "machines", "people", "approve", "revoke", "audit", "install", "channel"))
     hb.add_argument("name", nargs="?", help="session 名稱（publish、unpublish）、機器（approve、revoke：#ref、owner/名稱或名稱），或 people 的 approve／revoke")
-    hb.add_argument("person", nargs="?", help="people approve／revoke：#ref 或名稱")
+    hb.add_argument("person", nargs="?", help="people approve／revoke：#ref 或名稱；channel：頻道名稱")
+    hb.add_argument("member", nargs="?", help="channel add／remove：成員的名稱（handle）")
+    hb.add_argument("--charter-file", dest="charter_file", help="channel create：頻道公約的檔（UTF-8，8 KiB 內）")
     hb.add_argument("--handle", help="people approve：這個人的名稱（核准時指定，撤銷也不釋出）")
     hb.add_argument("--join-owner", dest="join_owner", help="people approve：併入既有的 owner（看得到它所有機器；要加 --confirm-join）")
     hb.add_argument("--confirm-join", dest="confirm_join", action="store_true", help="people approve：已確認現有成員同意併入")
@@ -575,7 +577,7 @@ def main(argv=None):
         return 130
 
 
-HUB_HOST_ACTIONS = ("serve", "install", "machines", "people", "approve", "revoke", "audit")
+HUB_HOST_ACTIONS = ("serve", "install", "machines", "people", "approve", "revoke", "audit", "channel")
 
 
 def _hub_host_command(args):
@@ -669,7 +671,7 @@ def _cmd_hub(cfg, run, args):
                 and not (args.action == "install" and args.print_only)
     else:
         acting = args.action in ("publish", "unpublish", "serve", "approve", "revoke") or (args.action == "install" and not args.print_only) \
-            or (args.action == "people" and args.name is not None)
+            or (args.action == "people" and args.name is not None) or (args.action == "channel" and args.name != "list")
     if acting and cfg.mcp_confirm:
         if args.cmd == "hub" and args.action == "serve":
             # what a service manager starts and restarts (KeepAlive): a process table that cannot be read is no reason to
@@ -720,6 +722,7 @@ def _cmd_hub(cfg, run, args):
     if action == "install":
         return hubcmd.cmd_hub_install(cfg, args, out)
     return {"serve": hubcmd.cmd_serve, "machines": hubcmd.cmd_machines, "people": hubcmd.cmd_people, "approve": hubcmd.cmd_approve,
+            "channel": hubcmd.cmd_channel,
             "revoke": hubcmd.cmd_revoke, "audit": hubcmd.cmd_audit}[action](args, out)
 
 

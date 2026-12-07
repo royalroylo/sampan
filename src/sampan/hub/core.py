@@ -20,6 +20,7 @@ from .. import hubproto as hp
 from . import schema
 from .atomic import atomic
 from .auditlog import AuditFile, clean
+from .channels import ChannelMixin
 from .people import PeopleMixin
 
 AUTH_FAILED_WINDOW = 60  # seconds: at most one auth-failed line per window (the rest are counted)
@@ -66,7 +67,7 @@ class Limits:
     owner_mailbox_bytes: int = 5_000_000
 
 
-class HubCore(PeopleMixin):
+class HubCore(PeopleMixin, ChannelMixin):
     def __init__(self, path, *, clock=utcnow, limits=None, readonly=False, compat=False):
         """compat: also open a version 2 database for writing, for revoking only (self.version says which it is)."""
         self.path, self.clock, self.limits = str(path), clock, limits or Limits()

@@ -719,6 +719,70 @@ def cmd_machines(args, out):
     return 0
 
 
+CHANNEL_USAGE = "❌ 用法：sampan hub channel create NAME [--charter-file FILE]｜add NAME HANDLE｜remove NAME HANDLE｜pause NAME｜resume NAME｜list"
+
+
+def cmd_channel(args, out):
+    """sampan hub channel …: channels and their members, on the hub host."""
+    sub, name, handle = args.name, args.person, args.member
+    needs = {"create": (True, False), "add": (True, True), "remove": (True, True), "pause": (True, False), "resume": (True, False),
+             "list": (False, False)}
+    if sub not in needs or (bool(name), bool(handle)) != needs[sub]:
+        out(CHANNEL_USAGE)
+        return 2
+    charter = ""
+    if args.charter_file:
+        if sub != "create":
+            out(CHANNEL_USAGE)
+            return 2
+        try:
+            with open(args.charter_file, "rb") as fh:
+                charter = fh.read(hp.NOTICE_MAX + 1).decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            out(f"❌ 公約檔讀不到（{type(e).__name__}）：要是 UTF-8、{hp.NOTICE_MAX} 位元組內")
+            return 2
+    core, problem = _open_core(args, write=sub != "list")
+    if core is None:
+        out(f"❌ {problem}")
+        return 2
+    if core.version < 3:
+        core.close()
+        out(f"❌ {old_note(core.version)}")
+        return 2
+    p = hp.printable
+    try:
+        if sub == "create":
+            core.channel_create(name, charter)
+            out(f"✔ 已建立頻道 {p(name)}")
+        elif sub == "add":
+            core.channel_add(name, handle)
+            out(f"✔ {p(handle)} 加進頻道 {p(name)}：本人要在自己的機器 sampan channel join {p(name)} <session> 才收得到")
+        elif sub == "remove":
+            core.channel_remove(name, handle)
+            out(f"✔ {p(handle)} 移出頻道 {p(name)}：1 秒內生效，排隊中的訊息已丟掉")
+        elif sub in ("pause", "resume"):
+            core.channel_pause(name, sub == "pause")
+            out(f"✔ 頻道 {p(name)} " + ("已暫停：新訊息拒收，排隊中的先不遞送" if sub == "pause" else "已恢復"))
+        else:
+            rows = core.channel_list()
+            if not rows:
+                out("還沒有頻道")
+            for c in rows:
+                out(f"{p(c['name'])}" + ("（暫停中）" if c["paused"] else ""))
+                for m in c["members"]:
+                    sessions = "、".join(p(s) for s in m["sessions"]) or "還沒接上"
+                    out(f"  @{p(m['handle'])}　{sessions}")
+    except sqlite3.Error as e:
+        out(f"❌ 沒有改動：資料庫正忙或有衝突（{type(e).__name__}），再試一次")
+        return 2
+    except hp.ProtoError as e:
+        out(f"❌ {p(e.message)}")
+        return 2
+    finally:
+        core.close()
+    return 0
+
+
 PERSON_FIELDS = ("ref", "state", "handle", "label", "owner", "machines", "pcode", "notice_label", "notice_at", "notice_ok", "idle")
 
 

@@ -216,6 +216,8 @@ class PeopleMixin:
             if person["state"] == "revoked":
                 return {"name": name, "state": "revoked", "already": True}
             self.db.execute("UPDATE people SET state='revoked', revoked_at=? WHERE sub_key=?", (self._t(), person["sub_key"]))
+            if self.version >= 3:  # before the machines: their channel messages are told of as `not-joined`
+                self._channel_drop(person)
             for r in self.db.execute("SELECT * FROM machines WHERE person_sub_key=? AND state<>'revoked'", (person["sub_key"],)).fetchall():
                 self._revoke_row(r, actor, reason)
             self.audit(actor, "person-revoked", name, reason)
