@@ -14,10 +14,10 @@ A remote dispatch is an ordinary row of dispatches.db (nothing about its schema 
 A caller of a remote dispatch is told like for any other (notice when it is finished) because that part is the caller's own
 machine's business.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import actionlog, dispatch, machine
+from . import actionlog, channel, dispatch, machine
 from . import hubproto as hp
 from .connect import KEY_FILE, Hooks, Rejected, load_keys
 from .deliver import compose
@@ -33,7 +33,13 @@ PHASES = {  # what the sender is shown for each phase (dispatch.reason)
     "sent": "已貼進對方的 session，等回覆",
 }
 EXPIRED_TEXT = "對方一直沒上線，已過期"
+CHANNEL_GRACE = timedelta(hours=1)  # after a channel envelope's life: a last reply may still be on its way
 RESEND_REFUSAL = "遠端派工不能重送：請再送一則新的"
+
+
+def _channel_remote():
+    from . import channel_remote  # it builds on this module
+    return channel_remote
 
 
 def _utcnow():
@@ -155,7 +161,15 @@ def advance_out(cfg, d, now, store=None):
     r = info(d)
     if d.state in dispatch.FINISHED or r is None:
         return
-    if r.get("phase") in ("outbox", "at-hub"):
+    if r.get("channel"):
+        expires = hp.parse_time(r.get("expires"))
+        waiting = r.get("phase") in ("outbox", "at-hub")
+        # past its life whatever the phase: once a member is removed no reply will ever come
+        if expires is not None and now >= (expires if waiting else expires + CHANNEL_GRACE):
+            r["phase"] = "failed"
+            channel.fail(d, "expired", now)
+            return
+    elif r.get("phase") in ("outbox", "at-hub"):
         expires = hp.parse_time(r.get("expires"))
         if expires is not None and now >= expires:
             r["phase"], d.state, d.status, d.reason = "expired", "failed", "failed", EXPIRED_TEXT
@@ -169,6 +183,8 @@ def advance_out(cfg, d, now, store=None):
 
 
 # ---------- what the hub reports back (the hooks, outbound side) ----------
+# A channel dispatch moves only by channel envelopes (channel_remote), and these only by signed or hub envelopes of the
+# owner's own path: neither touches the other's.
 
 def _update(cfg, env_id, role, change):
     """Run change(d, remote_info) on the dispatch whose envelope id is env_id (under the lock); True when found."""
@@ -206,6 +222,11 @@ def on_accepted(cfg):
 def on_failed(cfg, now_fn=_utcnow):
     def hook(dispatch_id, env_id, code, message):
         def change(d, r):
+            if r.get("channel"):
+                if d.state not in dispatch.FINISHED:
+                    r["phase"] = "failed"
+                    channel.fail(d, _channel_remote().OUT_REFUSALS.get(code, "other"), now_fn())
+                return
             if d.state not in dispatch.FINISHED:
                 r["phase"], d.state, d.status = "failed", "failed", "failed"
                 d.reason, d.done_at = (EXPIRED_TEXT if code == "expired" else f"hub 拒收：{message}"), _iso(now_fn())
@@ -215,10 +236,13 @@ def on_failed(cfg, now_fn=_utcnow):
 
 def on_receipt(cfg, now_fn=_utcnow):
     def hook(env):
+        if "channel" in env:
+            _channel_remote().apply_receipt(cfg, env, now_fn())
+            return
         phase, ref = env.get("phase"), env.get("ref")
 
         def change(d, r):
-            if d.state in dispatch.FINISHED:
+            if d.state in dispatch.FINISHED or r.get("channel"):
                 return
             if phase == "taken" and r.get("phase") in ("outbox", "at-hub"):
                 r["phase"], d.status, d.reason = "taken", "taken", PHASES["taken"]
@@ -237,8 +261,12 @@ def on_receipt(cfg, now_fn=_utcnow):
 
 def on_reply(cfg, now_fn=_utcnow):
     def hook(env):
+        if "channel" in env:
+            _channel_remote().apply_reply(cfg, env, now_fn())
+            return
+
         def change(d, r):
-            if d.state in ("done", "failed", "cancelled"):
+            if d.state in ("done", "failed", "cancelled") or r.get("channel"):
                 return
             if env.get("status") == "done":
                 r["phase"], d.state, d.status, d.reply, d.reason = "replied", "done", "replied", env.get("body") or "", ""
@@ -292,14 +320,23 @@ def _published_entry(store, session):
 OPEN = "inbound_open"  # remote.db state: the dispatches received from other machines that still owe a receipt or a reply
 
 
-def _track(store, did):
-    open_ = store.get(OPEN, [])
+# the same for those received through a channel, kept apart: an older daemon drops from OPEN what it cannot load
+CHANNEL_OPEN = "channel_open"
+
+
+def _track(store, did, key=OPEN):
+    open_ = store.get(key, [])
     if did not in open_:
-        store.put(OPEN, open_ + [did])
+        store.put(key, open_ + [did])
 
 
 def _untrack(store, did):
-    store.put(OPEN, [x for x in store.get(OPEN, []) if x != did])
+    for key in (OPEN, CHANNEL_OPEN):
+        store.put(key, [x for x in store.get(key, []) if x != did])
+
+
+def open_inbound(store):
+    return store.get(OPEN, []) + store.get(CHANNEL_OPEN, [])
 
 
 def make_deliver_local(cfg, run, store, now_fn=_utcnow, status_fn=None):
@@ -307,6 +344,8 @@ def make_deliver_local(cfg, run, store, now_fn=_utcnow, status_fn=None):
     envelope id: an envelope that comes again finds its message and does not make another."""
     def deliver_local(env):
         from . import send
+        if "channel" in env:
+            return _channel_remote().deliver_incoming(cfg, run, store, env, now_fn(), status_fn=status_fn)
         session = env["to"]["session"]
         entry = _published_entry(store, session)
         if entry is None:
@@ -363,6 +402,33 @@ def published_status(cfg, run, store, status_fn=None):
     return out
 
 
+def bindings_status(cfg, run, store, status_fn=None):
+    """What hello says about the sessions that joined a channel: public name, busy or idle, never the local name."""
+    bound = store.bindings()
+    if not bound:
+        return []
+    rows = {r.id: r for r in (status_fn or status_rows_light)(cfg, run)}
+    out = []
+    for b in bound:
+        row = rows.get(b["session_id"])
+        if row is None or row.state != State.RUNNING:
+            status = "offline"
+        else:
+            status = "busy" if row.agent_status in ("busy", "working", "waiting") else "idle"
+        out.append({"channel": b["channel"], "session_id": b["session_id"], "public": b["public"],
+                    "primary": b["primary_at"] or "", "status": status})
+    return out
+
+
+def may_send(cfg, store, env):
+    """Why a channel envelope still in the outbox must not leave (the hub may not have heard of a leave yet), or None."""
+    if env.get("kind") != "message":
+        return None
+    if not cfg.mcp_confirm:
+        return "other"
+    return None if channel.binding_of(store, env["to"]["channel"], env.get("from_session_id")) else "not-joined"
+
+
 def pump_inbound(cfg, run, store, conn, *, sleep, advance=None, now_fn=_utcnow, status_fn=None):
     """Move the messages received from other machines along, and send back what has happened to them: advance each one (the
     ordinary delivery to the local session), then queue a `sent` receipt once it is in the session and the reply once it
@@ -370,7 +436,7 @@ def pump_inbound(cfg, run, store, conn, *, sleep, advance=None, now_fn=_utcnow, 
     from . import send
     advance = advance or send.advance
     queued = 0
-    open_ = store.get(OPEN, [])
+    open_ = open_inbound(store)
     if not open_:
         return 0
     loaded = {d.id: d for d in dispatch.load(cfg.state_dir, ids=tuple(open_))}
@@ -386,6 +452,12 @@ def pump_inbound(cfg, run, store, conn, *, sleep, advance=None, now_fn=_utcnow, 
             except (dispatch.DispatchError, OSError):
                 continue
             r = info(d) or r
+        if r.get("channel"):
+            n, over = _channel_remote().pump_one(cfg, store, did, now_fn())
+            queued += n
+            if over:
+                _untrack(store, did)
+            continue
         want_sent = d.state in ("sent", "done", "failed") and not r.get("sent_receipt")
         want_reply = d.state in dispatch.FINISHED and not r.get("reply_sent")
         done = []
@@ -425,7 +497,11 @@ def make_hooks(cfg, run, store, log=lambda line: None, now_fn=_utcnow, status_fn
     return Hooks(
         deliver_local=make_deliver_local(cfg, run, store, now_fn, status_fn), apply_receipt=on_receipt(cfg, now_fn),
         apply_reply=on_reply(cfg, now_fn), accepted=on_accepted(cfg), failed=on_failed(cfg, now_fn),
-        published_status=lambda: published_status(cfg, run, store, status_fn), log=log)
+        published_status=lambda: published_status(cfg, run, store, status_fn), log=log,
+        bindings=lambda: bindings_status(cfg, run, store, status_fn),
+        directory=lambda channels, handle: channel.save_directory(cfg, store, channels, handle, now_fn()),
+        revoked=lambda: channel.forget_all(cfg, now_fn(), store=store),
+        may_send=lambda env: may_send(cfg, store, env))
 
 
 def summary(d):
@@ -433,6 +509,11 @@ def summary(d):
     r = info(d)
     if r is None:
         return None
+    if r.get("channel"):
+        who = {"role": r.get("role"), "channel": r["channel"], "person": r.get("person")}
+        if r.get("role") == OUT:
+            return dict(who, session=r.get("session"), phase=r.get("phase"), expires=r.get("expires"))
+        return dict(who, session=r.get("public"))
     if r.get("role") == OUT:
         return {"role": OUT, "machine": r.get("machine_name"), "session": r.get("session"), "phase": r.get("phase"),
                 "expires": r.get("expires")}

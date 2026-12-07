@@ -183,6 +183,17 @@ class PauseRemoveTest(Case):
         self.assertEqual(fetch(self.hub, self.alice), [])
         self.assertEqual(refused(self.hub, self.bob, reply(self.clock, sent["id"]))[0], "unknown-target")
 
+    def test_revoking_the_receiving_machine_tells_the_sender_in_a_code_and_takes_no_more_answers(self):
+        sent, _ = self.deliver()
+        self.ack(self.bob, sent)
+        second = message(self.clock)
+        send(self.hub, self.alice, second)
+        ref = next(m["ref"] for m in self.hub.machines() if m["machine_id"] == self.bob.machine_id)
+        fetch(self.hub, self.alice)
+        self.hub.revoke(f"#{ref}")
+        told = fetch(self.hub, self.alice)
+        self.assertEqual([(e["ref"], e["phase"], e["reason"]) for e in told], [(second["id"], "rejected", "other")])
+
     def test_reasons_are_codes(self):
         sent, _ = self.deliver()
         self.ack(self.bob, sent, "rejected", "proj-secret 沒在執行")

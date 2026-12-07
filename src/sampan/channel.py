@@ -1,15 +1,14 @@
 """Channels on this machine: which sessions joined, what the hub last said about the channels, and the checks another
 person's text passes every time before it can reach a session (on arrival, at every doorbell, at inbox_take).
 
-A channel dispatch is a remote dispatch (extra["remote"]) that also names a channel. A received one is addressed to the
-agent CHANNEL_AGENT, not "claude": a sampan process from before channels that is still running sees another agent there
-and so never pastes it, rings for it or puts it in a group with the owner's messages.
+A channel dispatch is a remote dispatch (extra["remote"]) that also names a channel. A received one is stored where a
+sampan from before channels does not look (dispatch.HIDDEN).
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import dispatch, doorbell
+from . import dispatch, doorbell, heartbeat
 from . import hubproto as hp
 from .claude_state import find_transcript, last_permission_mode
 from .procs import is_descendant, list_procs
@@ -17,8 +16,7 @@ from .remote_store import RemoteStore
 from .status import State
 from .tmux import Tmux
 
-CHANNEL_AGENT = "claude-channel"
-MIN_BEAT = (0, 33)  # the sampan MCP server of a session in a channel: an older inbox_take knows no channel rules
+MIN_BEAT = heartbeat.CHANNEL_MIN_VERSION
 CACHE = "channels"  # remote.db state: what the hub last said, and when
 CACHE_FRESH_S = 120
 BYPASS = "bypassPermissions"
@@ -26,7 +24,7 @@ SKIP_FLAG = "--dangerously-skip-permissions"
 REASON_BYPASS = "這個 session 完全略過權限（bypassPermissions）"
 REASON_NO_MODE = "讀不到這個 session 的權限模式（先在它裡面打一則訊息）"
 REASON_CONFIRM_OFF = "[mcp] confirm 關著：頻道停用"
-REASON_STALE = "頻道清單過舊（sampan connect 沒在跑？）"
+REASON_STALE = "頻道清單過舊（sampan connect 沒在跑，或升級後還沒重啟它）"
 REASON_PAUSED = "頻道暫停中"
 REASON_NOT_RUNNING = "對方 session 沒在執行"
 
@@ -42,18 +40,13 @@ def incoming(d):
     return r is not None and r.get("role") == "in"
 
 
-def agent_of(d):
-    """The agent a dispatch is for, as a status row names it."""
-    return "claude" if d.to_agent == CHANNEL_AGENT else d.to_agent
-
-
 @contextmanager
-def opened(cfg, store=None):
-    """`store`, or this machine's remote.db opened for as long as the block."""
+def opened(cfg, store=None, now=None):
+    """`store`, or this machine's remote.db opened for as long as the block (now: the time what it writes is stamped with)."""
     if store is not None:
         yield store
         return
-    own = RemoteStore.at(cfg.state_dir, clock=_utcnow)
+    own = RemoteStore.at(cfg.state_dir, clock=_utcnow if now is None else lambda: now)
     try:
         yield own
     finally:

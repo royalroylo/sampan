@@ -157,7 +157,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "reply",
      "description": "回覆一則用 inbox_take 取走的訊息。這是給寄件者的最終回覆：做完再回，每則一次，不要用來報進度"
-                    "（這一輪結束時，還沒回的會拿你最後一段回答補上）。",
+                    "（這一輪結束時，還沒回的會拿你最後一段回答補上；頻道訊息不會補，只有 reply 的內容會送給對方）。",
      "inputSchema": {"type": "object", "properties": {
          "dispatch_id": _str("派工編號（inbox_take 列出的）"),
          "text": _str("回覆內容（最多 100,000 字）"),
@@ -835,7 +835,7 @@ class Server:
     def tool_inbox_take(self, args):
         caller = self._refresh_caller()
         try:
-            return inbox.take(self.cfg, caller, rows=self._rows(), now=self.now_fn())
+            return inbox.take(self.cfg, caller, rows=self._rows(), now=self.now_fn(), run=self.run)
         except (inbox.InboxError, dispatch.DispatchError) as e:
             raise ToolError(str(e)) from e
 
@@ -849,7 +849,7 @@ class Server:
             raise ToolError("參數 receipt 要是字串")
         caller = self._refresh_caller()
         try:
-            return inbox.reply(self.cfg, caller, did, text, receipt or None, now=self.now_fn())
+            return inbox.reply(self.cfg, caller, did, text, receipt or None, now=self.now_fn(), run=self.run, rows=self._rows())
         except (inbox.InboxError, dispatch.DispatchError) as e:
             raise ToolError(str(e)) from e
 

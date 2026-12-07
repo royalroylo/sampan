@@ -90,6 +90,19 @@ def new_id(existing):
     return secrets.choice(free)
 
 
+# the `purged` column: 0 kept, 1 text cleared, HIDDEN a message received from another person through a channel. A sampan
+# from before channels that is still running only ever reads `purged=0`, so it never loads one: it cannot paste it, group
+# it with the owner's messages, hand it out in its inbox_take or give up on it.
+HIDDEN = 2
+KEPT = f"purged IN (0, {HIDDEN})"
+
+
+def from_channel(d):
+    """Whether d is a message received from another person through a channel."""
+    r = d.extra.get("remote") if isinstance(d.extra, dict) else None
+    return isinstance(r, dict) and bool(r.get("channel")) and r.get("role") == "in"
+
+
 COLUMNS = tuple(f.name for f in fields(Dispatch))  # the last one, extra, is stored as JSON
 BOOLS = frozenset(("raw", "notify", "notified", "startup"))
 OPTIONAL = frozenset(("sent_at", "done_at", "reply", "thread_id", "from_kind", "batch", "in_reply_to", "thread"))
@@ -159,7 +172,7 @@ class Items(list):
         rows are updated; a new one is inserted, and one whose id is already in the table (a row this transaction did
         not load) fails the transaction instead of overwriting it."""
         names = ", ".join(COLUMNS + ("text_len", "reply_len"))
-        insert = f"INSERT INTO messages ({names}) VALUES ({', '.join('?' * (len(COLUMNS) + 2))})"
+        insert = f"INSERT INTO messages ({names}, purged) VALUES ({', '.join('?' * (len(COLUMNS) + 3))})"
         update = f"UPDATE messages SET {', '.join(f'{c}=?' for c in COLUMNS[1:] + ('text_len', 'reply_len'))} WHERE id=?"
         for d in self:
             old = self.snapshot.get(d.id)
@@ -167,7 +180,7 @@ class Items(list):
             if old is not None and old[0] == row:
                 continue
             if old is None:
-                self.conn.execute(insert, row)
+                self.conn.execute(insert, row + (HIDDEN if from_channel(d) else 0,))
             else:
                 self.conn.execute(update, row[1:] + row[:1])
             self.snapshot[d.id] = (row, d.state, row[STATUS_AT])
@@ -248,7 +261,7 @@ def _named(ids):
 
 def _query(conn, where, args):
     """The unpurged messages matching where, plus every unpurged batch mate of them, by created."""
-    sql = (f"SELECT * FROM messages WHERE purged=0 AND ({where} OR batch IN "
+    sql = (f"SELECT * FROM messages WHERE {KEPT} AND ({where} OR batch IN "
            f"(SELECT batch FROM messages WHERE batch IS NOT NULL AND {where})) ORDER BY created, rowid")
     items = [_from_row(r) for r in conn.execute(sql, args * 2)]
     for d in items:
@@ -308,7 +321,7 @@ def purge(conn, now, keep_days):
     reply-part texts of those messages go too. Returns the ids purged. No commit."""
     limit = now - timedelta(days=keep_days)
     old = []
-    for r in conn.execute(f"SELECT id, done_at, created FROM messages AS m WHERE purged=0 AND state IN (?,?,?) "
+    for r in conn.execute(f"SELECT id, done_at, created FROM messages AS m WHERE {KEPT} AND state IN (?,?,?) "
                           f"AND NOT {OWED} AND (batch IS NULL OR NOT EXISTS (SELECT 1 FROM messages WHERE "
                           f"batch=m.batch AND state IN ('queued','sent')))", FINISHED):
         when = parse_iso(r["done_at"] or r["created"])

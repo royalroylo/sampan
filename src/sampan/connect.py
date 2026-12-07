@@ -17,6 +17,7 @@ SLOW = ("mailbox-full", "rate-limited")  # and not too soon
 HUB_PHASES = ("taken", "rejected", "expired")  # receipts the hub may send without an owner signature
 SLOW_FLOOR = 30
 HELLO_EVERY = 60  # seconds between two hellos (they carry what the machine publishes and its busy/idle)
+BINDINGS_CHANGED = "bindings_changed"  # remote.db state: set by `sampan channel join / leave`, so the hub hears at once
 KEY_FILE = "owner.key"
 KEY_KID = "k1"
 HALT_TEXT = {"consent-required": "使用須知要重新同意：sampan connect consent", "login-required": "要重新登入：sampan connect login",
@@ -41,6 +42,11 @@ class Hooks:
     accepted: Callable = lambda dispatch_id, env_id, resp: None  # the hub took an outbox envelope
     failed: Callable = lambda dispatch_id, env_id, code, message: None  # an outbox envelope can never be sent
     published_status: Callable = lambda: []  # () -> [{session, alias, status}] of what is published right now
+    # channels
+    bindings: Callable = lambda: []  # () -> [{channel, session_id, public, primary, status}] of the sessions that joined
+    directory: Callable = lambda channels, handle: None  # the hub's channel list, with the name it knows us by
+    revoked: Callable = lambda: None  # the hub refuses this machine for good
+    may_send: Callable = lambda env: None  # (a channel envelope in the outbox) -> why it must not leave (a code), or None
     log: Callable = lambda line: None
 
 
@@ -101,6 +107,7 @@ class Connector:
         self.store, self.transport, self.hooks = store, transport, hooks
         self.machine_id, self.machine_name, self.version = machine_id, machine_name, version
         self.keys, self.kid, self.clock = keys, kid, clock
+        self._bindings_seen = store.get(BINDINGS_CHANGED, "")
         self.key_path, self._use_cache, self._key_problem = key_path, {}, None
         self._key_sig = self._key_file_sig()
         self.state = store.get("machine_state", "unknown")  # one of STATES
@@ -122,6 +129,8 @@ class Connector:
         self.state = "unknown"
         self.store.put("machine_state", "unknown")
         self.store.put("owner", "")
+        self.store.put("handle", "")  # who we are in channels is asked again
+        self.store.put("channels", {})
         self.hooks.log("憑證檔變了：用新的憑證重新連 hub")
 
     def _ok(self):
@@ -191,6 +200,7 @@ class Connector:
         """Register or refresh this machine at the hub. The state it comes back with decides what else happens."""
         payload = {"machine_id": self.machine_id, "name": self.machine_name, "version": self.version,
                    "proto_min": hp.PROTO_MIN, "proto_max": hp.PROTO, "published": self.hooks.published_status(),
+                   "features": [hp.CHANNEL_FEATURE], "bindings": self.hooks.bindings(),
                    "client_time": hp.iso(self.clock())}  # lets the hub see how far this clock is from its own
         if self.commit and (commit := self.commit()):  # a signed-in machine: the hub can answer machine-key-lost, not just 401
             payload["commit"] = commit
@@ -218,6 +228,8 @@ class Connector:
         self.store.put("verification_code", self.code)
         if resp.get("state") == "active":  # on every active hello: approval changes the owner; an older hub sends none
             self.store.put("owner", str(resp.get("owner") or ""))
+            handle = resp.get("handle")
+            self.store.put("handle", handle if hp.channel_name_ok(handle) else "")
         self._set_state(resp.get("state", "pending"))
         self._last_hello = self.clock()
         return resp
@@ -227,6 +239,8 @@ class Connector:
             state = "unknown"
         if state != self.state:
             self.hooks.log(f"機器狀態：{self.state} → {state}")
+            if state == "revoked":
+                self.hooks.revoked()
         self.state = state
         self.store.put("machine_state", state)
 
@@ -239,6 +253,10 @@ class Connector:
             self._set_state(state)
 
     def hello_due(self):
+        changed = self.store.get(BINDINGS_CHANGED, "")
+        if changed != self._bindings_seen:
+            self._bindings_seen = changed
+            self._last_hello = None
         return self._last_hello is None or (self.clock() - self._last_hello).total_seconds() >= HELLO_EVERY
 
     # ---------- outbox ----------
@@ -253,6 +271,11 @@ class Connector:
             if expires is not None and now >= expires:
                 self.store.outbox_failed(env_id, "expired")
                 self.hooks.failed(did, env_id, "expired", "對方一直沒上線，已過期")
+                failed += 1
+                continue
+            if hp.is_channel(env) and (code := self.hooks.may_send(env)):
+                self.store.outbox_failed(env_id, code)
+                self.hooks.failed(did, env_id, code, code)
                 failed += 1
                 continue
             try:
@@ -291,6 +314,8 @@ class Connector:
         stamp = env.get("stamp") or {}
         if (env.get("to") or {}).get("machine") != self.machine_id:
             return "wrong-machine"
+        if "channel" in env:
+            return self._check_channel(env)
         now = self.clock()
         created, expires = hp.parse_time(env.get("created")), hp.parse_time(env.get("expires"))
         if created is None or expires is None:
@@ -324,6 +349,39 @@ class Connector:
             keyring.note_use(self.store, env["sig"]["kid"], "verified", now, self._use_cache)  # retiring a key checks this
         return reason
 
+    def _check_channel(self, env):
+        """A channel envelope: unsigned (people share no key), so it is believed only as far as the channel path goes. It
+        can make a message for a session that joined here, or answer one this machine sent; nothing else. None, or a code."""
+        source, stamp = env.get("from"), env.get("stamp")
+        if not isinstance(source, dict) or not isinstance(stamp, dict) or env.get("kind") not in hp.KINDS:
+            return "other"
+        if not hp.channel_name_ok(env.get("channel")) or not hp.channel_name_ok(source.get("person")):
+            return "other"
+        if not (source.get("session") == "" or hp.channel_name_ok(source.get("session"))):
+            return "other"
+        if source["person"] == self.store.get("handle", ""):
+            return "other"  # one's own devices only ever use the signed way
+        if not self.store.get("handle", ""):
+            return "other"
+        now = self.clock()
+        created, expires = hp.parse_time(env.get("created")), hp.parse_time(env.get("expires"))
+        if created is None or expires is None or expires - created > hp.EXPIRY_PERSON or created - now > hp.SKEW_REJECT:
+            return "other"
+        if now >= expires:
+            return "expired"
+        body = env.get("body")
+        if body is not None and (not isinstance(body, str) or len(body) > hp.MAX_BODY or hp.unsafe_char(body)):
+            return "other"
+        if env["kind"] == "message" and (not source["session"] or not (body or "").strip()):
+            return "other"
+        if env["kind"] == "receipt" and (env.get("phase") not in (HUB_PHASES if stamp.get("hub") else ("sent",))
+                                         or not hp.is_id(env.get("ref"))):
+            return "other"
+        if env["kind"] == "reply" and (stamp.get("hub") or env.get("status") not in hp.REPLY_STATUS
+                                       or not hp.is_id(env.get("in_reply_to"))):
+            return "other"
+        return None
+
     def pull(self, wait=0):
         """Take what the hub has for this machine and apply it. Returns counts. An envelope whose hook raises is left
         unacked (the hub hands it out again), never applied half."""
@@ -343,14 +401,16 @@ class Connector:
                 self._last_hello = None
                 continue
             if problem is not None:
-                rejected.append((env_id, problem))
                 self.hooks.log(f"拒收信封 {env_id[:8]}：{problem}")
+                if "channel" in env:  # another person reads this: only the fixed codes, never our own words
+                    problem = hp.reason_code(problem)
+                rejected.append((env_id, problem))
                 continue
             try:
                 local = self._apply(env)
                 self.store.seen_add(env_id, local or "")  # applied, then recorded: a crash in between replays the id
             except Rejected as e:
-                rejected.append((env_id, str(e)[:100]))
+                rejected.append((env_id, hp.reason_code(str(e)) if "channel" in env else str(e)[:100]))
                 self.hooks.log(f"拒收信封 {env_id[:8]}：{e}")
                 continue
             except Exception as e:  # noqa: BLE001  not acked: the hub hands it out again, and applying is idempotent by id
@@ -434,9 +494,13 @@ class Connector:
         return True
 
     def _refresh_peers(self, out):
-        """The owner's other machines and what they publish, kept for `machine/session` addressing (with each hello)."""
+        """The owner's other machines and what they publish, kept for `machine/session` addressing, and the channels (with
+        each hello)."""
         try:
-            self.store.peers_set(self.transport.peers())
+            data = self.transport.directory()
+            self.store.peers_set(data.get("peers") or [])
+            if isinstance(data.get("channels"), list):  # a hub from before channels sends none: keep what we have
+                self.hooks.directory(data["channels"], self.store.get("handle", ""))
         except (TransportError, hp.ProtoError) as e:
             out["peers_error"] = str(e)
 

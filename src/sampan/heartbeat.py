@@ -8,6 +8,7 @@ from .clock import parse_iso
 
 HEARTBEAT_S = 120  # a heartbeat older than this no longer counts
 MIN_VERSION = (0, 17)
+CHANNEL_MIN_VERSION = (0, 33)  # a session in a channel: an older inbox_take knows no channel rules
 
 
 def _iso(now):

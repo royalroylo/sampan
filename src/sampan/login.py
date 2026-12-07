@@ -680,6 +680,8 @@ def logout(cfg, ui):
                 ui.out("⚠ 連不上身分提供者，沒有撤銷 token（它會自己過期）")
         with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
+    from . import channel
+    channel.forget_all(cfg)  # whoever signs in next joins their own sessions to channels themselves
     ui.out("✔ 已登出這台機器上的帳號。hub 上的機器登記不受影響；要停用請管理者撤銷。")
     return 0
 

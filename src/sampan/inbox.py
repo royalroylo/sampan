@@ -4,7 +4,8 @@ delivery, named by its receipt), and reply records its answer to one of them. Ne
 Both run inside dispatch.transaction. When the turn after a take ends, and what happens to the messages then, is
 judged by send._check (inbox deliveries), like every other delivery.
 """
-from . import deliveries, dispatch, doorbell, send
+from . import channel, deliveries, dispatch, doorbell, send
+from . import hubproto as hp
 from .claude_state import find_transcript
 from .clock import fmt_local, parse_iso
 from .deliver import body
@@ -19,6 +20,9 @@ EMPTY = "回覆是空的"
 TOO_LONG = f"回覆超過 {REPLY_MAX:,} 字"
 LATE = "已記下；寄件者已取消（或已重送），不會通知對方"
 HEADER = "收據 {receipt}；{n} 則，依時間順序；前後衝突時以後面的為準"
+CHANNEL_HEADER = "收據 {receipt}；1 則頻道訊息"
+CHANNEL_CLOSING = ("要回覆用 mcp__sampan__reply 回一次（dispatch_id、text、receipt={receipt}）。只有 reply 的文字會送給對方；"
+                   "沒回，對方只會知道沒有回覆。")
 CLOSING = "每則做完用 mcp__sampan__reply 回一次（dispatch_id、text{receipt}），那是最終回覆，不要用來報進度。"
 
 
@@ -26,11 +30,12 @@ class InboxError(Exception):
     """A refusal, told to the agent as it is."""
 
 
-def take(cfg, caller, *, rows, now):
+def take(cfg, caller, *, rows, now, run=None):
     """Take every message queued for caller (a sampan session; rows: the status rows, for its conversation) up to
     the first direct send, in time order, as one inbox delivery: they become taken, the ring that rang for them taken.
     Never a second active delivery: while one is still active, nothing new is taken. The plain text for the agent:
-    the receipt, each message, the ones taken earlier that still have no answer, and how to answer."""
+    the receipt, each message, the ones taken earlier that still have no answer, and how to answer.
+    A message from another person (a channel) is always taken alone, after every check again (run: for those)."""
     if caller.name is None or not caller.id:
         raise InboxError(NOT_A_SESSION)
     row = next((r for r in rows if r.id == caller.id), None)
@@ -39,11 +44,22 @@ def take(cfg, caller, *, rows, now):
     with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items, dispatch._sqlite_errors(cfg.state_dir):
         conn = items.conn
         line = sorted((x for x in items if x.to_id == caller.id and x.state == "queued"), key=send._created_key)
+        ring = doorbell.ringing(conn, caller.id)
+        rung = set(doorbell._ids(ring)) if ring is not None else set()
+        theirs = [x for x in line if dispatch.from_channel(x)]
         new = []
-        for x in line:
+        for x in (x for x in line if not dispatch.from_channel(x)):
             if x.raw:
                 break
             new.append(x)
+        called = [x for x in theirs if x.id in rung]
+        if called or (not new and ring is None):  # the ring was for a channel message, or there is nothing else
+            new = []
+            for x in called[:1] or theirs:
+                if not send._channel_blocked(cfg, run, items, x, row, now):
+                    new = [x]
+                    break
+        alone = bool(new) and dispatch.from_channel(new[0])
         active = deliveries.active_delivery(conn, caller.id)
         receipt = None
         if new and active is None:
@@ -59,8 +75,11 @@ def take(cfg, caller, *, rows, now):
             f"SELECT id FROM messages WHERE purged=0 AND to_id=? AND status IN ({', '.join('?' * len(OPEN))})",
             (caller.id, *OPEN)))
         old = [x for x in items if x.to_id == caller.id and x.status in OPEN and not any(x is y for y in new)
-               and _still_linked(conn, x)]
-        text = _take_text(receipt, new, 0 if receipt else len(new), active, old)
+               and not dispatch.from_channel(x) and _still_linked(conn, x)]
+        if alone and receipt:
+            text = "\n".join([CHANNEL_HEADER.format(receipt=receipt), "", new[0].text, "", CHANNEL_CLOSING.format(receipt=receipt)])
+        else:
+            text = _take_text(receipt, new, 0 if receipt else len(new), active, old)
         if receipt is not None:
             conn.execute("UPDATE deliveries SET text=? WHERE id=?", (text, receipt))
     if receipt is not None:
@@ -105,7 +124,23 @@ def _when(x):
     return fmt_local(parse_iso(x.created))
 
 
-def reply(cfg, caller, dispatch_id, text, receipt=None, *, now):
+def _channel_reply_problem(cfg, run, d, text, row, now):
+    """Why caller may not send this to the other person now, or None."""
+    r = channel.info(d)
+    if len(text) > hp.MAX_BODY:
+        return f"回覆超過 {hp.MAX_BODY:,} 字（頻道上限）"
+    if bad := hp.unsafe_char(hp.clean_newlines(text)):
+        return f"回覆含不能傳給對方的控制字元（{bad}）"
+    if r.get("reply_sent"):
+        return "這則已經結束，回覆送不回對方了（要說的話用 channel_send 再送一則）"
+    with channel.opened(cfg) as store:
+        verdict = channel.membership(cfg, store, r["channel"], r.get("person"), d.to_id, now)
+    if verdict is not None and (verdict.kind == "drop" or verdict.why == channel.REASON_CONFIRM_OFF):  # a pause lets answers go
+        return verdict.why
+    return channel.permission_problem(cfg, run, row) if run is not None else channel.REASON_NO_MODE
+
+
+def reply(cfg, caller, dispatch_id, text, receipt=None, *, now, run=None, rows=()):
     """Record caller's answer to a message it took (a tool part of that delivery's reply). While the delivery is
     active the message is partial; after its turn ended it is replied again and its sender owed a notice. When the
     sender cancelled or resent it the part is kept as late history only. The text for the agent."""
@@ -124,6 +159,11 @@ def reply(cfg, caller, dispatch_id, text, receipt=None, *, now):
         delivery = _taken_in(conn, d.id, receipt)
         if delivery is None:
             raise InboxError(WRONG_RECEIPT if receipt and _taken_in(conn, d.id, None) else NOT_TAKEN)
+        if dispatch.from_channel(d):
+            row = next((r for r in rows if r.id == caller.id), None)
+            if problem := _channel_reply_problem(cfg, run, d, text, row, now):
+                raise InboxError(problem)
+            text = hp.clean_newlines(text)
         late = bool(delivery["archived"] or delivery["link_archived"]) or d.state == "cancelled"
         unannounced = _first_notice_pending(conn, d, delivery["id"])
         deliveries.add_part(conn, delivery_id=delivery["id"], message=d.id, text=text, how="tool", now=now, late=late)

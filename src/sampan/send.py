@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from . import (
     actionlog,
+    channel,
     deliver,
     deliveries,
     dispatch,
@@ -713,6 +714,8 @@ def _deliver(cfg, run, d, row, sleep, now, save, items, work=None):
         rung = [x for x in items if x.state == "queued" and x.status == "rung"
                 and (x.to_id == d.to_id if d.to_id else x.to_name == d.to_name)]
         doorbell.give_up_if_old(items.conn, d.to_id or d.to_name, rung, now, lambda line: _log(cfg, "send", line))
+    if dispatch.from_channel(d) and _channel_blocked(cfg, run, items, d, row, now):
+        return
     if d.extra.get(send_restore.RESTORE) and row is not None and _restoring(cfg, d, row, now, save, items, work, run):
         return
     if row is None or row.state in GONE:
@@ -742,13 +745,13 @@ def _deliver(cfg, run, d, row, sleep, now, save, items, work=None):
     if _busy_with_delivery(cfg, run, items, row, target, now):
         d.reason = BUSY["busy"]
         return
-    group = _next_group(items, d, row)
+    group = _next_group(items, d, row, lambda x: not _channel_blocked(cfg, run, items, x, row, now))
     if not group:
         return
     behind = not any(x is d for x in group)  # d waits for the head of the line, which goes on its behalf
     plan = doorbell.plan_for(items.conn, row, now, group, start_of=lambda pid: procs.start_time(pid, run))
     if plan == "wait":  # a ring is still waiting to be answered: the messages after it go with it
-        d.reason = REASON_BEHIND
+        d.reason = plan.reason if dispatch.from_channel(group[0]) and plan.reason else REASON_BEHIND
         return
     if plan == "ring":
         why = doorbell.ring_for(items, cfg, run, row, group, now, sleep, save=save,
@@ -757,6 +760,8 @@ def _deliver(cfg, run, d, row, sleep, now, save, items, work=None):
             d.reason = why or REASON_BEHIND
         return
     lead = group[0]
+    if any(dispatch.from_channel(x) for x in group):  # a second guard: another person's words are never pasted
+        return
     text = lead.text if len(group) == 1 else deliver.compose_group(group)
     try:
         did = deliveries.open_delivery(items.conn, kind="raw" if lead.raw else "paste", to_id=target, to_name=row.name,
@@ -1013,14 +1018,33 @@ def _for_target(x, row):
     return x.to_id == row.id if x.to_id else x.to_name == row.name
 
 
-def _next_group(items, d, row):
+def _channel_blocked(cfg, run, items, d, row, now):
+    """The checks a received channel message passes before anything of it reaches the session (channel.gate). True: not
+    now; it leaves any ring that holds it, and fails when it never can."""
+    verdict = channel.gate(cfg, run, d, row, now)
+    if verdict is None:
+        return False
+    if d.status == "rung":
+        doorbell.drop_from_ring(items.conn, d.to_id, d.id)
+        d.status = ""
+    if verdict.kind == "drop":
+        channel.fail(d, verdict.code, now)
+        _log(cfg, "send", f"派工 {d.id}：{verdict.why}")
+    else:
+        d.reason = verdict.why
+    return True
+
+
+def _next_group(items, d, row, may_go=lambda x: True):
     """The head of the target's line (d is in it, queued): every dispatch still queued for the same target, by
     created, up to (not including) the first direct send, whoever sent it; a direct send alone when it is first.
     It may not contain d (d is behind it), and is empty when nothing is queued (d is rung: it waits for a take)."""
     line = sorted((x for x in items if x.state == "queued" and (x.status or "queued") == "queued"
                    and x.to_agent == row.agent and _for_target(x, row)), key=_created_key)
-    if not line:
-        return []
+    theirs = [x for x in line if dispatch.from_channel(x)]
+    line = [x for x in line if not dispatch.from_channel(x)]
+    if not line:  # one's own messages first, always; one from another person only alone, and one that may not go is passed over
+        return next(([x] for x in theirs if may_go(x)), [])
     if line[0].raw:
         return line[:1]
     group = []
@@ -1034,6 +1058,8 @@ def _next_group(items, d, row):
 def _settle_ring(cfg, run, items, row, now, sleep, keys=True):
     """Judge the target's ringing ring on everyone's behalf (its messages' own watchers may never look again)."""
     target = row.id or row.name
+    for x in [x for x in items if x.state == "queued" and x.status == "rung" and dispatch.from_channel(x) and _for_target(x, row)]:
+        _channel_blocked(cfg, run, items, x, row, now)
     rung = [x for x in items if x.state == "queued" and x.status == "rung" and _for_target(x, row)]
     ring = doorbell.ringing(items.conn, target)
     if ring is not None or rung:
@@ -1106,6 +1132,8 @@ def _expire(cfg, d, now):
     if waited is not None and (created is None or waited > created):
         created = waited
     if d.state != "queued" or created is None or (now - created).total_seconds() <= QUEUE_LIMIT_S:
+        return
+    if dispatch.from_channel(d):  # only its own 48 hours end it (channel.gate)
         return
     if d.status == "rung":  # rung: the target has it; settle_ring decides when it goes back in line
         return
@@ -1242,7 +1270,7 @@ def _end_inbox(cfg, conn, delivery, waiting, now, last_text, *, status="unanswer
     done, missed = [], []
     for x in waiting:
         part = deliveries.latest_part(conn, x.id, delivery=delivery["id"])
-        if part is None and last_text:
+        if part is None and last_text and not dispatch.from_channel(x):  # to another person only an explicit reply goes
             deliveries.add_part(conn, delivery_id=delivery["id"], message=x.id, text=last_text, how="fill", now=now)
             part = {"text": last_text}
         if part is not None:
@@ -1580,6 +1608,8 @@ def cancel_done_text(d):
 
 def resend_refusal(d):
     """Why dispatch d cannot be resent, or None (failed, cancelled, or done and to be asked again)."""
+    if channel.info(d) is not None:
+        return "頻道派工不能重送：要的話用 channel_send 再送一則"
     if remote.is_outgoing(d):
         return remote.RESEND_REFUSAL
     if d.state in RESENDABLE:
@@ -1909,7 +1939,7 @@ def search(conn, *, keyword=None, from_ids=(), to_ids=(), since=None, until=None
 
 def _message_line(m):
     flat = " ".join(deliver.body(m["text"] or "").split())
-    body = PURGED_TEXT if m["purged"] or m["text"] is None else (flat if len(flat) <= PREVIEW_CHARS else flat[:PREVIEW_CHARS] + "…")
+    body = PURGED_TEXT if m["purged"] == 1 or m["text"] is None else (flat if len(flat) <= PREVIEW_CHARS else flat[:PREVIEW_CHARS] + "…")
     state = STATUS_LABELS.get(m["status"]) or STATE_LABELS.get(m["state"], m["state"])
     cells = (m["id"], fmt_local(parse_iso(m["created"])), m["from_name"] or "", m["to_name"] or "", state)
     return " ".join(_ljust(c, w) for c, w in zip(cells, (5, 11, 16, 16, 12))) + f" {body}"

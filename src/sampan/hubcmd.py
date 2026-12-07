@@ -439,7 +439,8 @@ def build_connector(cfg, run, store, *, clock=_utcnow, transport=None, version=N
         if isinstance(creds, str):
             return None, creds
     keys = load_keys(remote.key_path(cfg))
-    if not keys:
+    # a signed-in machine may only be in channels, which need no owner key; its own-device path stays shut without one
+    if not keys and not (signed_in and not remote.key_path(cfg).exists()):
         return None, f"沒有 owner key（{remote.key_path(cfg)}）：sampan connect keygen，再把那一行放到你其他的機器"
     problem = file_problem(remote.key_path(cfg))
     if problem:
@@ -458,7 +459,7 @@ def build_connector(cfg, run, store, *, clock=_utcnow, transport=None, version=N
         actionlog.append(cfg, "hub", [line])
     hooks = remote.make_hooks(cfg, run, store, log=log, now_fn=clock, **({"status_fn": status_fn} if status_fn else {}))
     return Connector(store, transport, hooks, machine_id=own.id, machine_name=own.name, version=version, keys=keys,
-                     kid=KEY_KID if KEY_KID in keys else sorted(keys)[0], clock=clock, key_path=remote.key_path(cfg),
+                     kid=KEY_KID if KEY_KID in keys or not keys else sorted(keys)[0], clock=clock, key_path=remote.key_path(cfg),
                      local_code=lambda: login.machine_code(cfg, own.id) if login.logged_in(cfg) else None,
                      commit=lambda: hp.commit_of(login.bound(cfg, login.read_login(cfg)["hub_url"])) if login.logged_in(cfg) else None), None
 
@@ -543,7 +544,7 @@ def run_loop(cfg, run, conn, store, *, stop, once=False, wait=IDLE_WAIT, sleep=t
     its own backoff: the short wait only applies to a pass that got through."""
     failures, last_maintenance = 0, clock()
     pace = Pace(clock, wait)
-    open_seen = tuple(store.get(remote.OPEN, []))
+    open_seen = tuple(remote.open_inbound(store))
     while not stop.is_set():
         if creds_changed is not None:
             fresh = creds_changed()
@@ -572,7 +573,7 @@ def run_loop(cfg, run, conn, store, *, stop, once=False, wait=IDLE_WAIT, sleep=t
         except Exception as e:  # noqa: BLE001  the daemon must not die of one bad pass; the reason goes to the log
             out["error"] = f"{type(e).__name__}: {e}"
             conn.hooks.log(f"一輪失敗：{out['error']}")
-        open_now = tuple(store.get(remote.OPEN, []))
+        open_now = tuple(remote.open_inbound(store))
         if open_now != open_seen:  # one more message owed an answer, or one fewer; the list being non-empty is not an event
             open_seen = open_now
             pace.poke()

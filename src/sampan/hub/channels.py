@@ -297,12 +297,14 @@ class ChannelMixin:
                      "to_public": orig["sender_public"]}
         self._quota(m, size)
         stamped = self._t(now)
+        answers = kind != "message"  # a message carries none of these, whatever a client put there
         row = {"id": fields["id"], "kind": kind, "from_machine": m["machine_id"], "from_name": "", "channel": name,
-               "sender_person": me, "sender_owner": m["owner"], "in_reply_to": fields.get("in_reply_to"), "ref": fields.get("ref"),
+               "sender_person": me, "sender_owner": m["owner"], "in_reply_to": fields.get("in_reply_to") if answers else None,
+               "ref": fields.get("ref") if answers else None,
                # in the hub's own spelling: expiry is compared as text, and an offset would sort as a later time
                "created": hp.iso(hp.parse_time(fields["created"])), "expires": hp.iso(hp.parse_time(fields["expires"])), "state": "queued", "body": fields.get("body") or "",
-               "body_len": len(fields.get("body") or ""), "size": size, "status": fields.get("status"), "phase": fields.get("phase"),
-               "reason": fields.get("reason") or "", "digest": digest, "stamped_at": stamped, **route}
+               "body_len": len(fields.get("body") or ""), "size": size, "status": fields.get("status") if answers else None,
+               "phase": fields.get("phase") if answers else None, "reason": (fields.get("reason") or "") if answers else "", "digest": digest, "stamped_at": stamped, **route}
         self.db.execute(f"INSERT INTO envelopes({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
         self._commit()
         self._cond.notify_all()

@@ -92,7 +92,7 @@ class Joined(Machine):
         with dispatch.transaction(self.cfg.state_dir) as items:
             did = dispatch.new_id(items.ids)
             items.append(dispatch.Dispatch(
-                did, "頻道 team @bob/web", "", "", "api", channel.CHANNEL_AGENT, "alice", "text", "queued", NOW.isoformat(),
+                did, "頻道 team @bob/web", "", "", "api", "claude", "alice", "text", "queued", NOW.isoformat(),
                 to_id=to_id, from_kind="unregistered",
                 extra={"remote": {"role": "in", "id": "e", "channel": "team", "person": person, "public": "web",
                                   "expires": expires.strftime("%Y-%m-%dT%H:%M:%SZ")}}))
