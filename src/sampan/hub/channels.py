@@ -8,6 +8,8 @@ from .. import hubproto as hp
 from .atomic import atomic
 
 NO_SUCH = "沒有頻道 {name}"
+MAX_BINDINGS = 50  # of one machine
+STATUSES = ("idle", "busy", "offline")
 
 
 class ChannelMixin:
@@ -92,6 +94,86 @@ class ChannelMixin:
                                                          (c["name"], p["sub_key"]))]} for p in self._members(c["name"])]
                 out.append({"name": c["name"], "paused": bool(c["paused"]), "created_at": c["created_at"], "members": members})
             return out
+
+    # ---------- what the members' machines say, and what they are shown ----------
+
+    def _set_bindings(self, m, person, payload, at):
+        """Replace what this machine says it has joined (an older client says nothing: none). Only a member's entries are
+        kept, a public name once per person; when a binding was first seen stays. The caller commits."""
+        features = payload.get("features")
+        able = isinstance(features, list) and hp.CHANNEL_FEATURE in features
+        self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (f"channel:{m['client_id']}", "1" if able else ""))
+        old = {(r["channel"], r["session_id"]): r for r in
+               self.db.execute("SELECT * FROM channel_bindings WHERE machine_id=?", (m["machine_id"],)).fetchall()}
+        self.db.execute("DELETE FROM channel_bindings WHERE machine_id=?", (m["machine_id"],))  # the write lock, before any look
+        kept = {}
+        entries = payload.get("bindings") if able and person is not None else None
+        for b in entries[:MAX_BINDINGS] if isinstance(entries, list) else ():
+            if not isinstance(b, dict):
+                continue
+            channel, sid, public = b.get("channel"), b.get("session_id"), b.get("public")
+            if not (hp.channel_name_ok(channel) and hp.valid_machine_id(sid) and hp.channel_name_ok(public)):
+                continue
+            key = (channel, sid)
+            if key in kept or not self._member(channel, person["sub_key"]):
+                continue
+            if self.db.execute("SELECT 1 FROM channel_bindings WHERE channel=? AND sub_key=? AND public=?",
+                               (channel, person["sub_key"], public)).fetchone():
+                continue  # another machine of this person has the name: the later one is not taken
+            chosen = hp.parse_time(b.get("primary"))
+            self.db.execute("INSERT INTO channel_bindings(channel,sub_key,machine_id,session_id,public,primary_at,first_seen,status,updated)"
+                            " VALUES(?,?,?,?,?,?,?,?,?)",
+                            (channel, person["sub_key"], m["machine_id"], sid, public, hp.iso(chosen) if chosen else "",
+                             old[key]["first_seen"] if key in old else at,
+                             b.get("status") if b.get("status") in STATUSES else "", at))
+            kept[key] = public
+        handle = person["handle"] if person is not None else ""
+        for key, public in kept.items():
+            if key not in old:
+                self.audit(m["client_id"], "channel-joined", key[0], f"{handle}/{public}")
+        for key, row in old.items():
+            if key not in kept:
+                self.audit(m["client_id"], "channel-left", key[0], f"{handle}/{row['public']}")
+
+    def _bound(self, channel, sub_key, public=""):
+        """The binding a message to this person reaches: the named public session, else the primary one (the latest chosen
+        with --primary, else the one seen first). Only on a machine that is still approved."""
+        sql = ("SELECT b.*, m.owner AS owner, m.last_seen AS last_seen FROM channel_bindings b JOIN machines m ON m.machine_id=b.machine_id"
+               " WHERE b.channel=? AND b.sub_key=? AND m.state='active'")
+        args = (channel, sub_key)
+        if public:
+            sql, args = sql + " AND b.public=?", (*args, public)
+        return self.db.execute(sql + " ORDER BY b.primary_at='', b.primary_at DESC, b.first_seen, b.rowid LIMIT 1", args).fetchone()
+
+    def _channel_view(self, me):
+        """The channels this machine's person is in: names, handles, public session names and busy or idle. Nothing about
+        anybody's machine."""
+        if self.version < 3 or me["kind"] != "person":
+            return []
+        out = []
+        for c in self.db.execute("SELECT c.* FROM channels c JOIN channel_members m ON m.channel=c.name WHERE m.sub_key=?"
+                                 " ORDER BY c.name", (me["person_sub_key"],)).fetchall():
+            members = []
+            for person in self._members(c["name"]):
+                primary = self._bound(c["name"], person["sub_key"])
+                rows = self.db.execute("SELECT b.*, m.last_seen AS last_seen FROM channel_bindings b JOIN machines m ON m.machine_id=b.machine_id"
+                                       " WHERE b.channel=? AND b.sub_key=? AND m.state='active' ORDER BY b.public",
+                                       (c["name"], person["sub_key"])).fetchall()
+                members.append({"handle": person["handle"], "sessions": [
+                    {"session": r["public"], "status": r["status"] if self._online(r["last_seen"]) else "offline",
+                     "primary": r["public"] == primary["public"]} for r in rows]})
+            bound = [r["session_id"] for r in self.db.execute(
+                "SELECT session_id FROM channel_bindings WHERE channel=? AND machine_id=? ORDER BY session_id", (c["name"], me["machine_id"]))]
+            out.append({"name": c["name"], "paused": bool(c["paused"]), "charter": c["charter"], "members": members, "bound": bound})
+        return out
+
+    @atomic
+    def directory(self, p):
+        """What /v1/peers answers: the owner's other machines, and the channels of whoever is asking."""
+        with self._lock:
+            peers = self.peers(p)
+            return {"peers": peers, "channels": self._channel_view(self._active(p))}
 
     # ---------- leaving ----------
 

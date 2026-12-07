@@ -142,8 +142,12 @@ class HttpTransport:
     def cancel(self, env_id):
         return self._call("POST", "/v1/cancel", {"id": env_id})
 
+    def directory(self):
+        """{peers, channels}: a hub older than channels sends no `channels` key."""
+        return self._call("GET", "/v1/peers") or {}
+
     def peers(self):
-        return (self._call("GET", "/v1/peers") or {}).get("peers", [])
+        return self.directory().get("peers", [])
 
 
 def load_credentials(path):

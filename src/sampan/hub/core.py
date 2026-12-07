@@ -422,6 +422,7 @@ class HubCore(PeopleMixin, ChannelMixin):
             active = m["state"] == "active" and (person is None or person["state"] == "active")
             if active:
                 self._set_published(machine_id, payload.get("published"), at)
+                self._set_bindings(self._machine(p), person, payload, at)
             seen = hp.parse_time(payload.get("client_time")) if isinstance(payload.get("client_time"), str) else None
             if seen is not None:  # how far this machine's clock is from the hub's (it is told, never relied on)
                 self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -436,6 +437,8 @@ class HubCore(PeopleMixin, ChannelMixin):
                 answer.update(state="person-pending", pcode=self._pcode(person["sub"]))
             if active:
                 answer["owner"] = m["owner"]
+                if person is not None:
+                    answer["handle"] = person["handle"]
             return answer
 
     def _count(self, where, *args):
@@ -881,6 +884,8 @@ class HubCore(PeopleMixin, ChannelMixin):
         now = self._now()
         self.db.execute("UPDATE machines SET state='revoked', revoked_at=? WHERE client_id=?", (self._t(now), r["client_id"]))
         self.db.execute("DELETE FROM published WHERE machine_id=?", (r["machine_id"],))
+        if self.version >= 3:
+            self.db.execute("DELETE FROM channel_bindings WHERE machine_id=?", (r["machine_id"],))
         for e in self.db.execute("SELECT * FROM envelopes WHERE to_machine=? AND state IN ('queued','delivered')",
                                  (r["machine_id"],)).fetchall():
             self.db.execute("UPDATE envelopes SET state='rejected', reason='machine-revoked', body=NULL WHERE id=?", (e["id"],))

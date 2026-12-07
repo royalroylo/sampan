@@ -102,6 +102,9 @@ class LocalTransport:
     def peers(self):
         return self._go("peers", lambda: self.hub.peers(self.who))
 
+    def directory(self):
+        return self._go("peers", lambda: self.hub.directory(self.who))
+
 
 class StubIdp:
     """A stand-in for the identity provider's token endpoint (OAuth client credentials), on a loopback port. Hands out

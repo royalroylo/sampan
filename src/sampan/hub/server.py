@@ -475,7 +475,7 @@ def _cancel(server, who, body, query):
 
 
 def _peers(server, who, body, query):
-    return {"peers": server.core.peers(who)}
+    return server.core.directory(who)
 
 
 KNOWN_PATHS = frozenset({"/health", "/v1/hello", "/v1/send", "/v1/poll", "/v1/ack", "/v1/cancel", "/v1/peers"})
