@@ -86,7 +86,9 @@ class Box:
         return self.tick()
 
     def join(self, public=None, name="team", primary=""):
-        self.store.bind(name, self.id, public or self.session, self.who, primary)
+        self.refresh()  # the channel list a join reads its seat from
+        seat = channel.cached(self.store, self.clock())["channels"][name]["seat"]
+        self.store.bind(name, self.id, public or self.session, self.who, primary, seat=seat)
         self.refresh()
 
     def advance(self, cfg, run, did, *, sleep, **kw):

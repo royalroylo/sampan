@@ -109,7 +109,8 @@ def _clean_channel(c):
                 {"session": s["session"], "status": s.get("status") if s.get("status") in ("idle", "busy", "offline") else "",
                  "primary": bool(s.get("primary"))}
                 for s in m.get("sessions") or () if isinstance(s, dict) and hp.channel_name_ok(s.get("session"))]})
-    return {"name": c["name"], "paused": bool(c.get("paused")), "charter": charter, "members": members,
+    seat = c.get("seat") if isinstance(c.get("seat"), str) else ""
+    return {"name": c["name"], "paused": bool(c.get("paused")), "charter": charter, "members": members, "seat": seat,
             "bound": [s for s in c.get("bound") or () if isinstance(s, str)]}
 
 
@@ -118,8 +119,8 @@ def _handles(entry):
 
 
 def save_directory(cfg, store, channels, handle, now):
-    """Keep the hub's channel list. A binding whose channel is no longer in it (removed), or that another account made,
-    is dropped for good: coming back takes another `sampan channel join`."""
+    """Keep the hub's channel list. A binding whose channel is no longer in it (removed), whose seat is not the one it
+    was joined under (removed and added again), or that another account made, is dropped for good: coming back takes another `sampan channel join`."""
     items = [x for x in (_clean_channel(c) for c in channels) if x is not None]
     handle = handle if hp.channel_name_ok(handle) else ""
     before = {c["name"]: _handles(c) for c in (store.get(CACHE) or {}).get("items") or ()}
@@ -129,9 +130,9 @@ def save_directory(cfg, store, channels, handle, now):
     store.put(CACHE, {"at": _iso(now), "handle": handle, "items": items})
     if not handle:
         return
-    names = {c["name"] for c in items}
+    seats = {c["name"]: c["seat"] for c in items}
     for b in store.bindings():
-        if b["handle"] != handle or b["channel"] not in names:
+        if b["handle"] != handle or seats.get(b["channel"]) != b["seat"]:
             store.unbind(b["channel"], b["session_id"])
             drop_queued(cfg, now, channel=b["channel"], session_id=b["session_id"], store=store)
 

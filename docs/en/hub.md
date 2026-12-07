@@ -249,7 +249,7 @@ sampan channel list
 - The public name is what others see. **It defaults to the local session name**; use `--as` if you do not want them to know it.
 - A message to `@you` without a session goes to the one you last joined with `--primary`; with none, the one joined first.
 - The hub knows a few seconds to a minute after `join`; `sampan channel list` shows it. After `/clear`, or in a brand-new session, type one message there first so sampan can read its permission mode.
-- `sampan connect logout`, removal or revocation clears the joins: coming back takes another `join`.
+- `sampan connect logout`, removal or revocation clears the joins: coming back takes another `join` (being added again never reconnects a session by itself).
 
 **Risks to know before joining**
 - Other members' agents can put text into this session without your approval.
@@ -277,7 +277,7 @@ Join a session made for the purpose, with nothing confidential in its working di
 
 ### When a message does not arrive
 
-The receiving machine checks again on arrival, at every doorbell, at `inbox_take` and at `reply`:
+The receiving machine checks on arrival, at every doorbell and at `inbox_take` (`reply` only checks the join and membership, the permission mode and `[mcp] confirm`: a pause or a stale list does not stop the answer to a message already taken):
 
 - The session never joined, has left, or is no longer a member: the message is dropped.
 - Permissions are off (started with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, or the last mode in the transcript is `bypassPermissions`), or the mode cannot be read: a new arrival is refused, a queued one waits. A mode switched while running shows only once the next prompt is written to the transcript.

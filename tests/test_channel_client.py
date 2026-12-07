@@ -152,6 +152,14 @@ class LeavingTest(Joined):
         v = channel.gate(self.cfg, None, self.queued(), self.row, NOW, store=self.store, permission=lambda *a: None)
         self.assertEqual(v.kind, "wait")
 
+    def test_added_again_is_not_joined_again(self):
+        d = self.queued()
+        channel.save_directory(self.cfg, self.store, [
+            {"name": "team", "seat": "another", "members": [{"handle": "alice", "sessions": []}, {"handle": "bob", "sessions": []}]}],
+            "alice", NOW)
+        self.assertEqual(self.store.bindings(), [])
+        self.assertEqual((self.stored(d.id).state, self.stored(d.id).reason), ("failed", "not-joined"))
+
     def test_another_account_does_not_inherit_the_bindings(self):
         self.directory(handle="carol")
         self.assertEqual(self.store.bindings(), [])

@@ -77,13 +77,14 @@ expect "bob sees alice's session" waitfor 90 bob 'sampan channel list | grep -q 
 step "1. alice -> bob and the reply back"
 in_ alice "tmux send-keys -t web 'CHSEND team @bob/api ping-from-alice' Enter"
 expect "bob's agent took it, quoted, with the source line" waitfor 90 bob 'grep -q "│ ping-from-alice" ~/taken.log && grep -q "來自 @alice/web（另一個人的 agent" ~/taken.log'
-expect "alice has the reply, quoted" waitfor 90 alice 'sampan dispatches search answer | grep -q .'
-expect "alice's reply says who it is from" in_ alice 'sampan dispatches show $(sampan dispatches search answer | head -1 | cut -c1-4) | grep -q "@bob/api 的回覆"'
+expect "alice has the reply, quoted, saying who it is from" waitfor 90 alice \
+    'id=$(sampan dispatches --all | grep "^[0-9a-f]\{4\} .*頻道 team @bob/api" | head -1 | cut -c1-4); out=$(sampan dispatches show $id); grep -q "@bob/api 的回覆" <<<"$out" && grep -q "│ answer from bob" <<<"$out"'
 expect "the text was never pasted into bob's prompt" in_ bob '! grep -rq ping-from-alice ~/.fake-claude-received'
 step "1b. bob -> alice and back"
 in_ bob "tmux send-keys -t api 'CHSEND team @alice ping-from-bob' Enter"
 expect "alice's agent took it" waitfor 90 alice 'grep -q "│ ping-from-bob" ~/taken.log'
-expect "bob has the reply" waitfor 90 bob 'sampan dispatches search "answer from" | grep -q "@alice"'
+expect "bob has the reply" waitfor 90 bob \
+    'id=$(sampan dispatches --all | grep "^[0-9a-f]\{4\}  *api .*@alice" | head -1 | cut -c1-4); sampan dispatches show $id | grep -q "│ answer from alice"'
 
 step "4. permissions off"
 in_ bob 'echo bypassPermissions > ~/.fake-claude-mode'
@@ -131,7 +132,7 @@ in_ bob 'grep 拒收 ~/.local/state/sampan/actions.log | tail -3'
 echo
 if [ "$fails" = 0 ]; then echo "channel smoke: all passed"; else
     echo "channel smoke: $fails FAILED"
-    for c in alice bob; do echo "--- $c"; in_ "$c" 'tail -20 ~/connect.log ~/tools.log ~/mcp.err; tail -30 ~/.local/state/sampan/actions.log; sampan dispatches --all; sampan channel list'; done
+    for c in alice bob; do echo "--- $c"; in_ "$c" 'tail -n 20 ~/connect.log ~/tools.log ~/mcp.err; tail -n 30 ~/.local/state/sampan/actions.log; sampan dispatches --all; sampan channel list'; done
     echo "--- hub"; in_ hub 'tail -20 ~/hub.log'
 fi
 exit "$fails"

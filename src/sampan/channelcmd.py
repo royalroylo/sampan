@@ -87,7 +87,7 @@ def cmd_join(cfg, run, out, ask, name, session, *, public=None, primary=False, s
         if (answer or "").strip().lower() not in AGREE:
             out("沒有接上")
             return 1
-        store.bind(name, found.id, shown, handle, hp.iso(now_fn()) if primary else "")
+        store.bind(name, found.id, shown, handle, hp.iso(now_fn()) if primary else "", seat=entry["seat"])
         store.put(BINDINGS_CHANGED, hp.iso(now_fn()) + " " + hp.new_id())
     finally:
         store.close()

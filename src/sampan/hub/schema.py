@@ -59,7 +59,9 @@ OTHERS = (
 # version 3: channels (messages between people). Added the same way to a new database and an old one.
 CHANNELS = (
     "CREATE TABLE channels (name TEXT PRIMARY KEY, charter TEXT NOT NULL, paused INT NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
-    "CREATE TABLE channel_members (channel TEXT NOT NULL, sub_key TEXT NOT NULL, added_at TEXT NOT NULL, PRIMARY KEY (channel, sub_key))",
+    # seat: new at every `channel add`, so a join made before a removal never counts for the membership after it
+    "CREATE TABLE channel_members (channel TEXT NOT NULL, sub_key TEXT NOT NULL, added_at TEXT NOT NULL, seat TEXT NOT NULL,"
+    " PRIMARY KEY (channel, sub_key))",
     """CREATE TABLE channel_bindings (
     channel TEXT NOT NULL, sub_key TEXT NOT NULL, machine_id TEXT NOT NULL, session_id TEXT NOT NULL, public TEXT NOT NULL,
     primary_at TEXT NOT NULL DEFAULT '', first_seen TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL,

@@ -416,7 +416,7 @@ def bindings_status(cfg, run, store, status_fn=None):
         else:
             status = "busy" if row.agent_status in ("busy", "working", "waiting") else "idle"
         out.append({"channel": b["channel"], "session_id": b["session_id"], "public": b["public"],
-                    "primary": b["primary_at"] or "", "status": status})
+                    "primary": b["primary_at"] or "", "status": status, "seat": b["seat"]})
     return out
 
 

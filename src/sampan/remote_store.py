@@ -26,7 +26,7 @@ CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT);
 """
 # added beside version 1 rather than as a new version: an older sampan ignores it, and downgrading costs nothing
 CHANNEL_BINDINGS = """CREATE TABLE IF NOT EXISTS channel_bindings (
-    channel TEXT, session_id TEXT, public TEXT, primary_at TEXT, handle TEXT, joined_at TEXT, PRIMARY KEY (channel, session_id)
+    channel TEXT, session_id TEXT, public TEXT, primary_at TEXT, handle TEXT, joined_at TEXT, seat TEXT, PRIMARY KEY (channel, session_id)
 )"""
 BACKOFF_MAX = 300  # seconds between two tries of one envelope, at most
 
@@ -168,16 +168,16 @@ class RemoteStore:
         return [{"machine_id": r["machine_id"], "name": r["name"], "sessions": json.loads(r["sessions"]), "updated": r["updated"]}
                 for r in self.db.execute("SELECT * FROM peers ORDER BY name")]
 
-    def bind(self, channel, session_id, public, handle, primary_at=""):
+    def bind(self, channel, session_id, public, handle, primary_at="", seat=""):
         """This session (its registry id) joined channel. primary_at: when --primary chose it (the others of the channel
         lose it), "" to keep what it had."""
         with self._lock:
             if primary_at:
                 self.db.execute("UPDATE channel_bindings SET primary_at='' WHERE channel=?", (channel,))
-            self.db.execute("INSERT INTO channel_bindings VALUES(?,?,?,?,?,?) ON CONFLICT(channel,session_id) DO UPDATE SET"
-                            " public=excluded.public, handle=excluded.handle,"
+            self.db.execute("INSERT INTO channel_bindings VALUES(?,?,?,?,?,?,?) ON CONFLICT(channel,session_id) DO UPDATE SET"
+                            " public=excluded.public, handle=excluded.handle, seat=excluded.seat,"
                             " primary_at=CASE WHEN excluded.primary_at='' THEN primary_at ELSE excluded.primary_at END",
-                            (channel, session_id, public, primary_at, handle, self._t()))
+                            (channel, session_id, public, primary_at, handle, self._t(), seat))
             self.db.commit()
 
     def unbind(self, channel, session_id):

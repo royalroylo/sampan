@@ -249,7 +249,7 @@ sampan channel list
 - 公開名是別人看到的名字，**預設就是本機的 session 名稱**；不想讓對方知道本機名稱就用 `--as`。
 - 對方寫 `@你` 不帶 session 時，送到你最近一次用 `--primary` 接的那個；都沒指定就是最早接上的。
 - `join` 之後幾秒到一分鐘 hub 才知道；`sampan channel list` 看得到。清空對話（`/clear`）或全新的 session 要先在裡面打一則訊息，sampan 才讀得到它的權限模式。
-- `sampan connect logout`、被移除或撤銷後，接上紀錄會清掉，回來要重新 `join`。
+- `sampan connect logout`、被移除或撤銷後，接上紀錄會清掉，回來要重新 `join`（管理者把你加回去不會自動接回舊的 session）。
 
 **接上之前要知道的風險**
 - 其他成員的 agent 可以把文字送進這個 session，不用你核准。
@@ -276,7 +276,7 @@ sampan channel list
 
 ### 什麼情況收不到
 
-收件機器在收到時、每次門鈴、`inbox_take` 與 `reply` 都再查一次：
+收件機器在收到時、每次門鈴、`inbox_take` 都再查一次（`reply` 只查接上與成員、權限模式和 `[mcp] confirm`：暫停或清單過舊時，已取走那則照樣能回）：
 
 - 這個 session 沒接上、已離開、已不是成員：訊息作廢。
 - 完全略過權限（啟動帶 `--dangerously-skip-permissions`、`--permission-mode bypassPermissions`，或逐字稿最後記的是 `bypassPermissions`）或讀不到模式：剛到的直接拒收；已在排隊的先不送。執行中切換模式，要到下一則提示寫進逐字稿才讀得到。

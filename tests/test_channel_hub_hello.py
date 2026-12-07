@@ -40,6 +40,20 @@ class HelloTest(Case):
         self.assertEqual([s["session"] for s in self.sessions(self.alice, "bob")], ["ok"])
         self.assertEqual([m["handle"] for m in self.team(self.alice)["members"]], ["alice", "bob"])
 
+    def test_removed_and_added_again_before_the_machine_heard_does_not_reconnect(self):
+        hello(self.hub, self.bob, [binding("sid-b", "api")])
+        (old,) = [c["seat"] for c in self.hub.directory(self.bob.who())["channels"]]
+        self.hub.channel_remove("team", "bob")
+        self.hub.channel_add("team", "bob")  # within the same second
+        hello(self.hub, self.bob, [dict(binding("sid-b", "api"), seat=old)])
+        self.assertEqual((self.team(self.bob)["bound"], self.sessions(self.alice, "bob")), ([], []))
+
+    def test_a_seat_is_your_own(self):
+        self.assertNotEqual(self.team(self.alice)["seat"], self.team(self.bob)["seat"])
+        hello(self.hub, self.bob, [dict(binding("sid-b", "api"), seat=self.team(self.alice)["seat"])])
+        self.assertEqual(self.team(self.bob)["bound"], [])
+        self.assertNotIn(self.team(self.alice)["seat"], json.dumps(self.team(self.bob)))
+
     def test_the_second_machine_cannot_take_a_name_that_is_used(self):
         other = Device("bob", "desktop")
         other.hello(self.hub)

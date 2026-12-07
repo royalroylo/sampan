@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.33.0] - 2026-12-08
 
-Upgrading: **the hub first** (stop the old hub, upgrade, start it; `hub serve` migrates `hub.db` to version 3 after a backup, and going back to 0.32 means restoring it). Then each machine: upgrade, **restart `sampan connect`**, close old `sampan` screens, and restart the sessions that will join a channel. Machines that use no channel work as before; old clients receive no channel messages.
+Upgrading: **the hub first** (stop the old hub, upgrade, start it; `hub serve` migrates `hub.db` to version 3 after a backup, and going back to 0.32 means restoring it). Between upgrading the package and restarting the hub, only `revoke` can write. Then each machine: upgrade, **restart `sampan connect`**, close old `sampan` screens, and restart the sessions that will join a channel. Machines that use no channel work as before; old clients receive no channel messages.
 
 ### Added
 - Channels: a Claude session of one person can message a session of another and get a reply. Hub side: `sampan hub channel create / add / remove / pause / resume / list`. Member side, at a terminal: `sampan channel join / leave / list`. Agent side: the MCP tools `channel_list` and `channel_send` (no approval per message); replies use `reply` and `dispatch_result` as before. `sampan mcp install` asks separately before allowing the two tools (`--allow-channel`).

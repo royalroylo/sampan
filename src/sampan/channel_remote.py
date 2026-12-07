@@ -96,11 +96,28 @@ def submit(cfg, run, caller, name, target, message, *, now, notify=True, store=N
 
 # ---------- arriving ----------
 
+def _find(items, env_id):
+    for d in items:
+        r = channel.info(d)
+        if r is not None and r.get("role") == remote.IN and r.get("id") == env_id:
+            return d.id
+    return None
+
+
+def _stored(cfg, env_id):
+    with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
+        return _find(items, env_id)
+
+
 def deliver_incoming(cfg, run, store, env, now, status_fn=None, permission=None):
     """Turn another person's envelope into a queued message for the session that joined. Rejected(code) when it never can.
     What only stops it for now (a stale channel list, no heartbeat) is judged again at every doorbell and take."""
     name, person, public = env["channel"], env["from"]["person"], env["from"]["session"]
     session_id = env["to"].get("session")
+    # stored already (stopped before its id was noted): it stands, whatever the checks would say now
+    if (kept := _stored(cfg, env["id"])) is not None:
+        remote._track(store, kept, remote.CHANNEL_OPEN)
+        return kept
     verdict = channel.membership(cfg, store, name, person, session_id, now)
     if verdict is not None and verdict.kind == "drop":
         raise Rejected(verdict.code)
@@ -111,10 +128,8 @@ def deliver_incoming(cfg, run, store, env, now, status_fn=None, permission=None)
         raise Rejected("permission-mode")
     sender = label(name, person, public)
     with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
-        for d in items:
-            r = channel.info(d)
-            if r is not None and r.get("role") == remote.IN and r.get("id") == env["id"]:
-                return d.id
+        if (kept := _find(items, env["id"])) is not None:
+            return kept
         did = dispatch.new_id(items.ids)
         d = dispatch.Dispatch(
             did, sender, "", "", row.name, "claude", row.profile, render_incoming(name, person, public, did, env["body"]),

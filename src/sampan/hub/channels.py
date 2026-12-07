@@ -25,6 +25,11 @@ class ChannelMixin:
     def _member(self, channel, sub_key):
         return self.db.execute("SELECT 1 FROM channel_members WHERE channel=? AND sub_key=?", (channel, sub_key)).fetchone() is not None
 
+    def _seat(self, channel, sub_key):
+        """Which membership this is (None: not a member). Only ever told to the member."""
+        row = self.db.execute("SELECT seat FROM channel_members WHERE channel=? AND sub_key=?", (channel, sub_key)).fetchone()
+        return None if row is None else row["seat"]
+
     def _members(self, channel):
         """The active members, by handle."""
         return self.db.execute("SELECT p.* FROM channel_members m JOIN people p ON p.sub_key=m.sub_key WHERE m.channel=? AND p.state='active'"
@@ -60,7 +65,8 @@ class ChannelMixin:
             if not hp.channel_name_ok(person["handle"]):
                 raise hp.ProtoError("bad-request", "這個名稱不能進頻道：只收英數、點、底線、減號，最多 32 字")
             if not self._member(name, person["sub_key"]):
-                self.db.execute("INSERT INTO channel_members(channel,sub_key,added_at) VALUES(?,?,?)", (name, person["sub_key"], self._t()))
+                self.db.execute("INSERT INTO channel_members(channel,sub_key,added_at,seat) VALUES(?,?,?,?)",
+                                (name, person["sub_key"], self._t(), hp.new_id()))
                 self.audit(actor, "channel-member-added", name, person["handle"])
             self._commit()
             return {"name": name, "handle": person["handle"]}
@@ -101,8 +107,8 @@ class ChannelMixin:
     # ---------- what the members' machines say, and what they are shown ----------
 
     def _set_bindings(self, m, person, payload, at):
-        """Replace what this machine says it has joined (an older client says nothing: none). Only a member's entries are
-        kept, a public name once per person; when a binding was first seen stays. The caller commits."""
+        """Replace what this machine says it has joined (an older client says nothing: none). Only entries joined under the
+        member's current seat are kept, a public name once per person; when a binding was first seen stays. The caller commits."""
         features = payload.get("features")
         able = isinstance(features, list) and hp.CHANNEL_FEATURE in features
         self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -119,7 +125,8 @@ class ChannelMixin:
             if not (hp.channel_name_ok(channel) and hp.valid_machine_id(sid) and hp.channel_name_ok(public)):
                 continue
             key = (channel, sid)
-            if key in kept or not self._member(channel, person["sub_key"]):
+            seat = self._seat(channel, person["sub_key"])
+            if key in kept or seat is None or b.get("seat") != seat:  # joined before a removal, or by another account
                 continue
             if self.db.execute("SELECT 1 FROM channel_bindings WHERE channel=? AND sub_key=? AND public=?",
                                (channel, person["sub_key"], public)).fetchone():
@@ -182,7 +189,8 @@ class ChannelMixin:
                      "primary": r["public"] == primary["public"]} for r in rows]})
             bound = [r["session_id"] for r in self.db.execute(
                 "SELECT session_id FROM channel_bindings WHERE channel=? AND machine_id=? ORDER BY session_id", (c["name"], me["machine_id"]))]
-            out.append({"name": c["name"], "paused": bool(c["paused"]), "charter": c["charter"], "members": members, "bound": bound})
+            out.append({"name": c["name"], "paused": bool(c["paused"]), "charter": c["charter"], "members": members, "bound": bound,
+                        "seat": self._seat(c["name"], me["person_sub_key"])})
         return out
 
     @atomic

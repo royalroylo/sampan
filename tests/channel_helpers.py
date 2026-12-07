@@ -10,7 +10,15 @@ def binding(session_id="sid-1", public="api", channel="team", primary="", status
     return {"channel": channel, "session_id": session_id, "public": public, "primary": primary, "status": status}
 
 
+def seats(hub, device):
+    return {c["name"]: c["seat"] for c in hub.directory(device.who())["channels"]}
+
+
 def hello(hub, device, bindings=(), features=FEATURES):
+    """A binding without a seat of its own says the current one, as a join made now would."""
+    if bindings:
+        current = seats(hub, device)
+        bindings = [dict(b, seat=current.get(b["channel"], "")) if isinstance(b, dict) and "seat" not in b else b for b in bindings]
     kw = {"bindings": list(bindings)}
     if features is not None:
         kw["features"] = features

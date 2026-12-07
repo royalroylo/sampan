@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from sampan import channel, dispatch, doorbell, inbox, send
+from sampan import channel, channel_remote, dispatch, doorbell, inbox, send
 from sampan import hubproto as hp
 from sampan.status import State
 from tests.channel_box import Pair
@@ -291,6 +291,17 @@ class ForgedByTheHubTest(Case):
         self.a.conn.hooks.apply_receipt({"phase": "rejected", "ref": env_id, "reason": "free text"})
         self.a.conn.hooks.apply_reply({"in_reply_to": env_id, "status": "done", "body": "evil"})
         self.assertEqual(self.a.get(sent.id).state, "queued")
+
+
+class RedeliveredTest(Case):
+    def test_a_message_already_stored_is_not_refused_the_second_time(self):
+        """The machine stopped between storing it and noting its id: the sender must not be told it failed."""
+        env = {"id": hp.new_id(), "channel": "team", "from": {"person": "alice", "session": "web"},
+               "to": {"session": self.b.id}, "expires": hp.iso(self.clock() + hp.EXPIRY_PERSON), "body": "hi"}
+        first = channel_remote.deliver_incoming(self.b.cfg, self.b.run, self.b.store, env, self.clock(), status_fn=self.b.status_fn)
+        self.b.mode("bypassPermissions")
+        again = channel_remote.deliver_incoming(self.b.cfg, self.b.run, self.b.store, env, self.clock(), status_fn=self.b.status_fn)
+        self.assertEqual((again, len(self.b.inbound())), (first, 1))
 
 
 class LimitAndPauseTest(Case):
