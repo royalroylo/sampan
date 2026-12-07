@@ -53,6 +53,18 @@ DEFAULT_MAILBOX_BYTES = 1_000_000
 DEFAULT_DAILY_MESSAGES = 500
 DEFAULT_DAILY_BYTES = 2_000_000
 
+# ---------- channels (messages between different people) ----------
+CHANNEL_FEATURE = "channel"  # what a client that handles channel envelopes says in hello
+CHANNEL_NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,32}")  # channel, handle and public session names: shown outside any quoting
+REASON_CODES = ("not-running", "not-joined", "permission-mode", "expired", "other")  # all a reason across people may say
+CHANNEL_HOURLY = 30  # messages of one sender in one channel
+CHANNEL_DAILY = 100  # the same, over 24 hours
+CHANNEL_TOTAL_DAILY = 200  # of everyone in one channel, over 24 hours
+CHANNEL_UNTAKEN = 20  # of one sender to one person, not taken yet
+CHANNEL_MAILBOX_CAP = 100  # channel envelopes waiting for one machine (its own mailbox is counted apart)
+CHANNEL_MAILBOX_BYTES = 500_000
+QUOTE = "│ "  # in front of every line of another person's text
+
 # error codes of the hub (the HTTP status is the first field)
 ERRORS = {
     "bad-request": (400, "請求格式不對"),
@@ -79,6 +91,8 @@ ERRORS = {
     "consent-required": (403, "要先閱讀並同意使用須知"),
     "consent-mismatch": (403, "同意的使用須知和 hub 目前的版本不同，請重新取得"),
     "notice-unavailable": (503, "hub 還沒有可用的使用須知，請通知管理者"),
+    "channel-paused": (409, "頻道已暫停"),
+    "channel-limit": (429, "超過頻道流量上限"),
 }
 
 
@@ -402,9 +416,114 @@ def envelope_size(env):
         return MAX_ENVELOPE + 1
 
 
+def is_channel(env):
+    """Whether a client's envelope is addressed through a channel."""
+    return isinstance(env, dict) and isinstance(env.get("to"), dict) and "channel" in env["to"]
+
+
 def client_fields(env):
     """env with only the fields a client may set: its own `stamp` or `from` never reach the hub's logic."""
-    return {k: env[k] for k in CLIENT_FIELDS if k in env}
+    fields = {k: env[k] for k in CLIENT_FIELDS if k in env}
+    if is_channel(env):
+        fields.pop("from_session", None)  # the hub puts the public name on; the local name never leaves the machine
+        if "from_session_id" in env:
+            fields["from_session_id"] = env["from_session_id"]
+    return fields
+
+
+def channel_name_ok(text):
+    return isinstance(text, str) and CHANNEL_NAME_RE.fullmatch(text) is not None
+
+
+def reason_code(text):
+    return text if text in REASON_CODES else "other"
+
+
+def parse_channel_target(text):
+    """(handle, public session name or "") for `@handle` / `@handle/session`, else None."""
+    if not isinstance(text, str) or not text.startswith("@"):
+        return None
+    person, slash, session = text[1:].partition("/")
+    if not channel_name_ok(person) or (slash and not channel_name_ok(session)):
+        return None
+    return person, session
+
+
+def quote(text):
+    """Every line behind the quote mark, so nothing inside another person's text can pass for sampan's own lines."""
+    return "\n".join(QUOTE + line for line in (text or "").split("\n"))
+
+
+def new_channel_envelope(kind, channel, *, now, body="", person="", session="", from_session_id="", in_reply_to=None,
+                         ref=None, status=None, reason="", phase=None, env_id=None):
+    """A message goes to a person (and one of their public sessions, or "" for the primary one); a reply or receipt only
+    names the channel and what it answers, and the hub knows where that came from. Never signed."""
+    env = {"v": PROTO, "id": env_id or new_id(), "kind": kind, "to": {"channel": channel},
+           "created": iso(now), "expires": iso(now + EXPIRY_PERSON), "body": body, "body_len": len(body or "")}
+    if kind == "message":
+        env["to"].update(person=person, session=session)
+        env["from_session_id"] = from_session_id
+    if kind == "reply":
+        env.update(in_reply_to=in_reply_to, status=status or "done", reason=reason or "")
+    if kind == "receipt":
+        env.update(ref=ref, phase=phase, reason=reason or "")
+    return env
+
+
+def _check_channel_envelope(env, *, now, max_body):
+    kind, to, body = env.get("kind"), env["to"], env.get("body")
+    if kind not in KINDS:
+        return ProtoError("bad-envelope", f"kind {kind!r}")
+    if set(to) != ({"channel", "person", "session"} if kind == "message" else {"channel"}):
+        return ProtoError("bad-envelope", "頻道信封的 to 不合規")
+    if not channel_name_ok(to["channel"]):
+        return ProtoError("bad-envelope", "頻道名稱不合規")
+    if env.get("sig") is not None or env.get("thread_id") is not None:
+        return ProtoError("bad-envelope", "頻道信封不簽章、沒有 thread")
+    if kind == "receipt":
+        if body not in (None, ""):
+            return ProtoError("bad-envelope", "receipt 不帶 body")
+    else:
+        if not isinstance(body, str):
+            return ProtoError("bad-envelope", "body 要是字串")
+        if len(body) > max_body:
+            return ProtoError("too-large", f"{len(body)} 字，上限 {max_body}")
+        if bad := unsafe_char(body):
+            return ProtoError("bad-envelope", f"含不能傳的控制字元 {bad}")
+    if kind == "message":
+        if not channel_name_ok(to["person"]) or not (to["session"] == "" or channel_name_ok(to["session"])):
+            return ProtoError("bad-envelope", "收件人不合規")
+        if not valid_machine_id(env.get("from_session_id")):
+            return ProtoError("bad-envelope", "from_session_id 不合規")
+        if not body.strip():
+            return ProtoError("bad-envelope", "訊息是空的")
+    else:
+        if not is_id(env.get("in_reply_to") if kind == "reply" else env.get("ref")):
+            return ProtoError("bad-envelope", "reply／receipt 要指向原信封")
+        if env.get("reason") not in ("", None, *REASON_CODES):
+            return ProtoError("bad-envelope", "reason 要是固定代碼")
+    if kind == "reply" and env.get("status") not in REPLY_STATUS:
+        return ProtoError("bad-envelope", "reply 要有 status")
+    if kind == "receipt" and env.get("phase") != "sent":
+        return ProtoError("bad-envelope", "client 只能送 phase=sent 的 receipt")
+    if envelope_size(env) > MAX_ENVELOPE:
+        return ProtoError("too-large", "整個信封太大")
+    return _check_times(env, now=now, max_lifetime=EXPIRY_PERSON)
+
+
+def _check_times(env, *, now, max_lifetime):
+    created, expires = parse_time(env.get("created")), parse_time(env.get("expires"))
+    if created is None or expires is None or expires <= created:
+        return ProtoError("bad-envelope", "created／expires 不合規")
+    if expires - created > max_lifetime:
+        return ProtoError("bad-envelope", f"expires 比 created 晚超過 {max_lifetime.days} 天")
+    if created - now > SKEW_REJECT:
+        return ProtoError("clock-skew", "created 在未來太遠")
+    if now - created > MAX_AGE:
+        return ProtoError("too-old")
+    if expires <= now:
+        return ProtoError("expired")
+    return None
 
 
 def check_envelope(env, *, now, max_body=MAX_BODY, max_lifetime=EXPIRY_SELF):
@@ -415,6 +534,8 @@ def check_envelope(env, *, now, max_body=MAX_BODY, max_lifetime=EXPIRY_SELF):
         return ProtoError("upgrade-required", f"信封版本 {env.get('v')!r}")
     if not is_id(env.get("id")):
         return ProtoError("bad-envelope", "id 不是 uuid")
+    if is_channel(env):
+        return _check_channel_envelope(env, now=now, max_body=max_body)
     kind = env.get("kind")
     if kind not in KINDS:
         return ProtoError("bad-envelope", f"kind {kind!r}")
@@ -460,18 +581,7 @@ def check_envelope(env, *, now, max_body=MAX_BODY, max_lifetime=EXPIRY_SELF):
     fs = env.get("from_session", "")
     if not isinstance(fs, str) or len(fs) > MAX_FROM_SESSION or unsafe_name(fs, strict=False):  # a session's name may have been typed with any space
         return ProtoError("bad-envelope", "from_session 不合規")
-    created, expires = parse_time(env.get("created")), parse_time(env.get("expires"))
-    if created is None or expires is None or expires <= created:
-        return ProtoError("bad-envelope", "created／expires 不合規")
-    if expires - created > max_lifetime:
-        return ProtoError("bad-envelope", f"expires 比 created 晚超過 {max_lifetime.days} 天")
-    if created - now > SKEW_REJECT:
-        return ProtoError("clock-skew", "created 在未來太遠")
-    if now - created > MAX_AGE:
-        return ProtoError("too-old")
-    if expires <= now:
-        return ProtoError("expired")
-    return None
+    return _check_times(env, now=now, max_lifetime=max_lifetime)
 
 
 # ---------- addressing ----------
