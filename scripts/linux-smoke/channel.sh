@@ -37,7 +37,7 @@ for c in alice bob; do
     in_ "$c" 'mkdir -p ~/.claude ~/work && sampan init --yes </dev/null >/dev/null 2>&1'
     in_ "$c" "sampan machine --name box-$c >/dev/null"
     in_ "$c" 'cp ~/src/scripts/linux-smoke/fake-channel/claude ~/.local/bin/claude'
-    in_ "$c" "(for i in 1 2 3 4 5 6; do sleep 3; echo y; done) | script -qec 'sampan connect login --hub http://127.0.0.1:8787 --issuer http://127.0.0.1:$port --client-id sampan-device --no-open' /dev/null > ~/login.log 2>&1"
+    in_ "$c" "(sleep 3; echo y; sleep 12; echo 同意) | script -qec 'sampan connect login --hub http://127.0.0.1:8787 --issuer http://127.0.0.1:$port --client-id sampan-device --no-open' /dev/null > ~/login.log 2>&1"
 done
 
 step "the administrator approves both and makes a channel"
@@ -53,6 +53,8 @@ for c in alice bob; do docker exec -d "zz-chan-$c" bash -c "$P sampan connect > 
 expect "alice sees the channel" waitfor 90 alice 'sampan channel list | grep -q "^team"'
 expect "bob sees the channel" waitfor 90 bob 'sampan channel list | grep -q "^team"'
 
+[ "$fails" = 0 ] || { echo "setup failed, stopping here"; in_ alice 'cat ~/login.log | tail -15; tail -5 ~/connect.log ~/.local/state/sampan/actions.log'; in_ hub 'tail -10 ~/hub.log'; exit "$fails"; }
+
 step "one session each, joined by its person at a terminal"
 for c in alice bob; do
     s=web; [ "$c" = bob ] && s=api  # (the host's bash may be 3.2: no associative arrays)
@@ -66,6 +68,8 @@ for c in alice bob; do
 done
 expect "alice sees bob's session" waitfor 90 alice 'sampan channel list | grep -q "@bob　api"'
 expect "bob sees alice's session" waitfor 90 bob 'sampan channel list | grep -q "@alice　web"'
+
+[ "$fails" = 0 ] || { echo "join failed, stopping here"; for c in alice bob; do in_ "$c" 'cat ~/join.log; tail -5 ~/mcp.err ~/.local/state/sampan/actions.log; sampan channel list'; done; exit "$fails"; }
 
 step "1. alice -> bob and the reply back"
 in_ alice "tmux send-keys -t web 'CHSEND team @bob/api ping-from-alice' Enter"
