@@ -18,4 +18,4 @@ for port, sub in ((9001, "sub-alice"), (9002, "sub-bob")):
 while True:
     time.sleep(3600)
 PY
-exec sampan hub serve --dev --device-client sampan-device --public-url http://127.0.0.1:8787 --db "$HOME/hub.db"
+exec sampan hub serve --dev --device-client sampan-device --roles-claim roles --require-role sampan --public-url http://127.0.0.1:8787 --db "$HOME/hub.db"

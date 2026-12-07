@@ -54,9 +54,8 @@ expect "alice sees the channel" waitfor 90 alice 'sampan channel list | grep -q 
 expect "bob sees the channel" waitfor 90 bob 'sampan channel list | grep -q "^team"'
 
 step "one session each, joined by its person at a terminal"
-declare -A S=([alice]=web [bob]=api)
 for c in alice bob; do
-    s=${S[$c]}
+    s=web; [ "$c" = bob ] && s=api  # (the host's bash may be 3.2: no associative arrays)
     in_ "$c" "cd ~/work && FAKE_NAME=$c sampan new $s claude:$(in_ "$c" "sed -n 's/^\[profiles\.\(.*\)\]/\1/p' ~/.config/sampan/config.toml | head -1") ~/work >/dev/null 2>&1" || bad "new session $c"
     in_ "$c" "tmux set-environment -g FAKE_NAME $c"
     sleep 8
