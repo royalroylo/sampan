@@ -102,7 +102,9 @@ def cmd_leave(cfg, out, name, session, *, now_fn=_utcnow):
     try:
         # a session no longer registered can still be taken out, by the public name it joined with
         sid = None if isinstance(found, str) else found.id
-        b = next((b for b in store.bindings() if b["channel"] == name and (b["session_id"] == sid or b["public"] == session)), None)
+        here = [b for b in store.bindings() if b["channel"] == name]
+        # the session's own binding first: another session's public name may be spelled like this one's name
+        b = next((b for b in here if b["session_id"] == sid), None) or next((b for b in here if b["public"] == session), None)
         if b is None:
             out(found if isinstance(found, str) else f"{found.tmux} 沒有接上頻道 {name}")
             return 1
@@ -111,8 +113,9 @@ def cmd_leave(cfg, out, name, session, *, now_fn=_utcnow):
         channel.drop_queued(cfg, now_fn(), channel=name, session_id=b["session_id"], store=store)
     finally:
         store.close()
-    actionlog.append(cfg, "channel", [f"{session} 離開頻道 {name}"])
-    out(f"✔ {session} 已離開頻道 {name}：排隊中的訊息已取消")
+    gone = f"{session}（公開名 {b['public']}）"
+    actionlog.append(cfg, "channel", [f"{gone} 離開頻道 {name}"])
+    out(f"✔ {gone} 已離開頻道 {name}：排隊中的訊息已取消")
     return 0
 
 

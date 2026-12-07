@@ -408,6 +408,18 @@ def _want_channel_allow(flag, *, dry_run=False, isatty=None, ask=input):
     return (answer or "").strip().lower() == "y"
 
 
+CHANNEL_AGENT_REFUSED = "允許頻道工具只能由使用者本人做（agent 不能代為同意）"
+
+
+def _channel_consent_by_a_person(cfg, run):
+    """Whether it is a person, not an agent through its shell (a pseudo-terminal would pass a tty check), who could
+    consent to the channel tools. With [mcp] confirm off the channel is shut anyway, but the same rule holds."""
+    import os
+
+    from .send import caller_kind, command_caller
+    return caller_kind(command_caller(cfg, run, os.getpid())) == "terminal"
+
+
 def _cmd_channel(cfg, run, args):
     """sampan channel: join and leave are the user's alone (refused to an agent, like hub publish); list only reads."""
     import os
@@ -1008,14 +1020,16 @@ def _dispatch(cfg, args):
         from .doctor import current_sampan
         from .runner import run
         if args.action == "install":
-            if args.allow_channel and cfg.mcp_confirm:
-                from .send import command_caller
-                if _agent_refused(cfg, command_caller(cfg, run, os.getpid()), out):
-                    return 2
+            # looked up only when consent could be given at all: the flag, or a terminal that would be asked
+            could = args.allow_channel or (not args.dry_run and bool(sys.stdin and sys.stdin.isatty()))
+            person = could and _channel_consent_by_a_person(cfg, run)
+            if args.allow_channel and not person:
+                out("❌ " + CHANNEL_AGENT_REFUSED)
+                return 2
             allow = _want_inbox_allow(args.allow_inbox, dry_run=args.dry_run)
             return mcp_install.install(cfg, run, out, sampan_path=current_sampan(), dry_run=args.dry_run, profiles=args.profile,
                                        allow_inbox=allow,
-                                       allow_channel=_want_channel_allow(args.allow_channel, dry_run=args.dry_run))
+                                       allow_channel=person and _want_channel_allow(args.allow_channel, dry_run=args.dry_run))
         return mcp_install.uninstall(cfg, run, out, dry_run=args.dry_run, profiles=args.profile)
     if cmd == "mcp":
         from . import mcp_server, procs

@@ -117,6 +117,16 @@ class LeaveListTest(Case):
         self.assertEqual(channelcmd.cmd_leave(self.b.cfg, said.append, "team", "api", now_fn=self.p.clock), 1)
 
 
+class LeaveTheRightOneTest(Case):
+    def test_the_sessions_own_binding_before_a_public_name_spelled_like_it(self):
+        self.b.store.bind("team", "another-session", "aaa", "bob")  # sorted before "zzz"
+        self.b.store.unbind("team", self.b.id)
+        self.b.store.bind("team", self.b.id, "zzz", "bob")
+        self.b.store.bind("team", "another-session", "api", "bob")
+        channelcmd.cmd_leave(self.b.cfg, lambda line: None, "team", "api", now_fn=self.p.clock)
+        self.assertEqual([b["public"] for b in self.b.store.bindings()], ["api"])
+
+
 class ToolTest(Case):
     def make(self, box, client="claude-code", **kw):
         s = mcp_server.Server(box.cfg, box.run, io.StringIO(), io.StringIO(),
@@ -195,6 +205,20 @@ class AllowTest(Case):
         self.assertEqual(allow(), list(mcp_install.ALLOW + mcp_install.CHANNEL_ALLOW))
         mcp_install.remove_inbox_allow(profile, now=datetime(2026, 12, 7, 0, 0, 2))
         self.assertEqual(allow(), [])
+
+    def test_an_agent_is_not_even_asked(self):
+        for argv in (["--allow-channel"], []):
+            args = cli.build_parser().parse_args(["mcp", "install", *argv])
+            agent = Caller("web", "alice", "claude", "%2", id=self.a.id)
+            asked = []
+            with mock.patch("sampan.send.command_caller", return_value=agent), mock.patch.object(mcp_install, "install", return_value=0) as install, \
+                    mock.patch("sys.stdin.isatty", return_value=True), mock.patch("sampan.doctor.current_sampan", return_value="/x/sampan"), \
+                    mock.patch.object(cli, "_want_channel_allow", side_effect=lambda *a, **k: asked.append(1)), \
+                    mock.patch.object(cli, "_want_inbox_allow", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+                rc = cli._dispatch(self.a.cfg, args)
+            self.assertEqual((rc, asked), (2, []) if argv else (0, []))
+            if not argv:
+                self.assertFalse(install.call_args.kwargs["allow_channel"])
 
     def test_the_question_defaults_to_no_and_is_separate(self):
         self.assertFalse(cli._want_channel_allow(False, isatty=lambda: True, ask=lambda q: ""))
