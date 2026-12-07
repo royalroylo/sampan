@@ -123,18 +123,23 @@ def save_directory(cfg, store, channels, handle, now):
     was joined under (removed and added again), or that another account made, is dropped for good: coming back takes another `sampan channel join`."""
     items = [x for x in (_clean_channel(c) for c in channels) if x is not None]
     handle = handle if hp.channel_name_ok(handle) else ""
-    before = {c["name"]: _handles(c) for c in (store.get(CACHE) or {}).get("items") or ()}
+    old = (store.get(CACHE) or {}).get("items") or ()
+    before = {c["name"]: _handles(c) for c in old}
+    seats = {c["name"]: c["seat"] for c in items}
     for c in items:  # someone who was a member and is not any more: what of theirs still waits here never goes in
         for gone in before.get(c["name"], set()) - _handles(c):
-            drop_queued(cfg, now, channel=c["name"], sender=gone, store=store)
+            drop_queued(cfg, now, channel=c["name"], sender=gone, store=store, ended=True)
+    if handle:
+        for c in old:  # our own membership of then is over, joined or not
+            if seats.get(c["name"]) != c.get("seat"):
+                drop_queued(cfg, now, channel=c["name"], store=store, ended=True)
     store.put(CACHE, {"at": _iso(now), "handle": handle, "items": items})
     if not handle:
         return
-    seats = {c["name"]: c["seat"] for c in items}
     for b in store.bindings():
         if b["handle"] != handle or seats.get(b["channel"]) != b["seat"]:
             store.unbind(b["channel"], b["session_id"])
-            drop_queued(cfg, now, channel=b["channel"], session_id=b["session_id"], store=store)
+            drop_queued(cfg, now, channel=b["channel"], session_id=b["session_id"], store=store, ended=True)
 
 
 def cached(store, now):
@@ -217,28 +222,39 @@ def fail(d, code, now):
     d.state, d.status, d.reason, d.done_at, d.reply = "failed", "failed", code, _iso(now), None
 
 
-def drop_queued(cfg, now, *, channel=None, session_id=None, sender=None, code="not-joined", store=None):
+def drop_queued(cfg, now, *, channel=None, session_id=None, sender=None, code="not-joined", store=None, ended=False):
     """What still waits, of this channel and session (None: of all): received messages not yet taken fail, and our own
-    that have not reached the other machine are taken back. sender: only what that member sent us."""
+    that have not reached the other machine are taken back. sender: only what that member sent us.
+    ended: a membership is over (not a mere leave). What was already taken is closed too, so no words of it leave even
+    after joining again, and our own still unanswered fail: the hub takes no reply for them."""
     with opened(cfg, store) as s:
         withdraw = []
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
+            if ended:
+                items.need(s.get("channel_open", []))  # remote.CHANNEL_OPEN: finished ones may still owe their answer
             for d in items:
                 r = info(d)
-                if r is None or d.state in dispatch.FINISHED or (channel is not None and r["channel"] != channel):
+                if r is None or (channel is not None and r["channel"] != channel):
                     continue
-                if sender is not None and (r.get("role") != "in" or r.get("person") != sender):
-                    continue
+                finished = d.state in dispatch.FINISHED
                 if r.get("role") == "in":
-                    if d.state != "queued" or (session_id is not None and d.to_id != session_id):
+                    if (session_id is not None and d.to_id != session_id) or (sender is not None and r.get("person") != sender):
                         continue
-                    if d.status == "rung":
-                        doorbell.drop_from_ring(items.conn, d.to_id, d.id)
-                    fail(d, code, now)
-                elif r.get("phase") in ("outbox", "at-hub") and (session_id is None or r.get("from_session_id") == session_id):
+                    if not finished and d.state == "queued":
+                        if d.status == "rung":
+                            doorbell.drop_from_ring(items.conn, d.to_id, d.id)
+                        fail(d, code, now)
+                    elif ended and not r.get("reply_sent"):
+                        r.update(reply_sent=True, sent_receipt=True, code=code)  # nothing more is owed or sent
+                    continue
+                if finished or sender is not None or (session_id is not None and r.get("from_session_id") != session_id):
+                    continue
+                if r.get("phase") in ("outbox", "at-hub"):
                     withdraw.append((r["id"], r.get("phase")))
-                    r["phase"] = "failed"
-                    fail(d, code, now)
+                elif not ended:
+                    continue
+                r["phase"] = "failed"
+                fail(d, code, now)
         for env_id, phase in withdraw:
             if not (phase == "outbox" and s.outbox_withdraw(env_id)):
                 s.put("cancel_wanted", s.get("cancel_wanted", []) + [env_id])  # remote.CANCELS: the daemon asks the hub
@@ -252,5 +268,5 @@ def forget_all(cfg, now=None, store=None):
             s.unbind(b["channel"], b["session_id"])
         s.put(CACHE, {})
         s.put("handle", "")
-        drop_queued(cfg, now, store=s)
+        drop_queued(cfg, now, store=s, ended=True)
 

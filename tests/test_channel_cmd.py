@@ -35,8 +35,14 @@ class JoinTest(Case):
         def ask(question):
             self.asked.append(question)
             return answer
+        kw.setdefault("sleep", self.daemon)
         return channelcmd.cmd_join(self.b.cfg, self.b.run, self.said.append, ask, name, session, stdin_tty=tty,
                                    status_fn=self.b.status_fn, now_fn=self.p.clock, **kw)
+
+    def daemon(self, seconds):
+        """What `sampan connect` does while join waits."""
+        self.p.clock.advance(seconds=seconds)
+        self.b.tick()
 
     def text(self):
         return "\n".join(self.said)
@@ -46,6 +52,23 @@ class JoinTest(Case):
         self.assertEqual(self.join(**kw), 2, self.text())
         self.assertIn(why, self.text())
         self.assertEqual((self.asked, self.b.store.bindings()), ([], []))
+
+    def test_no_success_for_a_membership_that_changed_under_it(self):
+        self.p.hub.channel_remove("team", "bob")
+        self.p.hub.channel_add("team", "bob")  # this machine's list still has the old seat
+        self.assertEqual(self.join(), 2, self.text())
+        self.assertNotIn("✔", self.text())
+        self.assertIn("再執行一次", self.text())
+        self.assertEqual(self.b.store.bindings(), [])
+        self.said.clear()
+        self.assertEqual(self.join(), 0, self.text())
+
+    def test_no_success_without_the_hubs_word(self):
+        waited = []
+        self.assertEqual(self.join(sleep=waited.append), 1, self.text())
+        self.assertNotIn("✔", self.text())
+        self.assertIn("還沒確認", self.text())
+        self.assertEqual((sum(waited), len(self.b.store.bindings())), (channelcmd.CONFIRM_S, 1))
 
     def test_shows_the_risks_and_joins_on_yes_alone(self):
         self.assertEqual(self.join(answer="y"), 1)
@@ -61,8 +84,9 @@ class JoinTest(Case):
         self.assertEqual(self.p.hub.channel_list()[0]["members"][1]["sessions"], ["api"])
 
     def test_the_charter_is_quoted(self):
-        channel.save_directory(self.b.cfg, self.b.store, [{"name": "team", "charter": "be kind\n", "members": []}], "bob",
-                               self.p.clock())
+        seat = channel.cached(self.b.store, self.p.clock())["channels"]["team"]["seat"]
+        channel.save_directory(self.b.cfg, self.b.store, [{"name": "team", "seat": seat, "charter": "be kind\n", "members": []}],
+                               "bob", self.p.clock())
         self.assertEqual(self.join(answer="同意", public="builder", primary=True), 0, self.text())
         self.assertIn("│ be kind", self.text())
         (b,) = self.b.store.bindings()

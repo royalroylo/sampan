@@ -293,6 +293,61 @@ class ForgedByTheHubTest(Case):
         self.assertEqual(self.a.get(sent.id).state, "queued")
 
 
+class RemovedWhileTakenTest(Case):
+    def taken(self):
+        sent = self.p.message()
+        d = self.received()
+        self.b.take()
+        self.p.settle()  # alice has heard it was taken and reached the session
+        self.assertEqual(self.a.get(sent.id).state, "sent")
+        return sent, d
+
+    def again(self, box, notice=True):
+        self.p.hub.channel_remove("team", box.who)
+        self.p.hub.channel_add("team", box.who)
+        if notice:
+            box.refresh()
+            box.join()
+        self.a.tick()
+        self.b.tick()
+
+    def assert_no_words_arrive(self, sent, d):
+        self.b.end_turn(d.id)
+        self.p.settle()
+        mine = self.a.get(sent.id)
+        self.assertEqual((mine.state, mine.reason, mine.reply), ("failed", "not-joined", None))
+
+    def test_the_receiver_removed_and_back(self):
+        sent, d = self.taken()
+        self.again(self.b)
+        with self.assertRaises(inbox.InboxError):
+            self.b.reply(d.id, "from before")
+        self.assert_no_words_arrive(sent, d)
+
+    def test_a_reply_written_before_the_turn_ended_does_not_leave(self):
+        sent, d = self.taken()
+        self.b.reply(d.id, "from before")
+        self.again(self.b)
+        self.assert_no_words_arrive(sent, d)
+
+    def test_the_sender_removed_and_back(self):
+        sent, d = self.taken()
+        self.again(self.a)
+        self.assertEqual((self.a.get(sent.id).state, self.a.get(sent.id).reason), ("failed", "not-joined"))
+        try:
+            self.b.reply(d.id, "from before")  # bob's machine may not have heard: the hub refuses it
+        except inbox.InboxError:
+            pass
+        self.assert_no_words_arrive(sent, d)
+
+    def test_the_sender_seen_gone_closes_what_the_receiver_holds(self):
+        sent, d = self.taken()
+        self.p.hub.channel_remove("team", "alice")
+        self.b.refresh()
+        with self.assertRaises(inbox.InboxError):
+            self.b.reply(d.id, "from before")
+
+
 class RedeliveredTest(Case):
     def test_a_message_already_stored_is_not_refused_the_second_time(self):
         """The machine stopped between storing it and noting its id: the sender must not be told it failed."""

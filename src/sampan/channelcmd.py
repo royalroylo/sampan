@@ -1,6 +1,7 @@
 """`sampan channel join / leave / list`: a person, at this machine, puts one of their sessions into a channel. Nobody else
 can: not the hub's administrator, not another member, not an agent."""
 import os
+import time
 from datetime import datetime, timezone
 
 from . import actionlog, channel, dispatch, heartbeat, procs, remote, send
@@ -9,6 +10,7 @@ from .connect import BINDINGS_CHANGED
 from .status import State, status_rows_light
 
 AGREE = ("yes", "同意")
+CONFIRM_S = 30  # how long join waits for the hub's word (sampan connect polls every 10 seconds when idle)
 RISKS = (
     "接上之後：",
     "- 其他成員的 agent 可以把文字送進這個 session，不用你核准。",
@@ -30,7 +32,7 @@ def _refuse(out, why):
 
 
 def cmd_join(cfg, run, out, ask, name, session, *, public=None, primary=False, stdin_tty, status_fn=None, now_fn=_utcnow,
-             alive=os.kill):
+             alive=os.kill, sleep=time.sleep):
     if not cfg.mcp_confirm:
         return _refuse(out, f"{channel.REASON_CONFIRM_OFF}（關掉之後本機的 send 也不問人，別人的訊息可能一路傳到沒接上的 session）")
     if not stdin_tty:
@@ -87,13 +89,36 @@ def cmd_join(cfg, run, out, ask, name, session, *, public=None, primary=False, s
         if (answer or "").strip().lower() not in AGREE:
             out("沒有接上")
             return 1
+        before = store.get(channel.CACHE)
         store.bind(name, found.id, shown, handle, hp.iso(now_fn()) if primary else "", seat=entry["seat"])
         store.put(BINDINGS_CHANGED, hp.iso(now_fn()) + " " + hp.new_id())
+        out("等 hub 確認…")
+        confirmed = _confirmed(store, before, name, found.id, entry["seat"], sleep)
     finally:
         store.close()
-    actionlog.append(cfg, "channel", [f"{found.tmux} 接上頻道 {name}（公開名 {shown}）"])
-    out("✔ 已接上。hub 收到後（幾秒到一分鐘）成員才送得到；sampan channel list 可以確認")
+    if confirmed is False:
+        return _refuse(out, f"沒接上：{name} 的成員資格剛變動過（被移除或重新加入）。再執行一次 sampan channel join")
+    actionlog.append(cfg, "channel", [f"{found.tmux} 接上頻道 {name}（公開名 {shown}{'' if confirmed else '，hub 未確認'}）"])
+    if confirmed is None:
+        out(f"⚠ 已記在這台機器，但 hub 還沒確認，成員目前不一定送得到。看 sampan connect 有沒有在跑、{shown} 是否被你另一台"
+            "機器用了；之後用 sampan channel list 確認")
+        return 1
+    out("✔ 已接上（hub 已確認）")
     return 0
+
+
+def _confirmed(store, before, name, session_id, seat, sleep):
+    """True once a channel list newer than `before` has the session as joined; False when the join was dropped meanwhile;
+    None when the hub has not said within CONFIRM_S."""
+    for _ in range(CONFIRM_S):
+        sleep(1)
+        if channel.binding_of(store, name, session_id) is None:
+            return False
+        data = store.get(channel.CACHE)
+        if data != before and any(c["name"] == name and c.get("seat") == seat and session_id in c["bound"]
+                                  for c in (data or {}).get("items") or ()):
+            return True
+    return None
 
 
 def cmd_leave(cfg, out, name, session, *, now_fn=_utcnow):

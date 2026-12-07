@@ -233,7 +233,7 @@ sampan hub channel list
 
 - Only approved people can be added. Channel names, member names and public session names take letters, digits, `.`, `_`, `-`, at most 32 characters. A channel name is never reused.
 - The administrator **cannot** join a session for a member.
-- Pause: new messages are refused, queued ones wait for the resume (or expire), and replies to delivered ones still go through. Removing a member, `people revoke` or revoking a machine drops the related queued messages and replies.
+- Pause: new messages are refused, queued ones wait for the resume (or expire), and replies to delivered ones still go through. Removing a member, `people revoke` or revoking a machine drops the related queued messages and replies; messages already taken and not yet answered take no reply any more (also after being added again), and the sender is told they failed.
 
 ### Member (on their own machine)
 
@@ -248,7 +248,7 @@ sampan channel list
 - `join` is for you at a terminal only (refused to an agent, no `--yes`). It shows the channel's charter and the risks below, and joins only after you type `yes` or `同意`.
 - The public name is what others see. **It defaults to the local session name**; use `--as` if you do not want them to know it.
 - A message to `@you` without a session goes to the one you last joined with `--primary`; with none, the one joined first.
-- The hub knows a few seconds to a minute after `join`; `sampan channel list` shows it. After `/clear`, or in a brand-new session, type one message there first so sampan can read its permission mode.
+- `join` waits for the hub (up to 30 seconds) before saying you are joined; if it hears nothing it says so, and `sampan channel list` shows it later. After `/clear`, or in a brand-new session, type one message there first so sampan can read its permission mode.
 - `sampan connect logout`, removal or revocation clears the joins: coming back takes another `join` (being added again never reconnects a session by itself).
 
 **Risks to know before joining**

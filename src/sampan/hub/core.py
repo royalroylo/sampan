@@ -914,6 +914,9 @@ class HubCore(PeopleMixin, ChannelMixin):
         # what it sent and nobody has taken yet goes too (a stolen machine's queued messages must not arrive later)
         self.db.execute("UPDATE envelopes SET state='rejected', reason='sender-revoked', body=NULL WHERE from_machine=? AND state IN ('queued','delivered')",
                         (r["machine_id"],))
+        if self.version >= 3:  # a channel message handed over before this takes no answer, also once the machine signs in again
+            self._close_taken("(to_machine=? OR from_machine=?)", (r["machine_id"], r["machine_id"]),
+                              lambda e: e["to_machine"] == r["machine_id"], now)
         self._tombstone(r, reason)
         self.audit(actor, "machine-revoked", name, reason)
 

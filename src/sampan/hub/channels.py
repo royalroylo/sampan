@@ -320,9 +320,22 @@ class ChannelMixin:
 
     # ---------- leaving ----------
 
+    def _close_taken(self, where, args, tell, now):
+        """Messages already handed over (state taken) take no reply or receipt any more, not even after the same person or
+        machine is back. A sender `tell` picks, who has no reply in hand, is told. The caller commits."""
+        taken = self.db.execute(f"SELECT * FROM envelopes WHERE channel IS NOT NULL AND kind='message' AND state='taken' AND {where}",
+                                args).fetchall()
+        for e in taken:
+            self.db.execute("UPDATE envelopes SET state='rejected', reason='not-joined', body=NULL WHERE id=?", (e["id"],))
+            answered = self.db.execute("SELECT 1 FROM envelopes WHERE channel IS NOT NULL AND kind='reply' AND in_reply_to=?"
+                                       " AND state='taken'", (e["id"],)).fetchone()
+            if answered is None and tell(e):
+                self._channel_receipt(e, "rejected", "not-joined", now)
+
     def _channel_drop(self, person, channel=None):
-        """This person is out of `channel` (None: of every channel): membership, bound sessions, and everything of theirs
-        still waiting in it, both ways. A sender who stays is told their message was not delivered. The caller commits."""
+        """This person is out of `channel` (None: of every channel): membership, bound sessions, everything of theirs still
+        waiting in it, both ways, and the replies to what was already handed over. A sender who stays is told. The caller
+        commits."""
         sub_key, handle, now = person["sub_key"], person["handle"], self._now()
         where, args = ("", ()) if channel is None else (" AND channel=?", (channel,))
         self.db.execute(f"DELETE FROM channel_members WHERE sub_key=?{where}", (sub_key, *args))
@@ -335,3 +348,5 @@ class ChannelMixin:
             self.db.execute("UPDATE envelopes SET state='rejected', reason='not-joined', body=NULL WHERE id=?", (e["id"],))
             if e["kind"] == "message" and not e["hub"] and e["sender_person"] != handle:
                 self._hub_receipt(e, "rejected", "not-joined", now)
+        self._close_taken(f"(to_person=? OR sender_person=?){where}", (handle, handle, *args),
+                          lambda e: e["sender_person"] != handle, now)

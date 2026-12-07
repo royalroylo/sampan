@@ -192,7 +192,52 @@ class PauseRemoveTest(Case):
         fetch(self.hub, self.alice)
         self.hub.revoke(f"#{ref}")
         told = fetch(self.hub, self.alice)
-        self.assertEqual([(e["ref"], e["phase"], e["reason"]) for e in told], [(second["id"], "rejected", "other")])
+        self.assertEqual(sorted((e["ref"], e["phase"], e["reason"]) for e in told),
+                         sorted([(second["id"], "rejected", "other"), (sent["id"], "rejected", "not-joined")]))
+
+    def again(self, handle):
+        """Out of the channel, back in, and the same session joined again."""
+        self.hub.channel_remove("team", handle)
+        self.hub.channel_add("team", handle)
+        device, entry = (self.bob, binding("sid-b", "api")) if handle == "bob" else (self.alice, binding("sid-a", "web"))
+        hello(self.hub, device, [entry])
+
+    def test_what_was_taken_before_a_removal_is_never_answered_after_it(self):
+        for handle in ("bob", "alice"):  # the receiver, then the sender
+            with self.subTest(removed=handle):
+                self.setUp()
+                sent, _ = self.deliver()
+                self.ack(self.bob, sent)
+                fetch(self.hub, self.alice)  # the "taken" receipt
+                self.again(handle)
+                self.assertEqual(refused(self.hub, self.bob, reply(self.clock, sent["id"]))[0], "unknown-target")
+                self.assertEqual(refused(self.hub, self.bob, receipt(self.clock, sent["id"]))[0], "unknown-target")
+                told = [(e["ref"], e["phase"], e["reason"]) for e in fetch(self.hub, self.alice)]
+                self.assertEqual(told, [(sent["id"], "rejected", "not-joined")] if handle == "bob" else [])
+
+    def test_a_reply_already_in_the_senders_hands_is_not_taken_back(self):
+        sent, _ = self.deliver()
+        self.ack(self.bob, sent)
+        fetch(self.hub, self.alice)
+        send(self.hub, self.bob, reply(self.clock, sent["id"]))
+        got = fetch(self.hub, self.alice)
+        self.hub.ack(self.alice.who(), [e["id"] for e in got], "taken", "")
+        self.hub.channel_remove("team", "bob")
+        self.assertEqual(fetch(self.hub, self.alice), [])
+
+    def test_a_revoked_machine_signing_in_again_answers_nothing_from_before(self):
+        for who in ("bob", "alice"):  # the receiving machine, then the sending one
+            with self.subTest(revoked=who):
+                self.setUp()
+                sent, _ = self.deliver()
+                self.ack(self.bob, sent)
+                device = getattr(self, who)
+                self.hub.revoke(f"#{next(m['ref'] for m in self.hub.machines() if m['machine_id'] == device.machine_id)}")
+                device.hello(self.hub)  # the same machine id, a new registration
+                ref = next(m["ref"] for m in self.hub.machines() if m["machine_id"] == device.machine_id)
+                self.hub.approve(f"#{ref}", code=device.code())
+                hello(self.hub, device, [binding("sid-b", "api") if who == "bob" else binding("sid-a", "web")])
+                self.assertEqual(refused(self.hub, self.bob, reply(self.clock, sent["id"]))[0], "unknown-target")
 
     def test_reasons_are_codes(self):
         sent, _ = self.deliver()
