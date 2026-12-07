@@ -1,6 +1,7 @@
 """Channel envelopes at the hub: who may send what to whom, what the other person is handed, and the limits."""
 import json
 import unittest
+from datetime import timedelta, timezone
 
 from sampan import hubproto as hp
 from tests.channel_helpers import binding, channel_hub, fetch, hello, message, receipt, reply, send
@@ -78,6 +79,16 @@ class RoundTripTest(Case):
         again = send(self.hub, self.alice, env)
         self.assertEqual((again["duplicate"], again["accepted_at"]), (True, first["accepted_at"]))
         self.assertIsNotNone(refused(self.hub, self.alice, dict(env, body="changed", body_len=7)))
+
+    def test_times_are_kept_in_one_spelling_so_an_offset_cannot_stretch_the_life(self):
+        env = message(self.clock)
+        east = timezone(timedelta(hours=14))
+        for key in ("created", "expires"):
+            env[key] = hp.parse_time(env[key]).astimezone(east).isoformat()
+        send(self.hub, self.alice, env)
+        self.clock.advance(hours=48, seconds=1)
+        hello(self.hub, self.bob, [binding("sid-b", "api")])
+        self.assertEqual(fetch(self.hub, self.bob), [])
 
     def test_the_client_cannot_name_itself(self):
         env = dict(message(self.clock), from_session="local-name", stamp={"hub": True})

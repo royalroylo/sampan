@@ -299,7 +299,8 @@ class ChannelMixin:
         stamped = self._t(now)
         row = {"id": fields["id"], "kind": kind, "from_machine": m["machine_id"], "from_name": "", "channel": name,
                "sender_person": me, "sender_owner": m["owner"], "in_reply_to": fields.get("in_reply_to"), "ref": fields.get("ref"),
-               "created": fields["created"], "expires": fields["expires"], "state": "queued", "body": fields.get("body") or "",
+               # in the hub's own spelling: expiry is compared as text, and an offset would sort as a later time
+               "created": hp.iso(hp.parse_time(fields["created"])), "expires": hp.iso(hp.parse_time(fields["expires"])), "state": "queued", "body": fields.get("body") or "",
                "body_len": len(fields.get("body") or ""), "size": size, "status": fields.get("status"), "phase": fields.get("phase"),
                "reason": fields.get("reason") or "", "digest": digest, "stamped_at": stamped, **route}
         self.db.execute(f"INSERT INTO envelopes({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
