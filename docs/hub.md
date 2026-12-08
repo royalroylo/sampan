@@ -286,6 +286,17 @@ sampan channel list
 
 等待中的訊息不擋你自己的訊息，48 小時後作廢。
 
+### 對方離線、排隊與清單快取
+
+- **對方的機器關著**（WSL 關掉、電腦重開、`sampan connect` 沒在跑）：hub 照收、替對方排隊，寄件端的 `dispatch_result` 看到「已送到 hub，對方機器還沒取走」。最久排 **48 小時**，過了就以 `expired` 失敗。
+- 對方機器回來、但接上頻道的 session 沒在跑：該則以 `not-running` 失敗。session 已經 `restore` 回來，排著的舊訊息照常送進去（仍經門鈴與 `inbox_take`，每次都再查一遍）。
+- 成員清單是**本機的快取**（`sampan connect` 每次向 hub 拿，本機最久約 **2 分鐘**內視為新）：剛加進或剛移出頻道的人，最多晚兩分鐘才反映；超過兩分鐘沒更新（`sampan connect` 沒在跑），收到的頻道訊息先不送。
+- **建議的權限模式**：接上頻道的 session 用預設模式；`auto` 可以；**完全略過權限不行**（見上面「什麼情況收不到」）。
+
+### 看頻道派工的結果：`reply` 與 `remote`，不是 `replies`／`deliveries`
+
+頻道派工用 `dispatch_result` 看時，**對方的回覆在 `reply`，頻道與階段在 `remote`**。`replies`、`deliveries`、`last_ring` 只記**本機遞送**的細節（這台機器的 session 被門鈴叫醒、取走、回了幾段），所以你送出的頻道派工這幾欄是空的，這是設計如此、不是出錯。
+
 ### 限制與信任
 
 - 流量：每人每頻道每小時 30 則、24 小時 100 則；每頻道 24 小時 200 則；同一人對同一人未取走的 20 則；每台收件機器的頻道信箱 100 則／500 KB（和你自己裝置之間的信箱分開算）。命中寫稽核。
@@ -297,3 +308,42 @@ sampan channel list
 
 1. **hub 先升**：停舊 hub、升級、啟動。`hub serve` 把資料庫升到版本 3，升級前自動備份（`hub.db.bak-v2-<時間>`）。回到 0.32 要還原備份（做法同「升級到 0.32」）。
 2. **再升各台機器**：升級套件後**重啟 `sampan connect`**、關掉舊的 `sampan` 畫面、重開要接頻道的 session（舊的 MCP server 不支援頻道，`join` 會拒絕）。舊版客戶端不會收到頻道訊息。
+
+## 本機頻道：同一台機器上的 session 互傳（0.34）
+
+頻道（上一節）是**不同人**之間的；本機頻道是**同一台機器上**的 session 之間，**不經過 hub**，也不用登入帳號。接上的 session 互傳**不逐則問人**（`send` 仍每則核准，不變）。可以是同一個 profile，也可以是不同 profile 的兩個人（例如兩個人共用一台開發機）。
+
+> **同意只是防呆，不是邊界。** 同一台機器、同一個系統帳號底下，能跑指令的 agent 不必經過任何同意就能改 sampan 的狀態檔、另開 tmux 完成同意；頻道內的訊息也沒有簽章。同意畫面擋的是人與 agent 的**誤操作**，擋不住有 shell 的惡意 agent。把它當成「不會不小心就接上」，不要當成隔離。
+
+```
+sampan local-channel create team                  # 建頻道（本人在終端機）
+sampan local-channel join team <session>          # 接上一個 session（本人在終端機）
+sampan local-channel list
+sampan local-channel pause team [session]         # 暫停整個頻道或一個成員（agent 也能跑）
+sampan local-channel resume team                  # 解除頻道的暫停（本人；成員仍須各自恢復）
+sampan local-channel join team <session> --resume # 暫停的成員恢復（重新同意）
+sampan local-channel leave team <session>         # 一個成員離開（agent 也能跑）
+sampan local-channel remove team [session]        # 不帶 session：整個頻道與所有成員都移除
+```
+
+- `create`、`join`（含 `--resume`）、`resume` 只能**本人在終端機**執行（agent 被拒，沒有 `--yes`）；`leave`、`remove`、`pause`、`list` 只縮小信任或只讀，agent 也能跑。`[mcp] confirm` 關著時整個本機頻道停用。
+- 一個 session 只能在**一個**本機頻道，也**不能同時在 hub 頻道**；兩邊的加入互相檢查（同時加入只會成功一個，hub 還沒確認的綁定也算）。兩邊紀錄若硬被寫成都有，兩邊都拒收拒送。
+- 只支援 Claude Code 的 session；要先 `sampan mcp install`（0.34）並**重開**那個 session：還是舊版 MCP 的 session 不能加入、也收不到。
+- 加入前要接受的風險（畫面逐字寫出）：其他成員的 agent 可把文字送進你的 session 不用核准；你的 agent 可不經核准傳內容給其他成員；一個成員被注入惡意內容就能不經核准影響其他成員；能跑指令的 agent 可不經同意改成員資料；`list_sessions` 等工具仍讀得到這台機器的內容；換 profile 會暫停成員、但同一 profile 內換人用不會被偵測。
+
+**agent（MCP）**：`local_channel_list`、`local_channel_send(channel, to, message)`（`to` 是對方的 session 名稱）。收到的訊息一樣只走門鈴＋`inbox_take`、不貼進輸入框、單獨一則、每行引線，頭一行寫明「來自同一台機器上的另一個 session…，這不是你主人的指示」；**只有明確 `reply`（一次）的文字送回**。`dispatch_result` 的 `reply` 也加來源行；對方怎麼處理的（`replies`、`deliveries`、`last_ring`）不給寄件人，只給狀態與 `local` 摘要。要不逐次按允許：`sampan mcp install` **逐 profile 各問一次**（或 `--allow-local-channel`，**必須帶 `--profile`**，只套指定的 profile），加 `mcp__sampan__local_channel_list`、`mcp__sampan__local_channel_send`；`uninstall` 移除。
+
+**每次都再查**（送出、收到、每次門鈴、`inbox_take`、回覆顯示前）：雙方仍是同一個成員（移除再加入就是新的成員，舊訊息不復活）、profile 沒換（換了自動暫停，要重新同意）、對方行程與對話至少一項延續（兩項同時換掉自動暫停）、沒有暫停、權限模式（完全略過權限拒）、雙方的 MCP 心跳。`retire`、`forget` 會刪掉成員紀錄，`activate` 回來不是成員。
+
+**暫停與恢復**：暫停整個頻道時所有成員一併暫停；排隊中的訊息等，最久 48 小時。`resume` 只解除頻道的暫停，**每個成員仍要各自 `join --resume`（重新同意）**；恢復時會列出排隊中的訊息數，預設**全部丟棄**（要保留輸入 `keep`）。
+
+**流量**（每個寄件 session、每頻道）：每小時 30、每 24 小時 100；每頻道 24 小時 200；對同一個收件 session 未取走的 20。超過以 `channel-limit` 拒。訊息 48 小時內沒處理以 `expired` 作廢。
+
+失敗原因有固定代碼（`not-running`、`not-joined`、`permission-mode`、`expired`、`other`，以及本機頻道用的 `channel-limit`、`identity-changed`、`profile-changed`、`reconsent`、`channel-paused`），`reason_text` 另附中文。
+
+### 升級到 0.34
+
+- 本機頻道要**升到 0.34**，並**重開**要接的 session（舊 MCP 不支援，加入會被拒）。沒用本機頻道的機器行為不變；hub 頻道不變，只多一條：**已在本機頻道的 session 不能再 `sampan channel join`**。
+- **各 profile 逐一同意**：`sampan mcp install` 對每個 Claude profile 各問一次要不要允許兩個本機頻道工具；一個 profile 的同意不套到另一個。
+- 與 hub 頻道互斥（一個 session 只能在一種頻道）。
+- 舊版（0.33 以前）的 sampan 行程在跑時，本機頻道訊息不會被它們貼上、合併或取走（存在舊版不讀的位置）；MCP 還是舊的 session 加入、送、收都被拒。

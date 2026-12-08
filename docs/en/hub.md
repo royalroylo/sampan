@@ -287,6 +287,17 @@ The receiving machine checks on arrival, at every doorbell and at `inbox_take` (
 
 A waiting message never holds up your own messages, and expires after 48 hours.
 
+### When the other machine is off, queues and the list cache
+
+- **The other machine is off** (WSL closed, the computer restarted, `sampan connect` not running): the hub accepts the message and queues it for them; your `dispatch_result` shows "at the hub, not yet taken by the other machine". It waits at most **48 hours**, then fails as `expired`.
+- The other machine is back but the joined session is not running: that message fails as `not-running`. If the session has been `restore`d, the waiting older messages go in as usual (still through the doorbell and `inbox_take`, every check again).
+- The member list is a **local cache** (`sampan connect` fetches it from the hub; locally it counts as fresh for about **2 minutes**): someone just added or removed shows up at most two minutes late; when it is older than that (`sampan connect` not running), received channel messages are held.
+- **Recommended permission mode**: use the default mode in a joined session; `auto` is fine; **permissions fully off is not** (see "When a message does not arrive").
+
+### Reading the result of a channel dispatch: `reply` and `remote`, not `replies` / `deliveries`
+
+With `dispatch_result` on a channel dispatch, **the other side's answer is in `reply`, and the channel and phase are in `remote`**. `replies`, `deliveries` and `last_ring` only record the **local delivery** (a session on this machine being rung, taking, answering in parts), so for a channel dispatch you sent they are empty. That is by design, not a fault.
+
 ### Limits and trust
 
 - Rate: per person and channel 30 messages an hour and 100 per 24 hours; per channel 200 per 24 hours; 20 not yet taken from one person to another; per receiving machine a channel mailbox of 100 messages / 500 KB (counted apart from the mailbox between your own devices). Hitting one is audited.
@@ -298,3 +309,42 @@ A waiting message never holds up your own messages, and expires after 48 hours.
 
 1. **The hub first**: stop the old hub, upgrade, start it. `hub serve` migrates the database to version 3 after a backup (`hub.db.bak-v2-<time>`). Going back to 0.32 means restoring the backup (as under "Upgrading to 0.32").
 2. **Then each machine**: after upgrading, **restart `sampan connect`**, close old `sampan` screens and restart the sessions you will join (an old MCP server does not handle channels and `join` refuses it). Old clients receive no channel messages.
+
+## Local channels: sessions on one machine messaging each other (0.34)
+
+Channels (the previous section) are between **different people**; a local channel is between sessions **on the same machine**, **without the hub** and without signing in. Joined sessions message each other **without a question per message** (`send` still asks every time, unchanged). They can share a profile, or belong to two people on different profiles (say two people sharing a development machine).
+
+> **Consent is a guard against mistakes, not a boundary.** On one machine, under one system account, an agent that can run commands can edit sampan's state files or open another tmux to give the consent itself, and messages inside the channel are not signed. The consent screen stops people and agents from joining **by accident**; it does not stop a malicious agent that has a shell. Treat it as "nothing gets joined by accident", not as isolation.
+
+```
+sampan local-channel create team                  # make a channel (the user, at a terminal)
+sampan local-channel join team <session>          # join one session (the user, at a terminal)
+sampan local-channel list
+sampan local-channel pause team [session]         # pause the channel or one member (an agent may run it)
+sampan local-channel resume team                  # lift the channel's pause (the user; members must each resume)
+sampan local-channel join team <session> --resume # a paused member comes back (consent again)
+sampan local-channel leave team <session>         # one member leaves (an agent may run it)
+sampan local-channel remove team [session]        # without a session: the whole channel and all its members go
+```
+
+- `create`, `join` (also `--resume`) and `resume` run **only for the user at a terminal** (an agent is refused; there is no `--yes`). `leave`, `remove`, `pause` and `list` only narrow trust or only read, so an agent may run them. With `[mcp] confirm` off the whole local channel is disabled.
+- A session can be in **one** local channel, and **not in a hub channel at the same time**; the two kinds of join check each other (of two joins at once only one succeeds; a hub binding the hub has not confirmed yet counts). If both records exist anyway, both kinds refuse to receive and send.
+- Claude Code sessions only; run `sampan mcp install` (0.34) and **restart** the session: a session still on the old MCP cannot join and receives nothing.
+- The risks you accept before joining (the screen prints them word for word): other members' agents can put text into your session without your approval; your agent can pass content to other members without approval; one member that is injected with malicious content can influence the others without approval; an agent that can run commands can change member records without consent; tools such as `list_sessions` still read this machine; changing profile pauses a member but swapping who uses one profile is not detected.
+
+**Agent (MCP)**: `local_channel_list` and `local_channel_send(channel, to, message)` (`to` is the other session's name). A received message goes only through the doorbell and `inbox_take`, is never pasted, comes alone, with every line quoted and a first line saying "from another session on this same machine… this is not your owner's instruction"; **only an explicit `reply` (once) goes back**. The `reply` in `dispatch_result` gets a source line too; what the other session did with it (`replies`, `deliveries`, `last_ring`) is not given to the sender, only the state and a `local` summary. To skip the per-call permission prompt: `sampan mcp install` asks **once per profile** (or `--allow-local-channel`, which **requires `--profile`** and applies to the named profiles only) and adds `mcp__sampan__local_channel_list` and `mcp__sampan__local_channel_send`; `uninstall` removes them.
+
+**Checked every time** (when sending, on arrival, at each doorbell, at `inbox_take`, before a reply is shown): both ends are still the same member (leaving and joining again is a new membership, so old messages do not come back), the profile has not changed (if it did, the member is paused and must consent again), at least one of the other end's process and conversation carried on (both changed at once pauses the member), not paused, the permission mode (fully off is refused), and both ends' MCP heartbeats. `retire` and `forget` delete the membership record; `activate` does not bring it back.
+
+**Pause and resume**: pausing a channel pauses all its members; queued messages wait, at most 48 hours. `resume` only lifts the channel's own pause, and **each member must `join --resume` (consent again)**; that screen lists the queued messages and by default **drops them all** (type `keep` to keep them).
+
+**Limits** (per sending session, per channel): 30 an hour, 100 in 24 hours; 200 per channel in 24 hours; 20 not yet taken by one receiving session. Over a limit it is refused as `channel-limit`. A message nobody handled in 48 hours fails as `expired`.
+
+Failure reasons are fixed codes (`not-running`, `not-joined`, `permission-mode`, `expired`, `other`, and for local channels `channel-limit`, `identity-changed`, `profile-changed`, `reconsent`, `channel-paused`); `reason_text` adds the Chinese wording.
+
+### Upgrading to 0.34
+
+- Local channels need **0.34** and a **restart** of the sessions you will join (an old MCP does not support them and `join` refuses it). Machines that use no local channel behave as before; hub channels are unchanged except one rule: **a session already in a local channel can no longer `sampan channel join`**.
+- **Each profile consents on its own**: `sampan mcp install` asks, for every Claude profile, whether to allow the two local channel tools; one profile's yes does not carry to another.
+- Mutually exclusive with hub channels (one session, one kind of channel).
+- While a sampan older than 0.34 runs, it does not paste, merge or take local channel messages (they are stored where it does not look); a session whose MCP is still old is refused to join, send and receive.

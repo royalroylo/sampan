@@ -5,6 +5,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-08
+
+Upgrading: local channels need **0.34 and a restart of the sessions that will join** (an old MCP server does not support them). Each Claude profile consents on its own when `sampan mcp install` asks about the two local channel tools. A session is in one kind of channel only: one already in a local channel cannot `sampan channel join`, and the other way round. Machines that use no local channel work as before; hub channels are unchanged apart from that rule.
+
+### Added
+- Local channels: Claude sessions on one machine, each added by a person at a terminal, message each other without a question per message and without the hub. `sampan local-channel create / list / join / leave / remove / pause / resume`; the MCP tools `local_channel_list` and `local_channel_send` (`sampan mcp install` asks once per profile, or `--allow-local-channel` with `--profile`). `create`, `join` and `resume` are for a person at a terminal only; there is no `--yes`.
+- The consent screen says first that consent only guards against mistakes: an agent that can run commands on the machine is not stopped by it (docs/hub.md).
+- A received local message only goes through the doorbell and `inbox_take` (never pasted), alone, every line quoted, naming another session on this machine as the source; only one explicit `reply` goes back. Membership, profile, a carried-on process or conversation, pauses, the permission mode and both MCP heartbeats are checked at every step; limits per sender and channel (30 an hour, 100 a day, 200 a day per channel, 20 not yet taken); 48 hours to expire.
+- Failure reasons also come in Chinese: `reason_text` beside the fixed `reason` code in `dispatch_result`, and in `dispatches show` and the notices.
+
+### Changed
+- `sampan channel join` refuses a session that is in a local channel (the only change to hub channels). `retire` and `forget` remove a session from its local channel.
+- `dispatch_result` on a local message gives no `replies`, `deliveries`, `merged_with` or `last_ring`; the reply carries a source line.
+
+### Documentation
+- docs/hub.md: a local channel section; for hub channels, what happens when the other machine is off (queued at the hub, 48 hours), that the member list is a local cache of about two minutes, the recommended permission mode, and that `replies` / `deliveries` are empty for a channel dispatch by design (use `reply` and `remote`).
+
+### Known limits
+- Consent is a guard against mistakes, not a boundary: any process of the same system account can write the state files.
+- `channel_remote.pump_one` (a hub reply on its way out) does not look at local membership; only records written by hand reach it.
+- A `/clear` can delay the conversation id in the heartbeat by up to about 30 seconds; sending and receiving wait as "not running" meanwhile.
+- Not tried on real Claude Code sessions or on WSL; two profiles in Linux containers with a stand-in agent (`scripts/linux-smoke/local-channel.sh`).
+
 ## [0.33.0] - 2026-12-08
 
 Upgrading: **the hub first** (stop the old hub, upgrade, start it; `hub serve` migrates `hub.db` to version 3 after a backup, and going back to 0.32 means restoring it). Between upgrading the package and restarting the hub, only `revoke` can write. Then each machine: upgrade, **restart `sampan connect`**, close old `sampan` screens, and restart the sessions that will join a channel. Machines that use no channel work as before; old clients receive no channel messages.
@@ -878,7 +901,8 @@ First public release. Versions up to 0.5.3 were released privately under the nam
 ### Security
 - Credentials in git URLs are no longer shown in output.
 
-[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/royalroylo/sampan/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/royalroylo/sampan/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/royalroylo/sampan/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/royalroylo/sampan/releases/tag/v0.32.0
 [0.31.3]: https://github.com/royalroylo/sampan/releases/tag/v0.31.3

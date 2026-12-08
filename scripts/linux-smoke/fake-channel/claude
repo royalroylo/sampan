@@ -86,9 +86,12 @@ act() {  # what the "agent" does with a submitted text; records the tool results
             printf '%s\n' "$got" >> "$HOME/taken.log"
             record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\",\"content\":\"$(jstr "$got")\"}]}}"
             did=$(grep -o '派工 [0-9a-f]\{4\}' <<<"$got" | head -1 | awk '{print $2}')
-            if grep -q 'sampan 頻道' <<<"$got" && [ -n "$did" ]; then
-                tool reply "{\"dispatch_id\":\"$did\",\"text\":\"answer from $FAKE_NAME\"}"
+            if grep -qE 'sampan (本機)?頻道' <<<"$got" && [ -n "$did" ]; then
+                tool reply "{\"dispatch_id\":\"$did\",\"text\":\"answer from ${FAKE_NAME:-$(tmux display-message -p -t "$TMUX_PANE" '#S')}\"}"
             fi ;;
+        "LSEND "*)  # LSEND <channel> <session> <text>: a message through a local channel
+            read -r _ channel to body <<<"$text"
+            tool local_channel_send "{\"channel\":\"$channel\",\"to\":\"$to\",\"message\":\"$body\"}" ;;
         "CHSEND "*)
             read -r _ channel to body <<<"$text"
             tool channel_send "{\"channel\":\"$channel\",\"to\":\"$to\",\"message\":\"$body\"}" ;;
