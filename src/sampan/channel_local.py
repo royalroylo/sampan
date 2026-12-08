@@ -310,6 +310,9 @@ def send(cfg, run, caller, channel_name, to, message, *, now, store=None, status
         if target["session_id"] == caller.id:
             return _refusal("other", "不能寄給自己")
         rows = (status_fn or status_rows_light)(cfg, run)
+        mine_row = next((r for r in rows if r.id == caller.id), None)
+        if why := (permission or permission_problem)(cfg, run, mine_row):  # the sender's own mode counts too
+            return _refusal("permission-mode", why)
         row = next((r for r in rows if r.id == target["session_id"]), None)
         try:
             with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:

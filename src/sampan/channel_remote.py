@@ -72,6 +72,9 @@ def submit(cfg, run, caller, name, target, message, *, now, notify=True, store=N
             return f"這個 session 沒接上頻道 {name}（由使用者在終端機 sampan channel join）"
         if person == handle:
             return "不能送給自己；自己的其他機器用 send 的「機器/session」"
+        from . import channel_local  # imports channel
+        if (conflict := channel_local.local_conflict(s, caller.id)) is not None:
+            return conflict.why  # in a local channel as well: neither kind works
         row = next((r for r in (status_fn or status_rows_light)(cfg, run) if r.id == caller.id), None)
         if why := (permission or channel.permission_problem)(cfg, run, row):
             return why

@@ -140,6 +140,12 @@ class SendTest(FlowBase):
                                             Row("b", "codex", "alice", SID_B, "/c", id=ID_B)], "t", self.cfg.history_dir)
         self.assertIn("Claude", self.refused())
 
+    def test_the_senders_own_permission_mode_counts_not_only_the_receivers(self):
+        only_a = lambda cfg, run, row: "完全略過權限" if row is not None and row.id == ID_A else None  # noqa: E731
+        with mock.patch("sampan.channel_local.permission_problem", side_effect=only_a):
+            self.assertIn("permission-mode", self.refused())
+        self.assertEqual(self.dispatches(), [])
+
     def test_an_unreadable_registry_refuses_without_dropping_anyone(self):
         self.cfg.registry_path.write_text("{ not json")
         self.refused()

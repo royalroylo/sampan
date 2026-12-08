@@ -64,6 +64,8 @@ def cmd_join(cfg, run, out, ask, name, session, *, public=None, primary=False, s
             return _refuse(out, f"{found.tmux} 沒有支援頻道的 sampan MCP：sampan mcp install，再重開那個 session")
         if why := channel.permission_problem(cfg, run, row):
             return _refuse(out, why)
+        if store.local_member(found.id) is not None:
+            return _refuse(out, f"{found.tmux} 已在本機頻道（一個 session 不能同時在本機頻道和 hub 頻道）：先 sampan local-channel leave")
         shown = public or found.tmux
         if not hp.channel_name_ok(shown):
             return _refuse(out, f"「{shown}」不能當別人看到的名字（只收英數、點、底線、減號，最多 32 字）：用 --as 給一個")
@@ -89,7 +91,8 @@ def cmd_join(cfg, run, out, ask, name, session, *, public=None, primary=False, s
         if (answer or "").strip().lower() not in AGREE:
             out("沒有接上")
             return 1
-        store.bind(name, found.id, shown, handle, hp.iso(now_fn()) if primary else "", seat=entry["seat"])
+        if store.bind_exclusive(name, found.id, shown, handle, hp.iso(now_fn()) if primary else "", seat=entry["seat"]):
+            return _refuse(out, f"{found.tmux} 剛接上了本機頻道（一個 session 不能同時在本機頻道和 hub 頻道）；沒有接上")
         change = hp.iso(now_fn()) + " " + hp.new_id()
         store.put(BINDINGS_CHANGED, change)
         out("等 hub 確認…")

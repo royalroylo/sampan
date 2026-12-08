@@ -2,6 +2,7 @@ import dataclasses
 import os
 import re
 import signal
+import sqlite3
 import time
 import unicodedata
 import uuid
@@ -330,9 +331,27 @@ def cmd_set_state(cfg, out, name, state):
         if not set_state(rows, name, state):
             out(f"❌ 登記表沒有 {name}")
             return 2
+        sid = next((r.id for r in rows if r.tmux == name), "")
         write_rows(cfg.registry_path, rows, now_iso(), cfg.history_dir, machine=registry_machine(cfg))
     out(f"{name} → {state}")
+    if state == "retired":
+        _end_local_membership(cfg, out, sid)  # after the registry lock: it is not reentrant
     return 0
+
+
+def _end_local_membership(cfg, out, session_id):
+    """A retired or forgotten session is no member of a local channel any more: the record goes (activating it again does
+    not bring it back), what waits to or from it fails. If this stops half way the next check drops what is left."""
+    if not session_id:
+        return
+    from . import channel_local, dispatch
+    try:
+        had, n = channel_local.remove_member(cfg, session_id)
+    except (sqlite3.Error, OSError, dispatch.DispatchError) as e:
+        out(f"⚠ 本機頻道的成員紀錄沒清乾淨（{e}）；下次檢查會處理")
+        return
+    if had:
+        out(f"  已退出本機頻道（排隊中的 {n} 則訊息已丟棄）")
 
 
 def _agent_in(cfg, run, name, proc_root=PROC_ROOT):
@@ -615,6 +634,7 @@ def cmd_forget(cfg, run, out, name, *, dry_run=False):
             write_rows(cfg.registry_path, [r for r in rows if r is not row], now_iso(), cfg.history_dir, machine=registry_machine(cfg))
             out(f"✔ 已從登記表移除 {name}")
     if not dry_run:
+        _end_local_membership(cfg, out, row.id)
         folder_cmd.sync_session(cfg, out, "forget", name)  # after the lock: the registry lock is not reentrant
     try:
         out(f"  對話還在：{launch_line(cfg, row.agent, row.profile, resume=row.session_id, cwd=row.cwd, name=display_name(row), model=row.model or None)}")

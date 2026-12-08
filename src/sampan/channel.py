@@ -181,6 +181,9 @@ def membership(cfg, store, channel, person, session_id, now):
     handle = store.get("handle", "")
     if handle and person == handle:
         return _drop("other", "寄件人是自己")  # one's own devices only ever use the signed way
+    from . import channel_local  # imports this module
+    if (conflict := channel_local.local_conflict(store, session_id)) is not None:  # in a local channel too: neither works
+        return conflict
     b = binding_of(store, channel, session_id)
     if b is None or (handle and b["handle"] != handle):
         return _drop("not-joined", "這個 session 沒接上頻道")
