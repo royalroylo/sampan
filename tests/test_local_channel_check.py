@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from sampan import channel_local, dispatch, mcp_server
 from sampan.send import Caller
@@ -228,6 +229,22 @@ class ReplyAfterAPauseTest(CheckHelpers):
         self.store.local_put_member(ID_B, paused=0, paused_why=None)
         self.store.local_put_channel("team", paused=1)
         self.assertIsNone(self.with_conn(did))
+
+    def test_a_pause_a_person_set_excuses_nothing_else(self):
+        """The pause must not short-circuit the checks after it: permission mode, the receiver's heartbeat, its identity."""
+        did = self.local()
+        channel_local.pause_member(self.store, ID_B, "paused")
+        self.store.local_put_channel("team", paused=1)
+        with mock.patch("sampan.channel_local.permission_problem", return_value="完全略過權限"):
+            self.assertEqual(self.with_conn(did), "完全略過權限")
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            items.conn.execute("DELETE FROM inboxes WHERE session_id=?", (ID_B,))
+        self.assertIsNotNone(self.with_conn(did))  # no heartbeat of the receiver's server
+        self.heartbeat()
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?", (os.getppid(), "new-conv", ID_B))
+        self.rows["b"] = dataclasses.replace(self.rows["b"], sid="new-conv", sid_live=True)
+        self.assertIsNotNone(self.with_conn(did))  # a changed identity
 
     def test_a_pause_sampan_set_for_safety_does_not(self):
         for why in (channel_local.PAUSE_IDENTITY, channel_local.PAUSE_PROFILE, channel_local.PAUSE_RECONSENT):

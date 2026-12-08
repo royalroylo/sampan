@@ -90,7 +90,7 @@ step "4. permissions off"
 in_ bob 'echo bypassPermissions > ~/.fake-claude-mode'
 in_ bob "tmux send-keys -t api 'switched' Enter"; sleep 3
 in_ alice "tmux send-keys -t web 'CHSEND team @bob/api while-bypassed' Enter"
-expect "alice is told permission-mode" waitfor 90 alice 'sampan dispatches --all | grep while -q; sampan dispatches --all | grep -q permission-mode'
+expect "alice is told permission-mode" waitfor 90 alice 'sampan dispatches --all | grep while -q; sampan dispatches --all | grep -q 對方的權限模式不能接頻道'
 expect "it never reached bob" in_ bob '! grep -q while-bypassed ~/taken.log'
 in_ bob "tmux send-keys -t api 'CHSEND team @alice/web from-bypass' Enter"
 expect "bob cannot send either" waitfor 30 bob 'grep -q "channel_send ERROR.*bypassPermissions" ~/tools.log'

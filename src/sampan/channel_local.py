@@ -45,8 +45,6 @@ REASON_GONE = "已不在這個本機頻道"
 REASON_BAD_NONCE = "這個 MCP 不是這個 session 目前心跳的那一個"
 PAUSE_RECONSENT, PAUSE_PROFILE, PAUSE_IDENTITY, PAUSE_CHANNEL = "reconsent", "profile-changed", "identity-changed", "channel-paused"
 PAUSE_WHY = {PAUSE_RECONSENT: REASON_RECONSENT, PAUSE_PROFILE: REASON_PROFILE, PAUSE_IDENTITY: REASON_IDENTITY}
-# a pause a person set (a member, or the channel): what a message already taken may still be answered through
-HUMAN_PAUSES = (REASON_PAUSED, REASON_PAUSE_CHANNEL)
 
 
 def _utcnow():
@@ -107,7 +105,7 @@ def _registry(cfg):
 
 # ---------- the checks ----------
 
-def _member_problem(cfg, store, reg, session_id, expect_membership, channel, now):
+def _member_problem(cfg, store, reg, session_id, expect_membership, channel, now, person_pause_ok=False):
     """None, or a Verdict, for one end of a message: still a member of this channel (same membership), registered, one
     kind of channel only, current consent screen, profile unchanged, not paused."""
     m = store.local_member(session_id)
@@ -128,9 +126,9 @@ def _member_problem(cfg, store, reg, session_id, expect_membership, channel, now
         pause_member(store, session_id, PAUSE_PROFILE, now)
         return _wait("other", REASON_PROFILE)
     ch = store.local_channel(channel)
-    if m["paused"]:  # a pause a person asked for says so; the ones sampan set itself say what happened
-        return _wait("other", PAUSE_WHY.get(m["paused_why"], REASON_PAUSED))
-    if ch is not None and ch["paused"]:
+    if m["paused"] and not (person_pause_ok and m["paused_why"] not in PAUSE_WHY):
+        return _wait("other", PAUSE_WHY.get(m["paused_why"], REASON_PAUSED))  # one sampan set itself says what happened
+    if ch is not None and ch["paused"] and not person_pause_ok:
         return _wait("other", REASON_PAUSE_CHANNEL)
     return None
 
@@ -139,12 +137,15 @@ def pause_member(store, session_id, why, now=None):
     store.local_put_member(session_id, paused=1, paused_why=why, paused_at=hp.iso(now or _utcnow()))
 
 
-def verdict(cfg, run, d, row, now, *, store=None, conn=None, permission=None, rows=None, delivering=True, sender_nonce=None):
+def verdict(cfg, run, d, row, now, *, store=None, conn=None, permission=None, rows=None, delivering=True, sender_nonce=None,
+            person_pause_ok=False):
     """Every check a local channel message passes before it, a doorbell line included, reaches its session; None, or a
     Verdict. row: the receiver's status row now. delivering: the message is already queued (only the receiver's
     heartbeat counts: a sender that stopped does not hold the message for 48 hours); False: it is being sent (both
     heartbeats count). conn: the dispatches connection the heartbeat is read in. sender_nonce: when sending, the nonce of
-    the MCP server that is asking; the sender's valid heartbeat must be that server's own."""
+    the MCP server that is asking; the sender's valid heartbeat must be that server's own. person_pause_ok: a pause a person
+    set (a member, the channel) is not a reason to wait (an answer to a message already taken may go through it); every other
+    check, including the ones after the pause, still runs."""
     r = info(d)
     expires = hp.parse_time(r.get("expires"))
     if expires is None or now >= expires:  # step 0: the only 48 hours a local message has (send._expire skips it)
@@ -158,7 +159,7 @@ def verdict(cfg, run, d, row, now, *, store=None, conn=None, permission=None, ro
         if not cfg.mcp_confirm:
             return _wait("other", REASON_CONFIRM_OFF)
         for sid, expect in ((d.from_id, r.get("from_membership")), (d.to_id, r.get("to_membership"))):
-            if (v := _member_problem(cfg, s, reg, sid, expect, r["channel"], now)) is not None:
+            if (v := _member_problem(cfg, s, reg, sid, expect, r["channel"], now, person_pause_ok)) is not None:
                 return v
         if row is None or row.id != d.to_id or row.state != State.RUNNING or row.agent != "claude":
             return _wait("not-running", REASON_NOT_RUNNING)
@@ -248,12 +249,11 @@ def reply_problem(cfg, run, d, text, row, now, *, store=None, conn=None):
         return f"回覆含不能傳給對方的控制字元（{bad}）"
     if r.get("reply_sent") or r.get("closed"):
         return "這則已經結束，回覆送不回對方了（要說的話用 local_channel_send 再送一則）"
-    v = verdict(cfg, run, d, row, now, store=store, conn=conn, delivering=True)
-    # only a pause a person set lets an answer go; every other reason to wait (a pause sampan set for safety, an unreadable
-    # registry, a changed identity, a missing mode, confirm off) and every drop does not
-    if v is not None and v.why not in HUMAN_PAUSES:
-        return v.why
-    return None
+    # a pause a person set does not stop an answer, but it does not excuse the other checks either: every other reason to
+    # wait (a pause sampan set for safety, an unreadable registry, a changed identity, a missing mode, confirm off, no
+    # heartbeat) and every drop refuses it
+    v = verdict(cfg, run, d, row, now, store=store, conn=conn, delivering=True, person_pause_ok=True)
+    return None if v is None else v.why
 
 
 # ---------- ending a membership ----------
