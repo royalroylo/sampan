@@ -62,7 +62,7 @@ type_ web 'LSEND team api ping-from-web'
 expect "api's agent took it, quoted, with the local source line" waitfor 90 'grep -q "│ ping-from-web" ~/taken.log && grep -q "同一台機器上的另一個 session「web」" ~/taken.log'
 expect "web has the reply, with a source line" waitfor 90 \
     'id=$(sampan dispatches --all | grep "^[0-9a-f]\{4\} .*ping-from-web\|^[0-9a-f]\{4\}  *web " | head -1 | cut -c1-4); sampan dispatches show $id | grep -q "│ answer from api"'
-expect "the text was never pasted into api's prompt" in_ '! grep -rq ping-from-web ~/.fake-claude-received'
+expect "the text was never pasted into api's prompt" in_ '! grep -rh ping-from-web ~/.fake-claude-received | grep -v "^LSEND"'
 step "1b. api -> web"
 type_ api 'LSEND team web ping-from-api'
 expect "web's agent took it" waitfor 90 'grep -q "│ ping-from-api" ~/taken.log'
