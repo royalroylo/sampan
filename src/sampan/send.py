@@ -1851,10 +1851,12 @@ def cmd_show(cfg, run, out, did, *, wait=0, sleep=time.sleep, clock=time.monoton
     out(f"從 {_who(d)} 給 {d.to_name}（{d.to_agent}），建立 {fmt_local(parse_iso(d.created))}")
     if d.reason:
         out(f"說明：{hp.reason_text(d.reason)}")
-    _show_history(out, d, h)
+    local = dispatch.from_local_channel(d)
+    if not local:  # a local channel message: what the receiving session did with it is not shown
+        _show_history(out, d, h)
     if d.state == "done":
         out("──── 回覆 ────")
-        out(d.reply or "")
+        out(channel_local.render_local_reply(d, d.reply) if local and d.reply else d.reply or "")
     if d.state in ("failed", "cancelled"):
         return 1
     return 124 if wait > 0 and d.state not in dispatch.FINISHED else 0

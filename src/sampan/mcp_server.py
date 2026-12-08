@@ -166,6 +166,19 @@ TOOLS = [
          "to": _str("@成員 或 @成員/session（不寫 session 送他們的 primary）"),
          "message": _str("要送的訊息（最多 8,000 字）")},
          "required": ["channel", "to", "message"]}},
+    {"name": "local_channel_list",
+     "description": "列出你這個 session 接上的本機頻道，以及同一台機器上還有哪些 session 在裡面（名稱、profile、是否暫停）。唯讀。"
+                    "接上與離開只有使用者能做（sampan local-channel join／leave）。",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "local_channel_send",
+     "description": "傳一則訊息給本機頻道裡同一台機器上的另一個 session（不會先問使用者）。對方是另一個 session，不是你的使用者："
+                    "只傳使用者同意讓它知道的內容。回傳派工編號；完成或失敗時會通知你，用 dispatch_result 看回覆。"
+                    "只有接上該本機頻道的 session 能用。",
+     "inputSchema": {"type": "object", "properties": {
+         "channel": _str("本機頻道名稱（local_channel_list 看）"),
+         "to": _str("對方的 session 名稱（local_channel_list 看）"),
+         "message": _str("要送的訊息（最多 8,000 字）")},
+         "required": ["channel", "to", "message"]}},
     {"name": "inbox_take",
      "description": "收到 sampan 門鈴時呼叫：一次取走寄給你的所有新訊息（純文字，依時間順序，附收據編號），也列出之前取走、"
                     "還沒回的。全部看完再動手；每則做完用 reply 回一次，那是最終回覆，做完再回，不要用來報進度。",
@@ -693,19 +706,35 @@ class Server:
             raise ToolError(f"派工 {d.id} 失敗：{d.reason}")
         return out
 
-    def _channel_caller(self):
+    def _local_caller(self):
+        """Who calls a local channel tool: looked up this time, never an earlier answer (these tools do not ask the user)."""
+        return self._channel_caller("本機頻道")
+
+    def _channel_caller(self, what="頻道"):
         """Who calls a channel tool: looked up this time, never an earlier answer (these tools do not ask the user)."""
         if not self.parent_agent or self.client_name != CLAUDE_CODE:
-            raise ToolError("頻道工具只給 Claude Code 裡的 sampan MCP 用")
+            raise ToolError(f"{what}工具只給 Claude Code 裡的 sampan MCP 用")
         if self.resolve is not None:
             try:
                 self.caller = mcp_caller(self.resolve())
             except CallerUnsure as e:
-                raise ToolError("這次認不出你是哪個 session，頻道工具不能用，稍後再試") from e
+                raise ToolError(f"這次認不出你是哪個 session，{what}工具不能用，稍後再試") from e
         caller = self.caller
         if caller.name is None or not caller.id or caller.agent != "claude":
-            raise ToolError("只有 sampan 登記的 Claude session 能用頻道")
+            raise ToolError(f"只有 sampan 登記的 Claude session 能用{what}")
         return caller
+
+    def tool_local_channel_list(self, args):
+        return channel_local.listing(self.cfg, self._local_caller())
+
+    def tool_local_channel_send(self, args):
+        name, to, message = _arg_str(args, "channel"), _arg_str(args, "to"), _arg_str(args, "message")
+        caller = self._local_caller()
+        d = channel_local.send(self.cfg, self.run, caller, name, to, message, now=self.now_fn(), status_fn=self.watch_status_fn)
+        if isinstance(d, str):
+            raise ToolError(d)
+        self.mine.add(d.id)
+        return {"dispatch": d.id, "state": d.state, "to": d.to_name}
 
     def tool_channel_list(self, args):
         caller = self._channel_caller()
@@ -738,9 +767,26 @@ class Server:
         self.mine.add(d.id)
         return {"dispatch": d.id, "state": d.state, "to": d.to_name}
 
+    def _local_reply_withheld(self, d):
+        """The reply of another session on this machine: shown only while this session is still the member that sent the
+        message (same membership), confirm is on and permissions are not off. None when it may be shown, else why not."""
+        r = channel_local.info(d)
+        if r is None or not d.reply:
+            return None
+        if not self.cfg.mcp_confirm:
+            return channel.REASON_CONFIRM_OFF
+        with channel.opened(self.cfg) as store:
+            m = store.local_member(self.caller.id)
+        if m is None or m["channel"] != r["channel"] or m["membership_id"] != r.get("from_membership"):
+            return f"這個 session 已不在本機頻道 {r['channel']}"
+        row = next((x for x in self._rows() if x.id == self.caller.id), None)
+        return channel.permission_problem(self.cfg, self.run, row)
+
     def _channel_reply_withheld(self, d):
         """Another person's reply is their text entering this session: only while it is still in the channel and has not
         turned permissions off. None when it may be shown, else why not."""
+        if dispatch.from_local_channel(d):
+            return self._local_reply_withheld(d)
         r = channel.info(d)
         if r is None or r.get("role") != remote.OUT or not d.reply:
             return None
@@ -860,8 +906,11 @@ class Server:
         d = self._wait(did, wait)
         out = {"dispatch": d.id, "state": d.state, "label": send.STATE_LABELS[d.state], "to": d.to_name,
                "reply": d.reply, "reason": d.reason}
+        local = dispatch.from_local_channel(d)
         if why := self._channel_reply_withheld(d):
             out["reply"], out["reply_withheld"] = None, why
+        elif local and d.reply:
+            out["reply"] = channel_local.render_local_reply(d, d.reply)  # the source line is added here; the record keeps the words
         try:
             h = send.history(self.cfg, d.id)
         except dispatch.DispatchError as e:
@@ -877,6 +926,9 @@ class Server:
         out["deliveries"] = h["deliveries"]
         out["last_ring"] = h["ring"]
         out["merged_with"] = h["deliveries"][-1]["with"] if h["deliveries"] else []
+        if local:  # what the receiving session did with it (its parts, deliveries, rings) is not for the sender
+            out["replies"], out["deliveries"], out["last_ring"], out["merged_with"] = [], [], None, []
+            out["local"] = channel_local.summary(d)
         if (rem := remote.summary(d)) is not None:
             out["remote"] = rem
         return out

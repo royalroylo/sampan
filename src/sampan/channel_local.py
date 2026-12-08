@@ -12,9 +12,9 @@ run a command can write these tables.
 
 Lock order: dispatches.db first, then remote.db. Writing remote.db inside a dispatches transaction is allowed.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from . import dispatch, doorbell, heartbeat, procs
+from . import actionlog, dispatch, doorbell, heartbeat, procs
 from . import hubproto as hp
 from .channel import (
     REASON_CONFIRM_OFF,
@@ -26,7 +26,7 @@ from .channel import (
     permission_problem,
 )
 from .registry import RegistryError, load_rows
-from .status import State
+from .status import State, status_rows_light
 
 LOCAL_CONSENT_VERSION = 1
 ROLE_IN = "in"
@@ -255,3 +255,97 @@ def remove_member(cfg, session_id, why="not-joined", *, store=None, now=None):
                 r["closed"] = True
             n += 1
     return had, n
+
+
+# ---------- sending and listing (what the two MCP tools do) ----------
+
+def _count_limit(conn, sender_id, channel, receiver_id, now):
+    """Why one more message may not go now (the limits of a hub channel, counted here from dispatches.db itself, in the
+    transaction that will add the new one: finished messages count too, which is why this reads the table and not the
+    open dispatches), or None."""
+    where = "purged = ? AND json_extract(extra, '$.local.channel') = ?"
+    one = lambda extra, *args: conn.execute(f"SELECT COUNT(*) FROM messages WHERE {where} {extra}",  # noqa: E731
+                                            (dispatch.LOCAL, channel, *args)).fetchone()[0]
+    since = lambda delta: _iso(now - delta)  # noqa: E731  (created is stored in this form, so text order is time order)
+    if (one("AND from_id = ? AND created >= ?", sender_id, since(timedelta(hours=1))) >= hp.CHANNEL_HOURLY
+            or one("AND from_id = ? AND created >= ?", sender_id, since(timedelta(days=1))) >= hp.CHANNEL_DAILY
+            or one("AND created >= ?", since(timedelta(days=1))) >= hp.CHANNEL_TOTAL_DAILY
+            or one("AND to_id = ? AND state = 'queued'", receiver_id) >= hp.CHANNEL_UNTAKEN):
+        return "channel-limit"
+    return None
+
+
+def _refusal(code, why):
+    return f"{code}：{why}"
+
+
+def send(cfg, run, caller, channel_name, to, message, *, now, store=None, status_fn=None, permission=None):
+    """Queue a message of a member of a local channel to another member of it. The dispatch, or why not (a str). The caller
+    has been identified just now as a session of this machine. Both ends are checked (and both heartbeats), then the
+    limits, and the dispatch is written in the same transaction as the counting."""
+    if not cfg.mcp_confirm:
+        return REASON_CONFIRM_OFF
+    if caller.name is None or not caller.id or caller.agent != "claude":
+        return "只有接上本機頻道的 Claude session 能送本機頻道訊息"
+    if not hp.channel_name_ok(channel_name):
+        return "沒有這個本機頻道"
+    text = hp.clean_newlines(message).strip()
+    if not text:
+        return "訊息是空的"
+    if bad := hp.unsafe_char(text):
+        return f"訊息含不能傳的控制字元（{bad}）：拿掉再送"
+    if len(text) > hp.MAX_BODY:
+        return f"訊息太長（{len(text)} 字，上限 {hp.MAX_BODY}）：請分成幾則送"
+    with opened(cfg, store, now) as s:
+        reg = _registry(cfg)
+        if reg is None:
+            return _refusal("other", REASON_REGISTRY)
+        mine = s.local_member(caller.id)
+        if mine is None or mine["channel"] != channel_name:
+            return _refusal("not-joined", f"這個 session 沒接上本機頻道 {channel_name}（由使用者在終端機 sampan local-channel join）")
+        target = next((m for m in s.local_members(channel_name)
+                       if (r := reg.get(m["session_id"])) is not None and to in (r.tmux, r.alias)), None)
+        if target is None:
+            return f"本機頻道 {channel_name} 裡沒有成員「{to}」（local_channel_list 看有誰）"
+        if target["session_id"] == caller.id:
+            return _refusal("other", "不能寄給自己")
+        rows = (status_fn or status_rows_light)(cfg, run)
+        row = next((r for r in rows if r.id == target["session_id"]), None)
+        try:
+            with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
+                d = dispatch.Dispatch(
+                    dispatch.new_id(items.ids), caller.name, mine["profile"], caller.agent, reg[target["session_id"]].tmux, "claude",
+                    target["profile"], text, "queued", _iso(now), notify=True, from_kind="session", from_id=caller.id,
+                    to_id=target["session_id"], status="queued",
+                    extra={"local": {"role": ROLE_IN, "channel": channel_name, "from_session": caller.name,
+                                     "from_profile": mine["profile"], "to_profile": target["profile"],
+                                     "from_membership": mine["membership_id"], "to_membership": target["membership_id"],
+                                     "expires": hp.iso(now + EXPIRY)}})
+                if (v := verdict(cfg, run, d, row, now, store=s, conn=items.conn, permission=permission, rows=rows,
+                                 delivering=False)) is not None:
+                    return _refusal(v.code, v.why)
+                if limit := _count_limit(items.conn, caller.id, channel_name, target["session_id"], now):
+                    return _refusal(limit, hp.reason_text(limit))
+                items.append(d)
+        except (dispatch.DispatchError, OSError) as e:
+            return str(e)
+    actionlog.append(cfg, "send", [f"派工 {d.id}：{caller.name} → {d.to_name}（本機頻道 {channel_name}） {actionlog.body_note(cfg, text)}"])
+    return d
+
+
+def _iso(now):
+    return now.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def listing(cfg, caller, *, store=None):
+    """The local channel the caller is in, and who else is in it: {"channels": [...], "note"?}. Read only."""
+    with opened(cfg, store) as s:
+        reg = _registry(cfg) or {}
+        m = s.local_member(caller.id)
+        ch = s.local_channel(m["channel"]) if m is not None else None
+        if m is None or ch is None:
+            return {"channels": [], "note": "你這個 session 沒有接上任何本機頻道（由使用者 sampan local-channel join）"}
+        others = [{"to": reg[o["session_id"]].tmux, "profile": o["profile"], "paused": bool(o["paused"])}
+                  for o in s.local_members(m["channel"]) if o["session_id"] != caller.id and o["session_id"] in reg]
+        return {"channels": [{"channel": ch["name"], "paused": bool(ch["paused"]), "me": caller.name,
+                              "paused_me": bool(m["paused"]), "members": others}]}

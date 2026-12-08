@@ -149,13 +149,14 @@ class ProtocolTest(Base):
                 self.assertEqual(r["capabilities"], {"tools": {}})
                 self.assertEqual(r["serverInfo"]["name"], "sampan")
 
-    def test_tools_list_has_twelve_tools_with_schemas(self):
+    def test_tools_list_has_fourteen_tools_with_schemas(self):
         c = self.serve(Client([init(1), json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n",
                                req(2, "tools/list")]))
         tools = {t["name"]: t for t in c.response(2)["result"]["tools"]}
         self.assertEqual(set(tools), {"list_sessions", "send", "new_session", "dispatch_result", "cancel_dispatch",
                                       "folder_move", "send_batch", "inbox_take", "reply", "resend", "channel_list",
-                                      "channel_send"})
+                                      "channel_send",
+                                  "local_channel_list", "local_channel_send"})
         for t in tools.values():
             self.assertEqual(t["inputSchema"]["type"], "object")
             self.assertTrue(t["description"])
