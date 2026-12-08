@@ -20,6 +20,9 @@ ALLOW = ("mcp__sampan__inbox_take", "mcp__sampan__reply")
 ALLOW_NAMES = "inbox_take、reply"
 CHANNEL_ALLOW = ("mcp__sampan__channel_list", "mcp__sampan__channel_send")
 CHANNEL_NAMES = "channel_list、channel_send"
+LOCAL_CHANNEL_ALLOW = ("mcp__sampan__local_channel_list", "mcp__sampan__local_channel_send")
+LOCAL_CHANNEL_NAMES = "local_channel_list、local_channel_send"
+EVERY_ALLOW = ALLOW + CHANNEL_ALLOW + LOCAL_CHANNEL_ALLOW
 
 
 def _targets(cfg):
@@ -116,6 +119,11 @@ def allow_channel(profile_dir, *, now, dry_run=False) -> str:
     return allow_inbox(profile_dir, now=now, dry_run=dry_run, entries=CHANNEL_ALLOW, names=CHANNEL_NAMES)
 
 
+def allow_local_channel(profile_dir, *, now, dry_run=False) -> str:
+    """allow_inbox for the local channel tools (one profile: the caller asks per profile)."""
+    return allow_inbox(profile_dir, now=now, dry_run=dry_run, entries=LOCAL_CHANNEL_ALLOW, names=LOCAL_CHANNEL_NAMES)
+
+
 def allow_inbox(profile_dir, *, now, dry_run=False, entries=ALLOW, names=ALLOW_NAMES) -> str:
     """Add the missing ALLOW entries at the end of permissions.allow; every other key and entry, and their order,
     stay. A missing file is created as {"permissions": {"allow": [...]}}. Raises ValueError (nothing written) for a
@@ -136,26 +144,27 @@ def allow_inbox(profile_dir, *, now, dry_run=False, entries=ALLOW, names=ALLOW_N
 
 
 def remove_inbox_allow(profile_dir, *, now, dry_run=False) -> str:
-    """Remove exactly the ALLOW and CHANNEL_ALLOW strings from permissions.allow (everything else, the emptied list included, stays).
+    """Remove exactly the ALLOW, CHANNEL_ALLOW and LOCAL_CHANNEL_ALLOW strings from permissions.allow (everything else, the emptied list included, stays).
     Raises ValueError (nothing written) for a file it cannot edit. Nothing to remove: no write, no backup."""
     path = _settings(profile_dir)
     raw, data = _read_settings(path)
     allow = data.get("permissions", {}).get("allow", [])
-    ours = [a for a in allow if a in ALLOW + CHANNEL_ALLOW]
+    ours = [a for a in allow if a in EVERY_ALLOW]
     if not ours:
         return "沒有允許，不用改"
-    names = "、".join(([ALLOW_NAMES] if set(ours) & set(ALLOW) else []) + ([CHANNEL_NAMES] if set(ours) & set(CHANNEL_ALLOW) else []))
+    names = "、".join(([ALLOW_NAMES] if set(ours) & set(ALLOW) else []) + ([CHANNEL_NAMES] if set(ours) & set(CHANNEL_ALLOW) else [])
+                   + ([LOCAL_CHANNEL_NAMES] if set(ours) & set(LOCAL_CHANNEL_ALLOW) else []))
     if dry_run:
         return f"（試跑）會移除 {names} 的允許"
-    data["permissions"]["allow"] = [a for a in allow if a not in ALLOW + CHANNEL_ALLOW]
+    data["permissions"]["allow"] = [a for a in allow if a not in EVERY_ALLOW]
     backup = _write_settings(path, raw, data, now)
     return f"已移除 {names} 的允許（備份：{backup}）"
 
 
-def _inbox_allow(out, name, profile, dry_run, *, adding, channel=False):
+def _inbox_allow(out, name, profile, dry_run, *, adding, channel=False, local=False):
     """allow_inbox / remove_inbox_allow for one Claude profile, said on one line; 0, or 1 when it was refused.
     Removing says nothing when there is nothing to remove (uninstall runs it for every profile)."""
-    fn = (allow_channel if channel else allow_inbox) if adding else remove_inbox_allow
+    fn = (allow_local_channel if local else allow_channel if channel else allow_inbox) if adding else remove_inbox_allow
     try:
         msg = fn(profile.config_dir, now=datetime.now(), dry_run=dry_run)
     except (ValueError, OSError) as e:
@@ -186,7 +195,7 @@ def _codex_approval(cfg, out, confirm, dry_run, *, adding=False, uninstall=False
 
 
 def _apply(cfg, run, out, build, *, want_installed, dry_run, done, skip, codex_confirm, codex_first, profiles=(),
-           inbox=None, channel=False):
+           inbox=None, channel=False, local_channel=()):
     """codex_confirm / codex_first: for Codex, the approval tables are set to codex_confirm before `codex mcp …`
     (codex_first, which is uninstall) or after it, also when that is skipped. profiles: only these labels (empty =
     all); an unknown one refuses before anything runs. inbox: "add" / "remove" ALLOW in each Claude profile's
@@ -225,18 +234,23 @@ def _apply(cfg, run, out, build, *, want_installed, dry_run, done, skip, codex_c
             rc |= _inbox_allow(out, name, profile, dry_run, adding=inbox == "add")
         if agent == "claude" and channel and ok:
             rc |= _inbox_allow(out, name, profile, dry_run, adding=True, channel=True)
+        if agent == "claude" and name in local_channel and ok:  # the profiles the user agreed to, each by itself
+            rc |= _inbox_allow(out, name, profile, dry_run, adding=True, local=True)
     return rc
 
 
-def install(cfg, run, out, *, sampan_path, dry_run=False, profiles=(), allow_inbox=False, allow_channel=False):
-    """allow_inbox / allow_channel: the user agreed to ALLOW / CHANNEL_ALLOW, each asked by itself (or its flag)."""
+def install(cfg, run, out, *, sampan_path, dry_run=False, profiles=(), allow_inbox=False, allow_channel=False,
+            allow_local_channel=()):
+    """allow_inbox / allow_channel: the user agreed to ALLOW / CHANNEL_ALLOW, each asked by itself (or its flag).
+    allow_local_channel: the names of the profiles whose user agreed to LOCAL_CHANNEL_ALLOW (asked per profile)."""
     if Path(sampan_path).name != "sampan":  # e.g. `python -m sampan`: the agents would be told to start something that does not exist
         out(f"❌ 找不到 sampan 執行檔（{sampan_path}），沒裝")
         return 2
     return _apply(cfg, run, out, lambda a: _add_argv(a, sampan_path), want_installed=False,
                   dry_run=dry_run, done="已裝 sampan MCP（重開該 profile 的 session 才會出現工具）",
                   skip="已裝，略過", codex_confirm=cfg.mcp_confirm, codex_first=False, profiles=profiles,
-                  inbox="add" if allow_inbox else None, channel=allow_channel)
+                  inbox="add" if allow_inbox else None, channel=allow_channel,
+                  local_channel=tuple(allow_local_channel))
 
 
 def uninstall(cfg, run, out, *, dry_run=False, profiles=()):

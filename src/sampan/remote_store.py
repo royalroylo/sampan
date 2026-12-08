@@ -187,13 +187,59 @@ class RemoteStore:
         """This session (its registry id) joined channel. primary_at: when --primary chose it (the others of the channel
         lose it), "" to keep what it had."""
         with self._lock:
-            if primary_at:
-                self.db.execute("UPDATE channel_bindings SET primary_at='' WHERE channel=?", (channel,))
-            self.db.execute("INSERT INTO channel_bindings VALUES(?,?,?,?,?,?,?) ON CONFLICT(channel,session_id) DO UPDATE SET"
-                            " public=excluded.public, handle=excluded.handle, seat=excluded.seat,"
-                            " primary_at=CASE WHEN excluded.primary_at='' THEN primary_at ELSE excluded.primary_at END",
-                            (channel, session_id, public, primary_at, handle, self._t(), seat))
+            self._bind(channel, session_id, public, handle, primary_at, seat)
             self.db.commit()
+
+    def _bind(self, channel, session_id, public, handle, primary_at, seat):
+        if primary_at:
+            self.db.execute("UPDATE channel_bindings SET primary_at='' WHERE channel=?", (channel,))
+        self.db.execute("INSERT INTO channel_bindings VALUES(?,?,?,?,?,?,?) ON CONFLICT(channel,session_id) DO UPDATE SET"
+                        " public=excluded.public, handle=excluded.handle, seat=excluded.seat,"
+                        " primary_at=CASE WHEN excluded.primary_at='' THEN primary_at ELSE excluded.primary_at END",
+                        (channel, session_id, public, primary_at, handle, self._t(), seat))
+
+    def _exclusive(self, refuse, write, hook, immediate):
+        """check-then-write as one transaction on this connection (the lock held for all of it): the write lock is taken
+        BEFORE the check (BEGIN IMMEDIATE), so a second join, on any other connection, waits here until this one has
+        committed and then finds its record. refuse() returns why the write may not happen, or None; hook() runs right
+        after the check (tests only). immediate=False is the broken variant the tests prove they would notice."""
+        with self._lock:
+            self.db.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            try:
+                why = refuse()
+                if hook is not None:
+                    hook()
+                if why is None:
+                    write()
+            except BaseException:
+                self.db.rollback()
+                raise
+            if why is not None:
+                self.db.rollback()
+                return why
+            self.db.commit()
+            return None
+
+    def bind_exclusive(self, channel, session_id, public, handle, primary_at="", seat="", *, _after_select=None,
+                       _immediate=True):
+        """bind, unless this session is a member of a local channel (a session is in one kind of channel only). None
+        when it was written, else "local"."""
+        return self._exclusive(lambda: "local" if self.local_member(session_id) is not None else None,
+                               lambda: self._bind(channel, session_id, public, handle, primary_at, seat),
+                               _after_select, _immediate)
+
+    def local_join_exclusive(self, session_id, *, _after_select=None, _immediate=True, **fields):
+        """Write the member row of session_id (fields: LOCAL_MEMBER_FIELDS, channel among them) unless the channel is not
+        there ("no-channel"), the session is bound in a hub channel, whatever its state there ("hub"), or is in another
+        local channel ("other-channel"). None when it was written."""
+        def refuse():
+            if self.local_channel(fields["channel"]) is None:
+                return "no-channel"
+            if any(b["session_id"] == session_id for b in self.bindings()):
+                return "hub"
+            m = self.local_member(session_id)
+            return "other-channel" if m is not None and m["channel"] != fields["channel"] else None
+        return self._exclusive(refuse, lambda: self._local_put(session_id, fields), _after_select, _immediate)
 
     def unbind(self, channel, session_id):
         with self._lock:
@@ -218,17 +264,19 @@ class RemoteStore:
 
     def local_put_member(self, session_id, **fields):
         """Write (insert or replace) the member row of session_id; fields are LOCAL_MEMBER_FIELDS."""
+        with self._lock:
+            self._local_put(session_id, fields)
+            self.db.commit()
+
+    def _local_put(self, session_id, fields):
         bad = set(fields) - set(LOCAL_MEMBER_FIELDS)
         if bad:
             raise ValueError(f"not a member field: {sorted(bad)}")
-        with self._lock:
-            old = self.local_member(session_id) or {}
-            row = {**{k: old.get(k) for k in LOCAL_MEMBER_FIELDS}, **fields}
-            row.setdefault("paused", 0)
-            row["paused"] = int(row["paused"] or 0)
-            self.db.execute("INSERT OR REPLACE INTO local_members VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                            (session_id, *(row[k] for k in LOCAL_MEMBER_FIELDS)))
-            self.db.commit()
+        old = self.local_member(session_id) or {}
+        row = {**{k: old.get(k) for k in LOCAL_MEMBER_FIELDS}, **fields}
+        row["paused"] = int(row.get("paused") or 0)
+        self.db.execute("INSERT OR REPLACE INTO local_members VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (session_id, *(row[k] for k in LOCAL_MEMBER_FIELDS)))
 
     def local_del_member(self, session_id):
         with self._lock:
@@ -239,6 +287,26 @@ class RemoteStore:
     def local_channel(self, name):
         row = self.db.execute("SELECT * FROM local_channels WHERE name=?", (name,)).fetchone()
         return dict(row) if row else None
+
+    def local_channels(self):
+        return [dict(r) for r in self.db.execute("SELECT * FROM local_channels ORDER BY name")]
+
+    def local_del_channel(self, name):
+        """The channel and all its member rows go (one transaction)."""
+        with self._lock:
+            self.db.execute("DELETE FROM local_members WHERE channel=?", (name,))
+            n = self.db.execute("DELETE FROM local_channels WHERE name=?", (name,)).rowcount
+            self.db.commit()
+            return n > 0
+
+    def local_pause_channel(self, name, paused, at):
+        """Set the channel flag and, when pausing, every member of it paused, in one transaction."""
+        with self._lock:
+            self.db.execute("UPDATE local_channels SET paused=?, paused_at=? WHERE name=?", (int(bool(paused)), at, name))
+            if paused:
+                self.db.execute("UPDATE local_members SET paused=1, paused_why='channel-paused', paused_at=? WHERE channel=?",
+                                (at, name))
+            self.db.commit()
 
     def local_put_channel(self, name, paused=0, paused_at=None):
         with self._lock:

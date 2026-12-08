@@ -86,6 +86,13 @@ def build_parser():
     ch.add_argument("session", nargs="?", help="session 名稱")
     ch.add_argument("--as", dest="public", help="join：別人看到的名字（預設 session 名稱）")
     ch.add_argument("--primary", action="store_true", help="join：別人只寫 @你 時送到這個 session")
+    lc = sub.add_parser("local-channel", usage="sampan local-channel create <頻道> | list | join <頻道> <session> [--resume] | "
+                        "leave <頻道> <session> | remove <頻道> [session] | pause <頻道> [session] | resume <頻道>",
+                        help="本機頻道：這台機器上的 session 互傳，不用逐則核准（create、join、resume 要你本人在終端機）")
+    lc.add_argument("action", choices=("create", "list", "join", "leave", "remove", "pause", "resume"))
+    lc.add_argument("name", nargs="?", help="頻道名稱")
+    lc.add_argument("session", nargs="?", help="session 名稱")
+    lc.add_argument("--resume", action="store_true", help="join：恢復暫停的成員（重新同意；排隊中的訊息預設丟棄）")
     hb = sub.add_parser("hub", help="hub：這台機器發布 session（publish）、看對方（peers）；hub 主機上 serve、machines、approve、revoke")
     hb.add_argument("action", choices=("publish", "unpublish", "peers", "status", "serve", "machines", "people", "approve", "revoke", "audit", "install", "channel"))
     hb.add_argument("name", nargs="?", help="session 名稱（publish、unpublish）、機器（approve、revoke：#ref、owner/名稱或名稱），或 people 的 approve／revoke")
@@ -229,6 +236,9 @@ def build_parser():
         if verb == "install":
             mi.add_argument("--allow-channel", action="store_true",
                             help="不問，直接允許 channel_list、channel_send（agent 不用每次按允許就能把內容傳給頻道裡的其他人）")
+            mi.add_argument("--allow-local-channel", action="store_true",
+                            help="不問，直接在 --profile 指定的 Claude profile 的 settings.json 允許 local_channel_list、local_channel_send"
+                                 "（必須帶 --profile：本機頻道逐 profile 同意，不能一次套全部）")
             mi.add_argument("--allow-inbox", action="store_true",
                             help="不問，直接在各 Claude profile 的 settings.json 允許 inbox_take、reply（取信和回覆不用每次按允許）")
     sub.add_parser("status", help="登記表與實際狀態的差異、最後活動、context 用量")
@@ -437,6 +447,62 @@ def _cmd_channel(cfg, run, args):
         return channelcmd.cmd_leave(cfg, out, args.name, args.session)
     return channelcmd.cmd_join(cfg, run, out, input, args.name, args.session, public=args.public, primary=args.primary,
                                stdin_tty=bool(sys.stdin and sys.stdin.isatty()))
+
+
+LOCAL_CHANNEL_QUESTION = "（本機頻道）讓 profile {name} 的 agent 不用每次按允許，就能收發本機頻道的訊息？(y/N): "
+LOCAL_CHANNEL_NEEDS_PROFILE = "--allow-local-channel 必須帶 --profile（本機頻道逐 profile 同意，不能一次套全部）"
+
+
+def _want_local_channel_allow(cfg, args, *, isatty=None, ask=input):
+    """The Claude profiles whose user says yes to the local channel tools: each profile asked by itself (never one yes for
+    all), or the ones --profile names with --allow-local-channel. No terminal, or a dry run, means none."""
+    names = [p.name for p in cfg.profiles.values() if not args.profile or p.name in args.profile]
+    if args.allow_local_channel:
+        return names
+    tty = isatty() if isatty is not None else bool(sys.stdin and sys.stdin.isatty())
+    if args.dry_run or not tty:
+        return []
+    yes = []
+    for name in names:
+        try:
+            answer = ask(LOCAL_CHANNEL_QUESTION.format(name=name))
+        except EOFError:
+            answer = ""
+        if (answer or "").strip().lower() == "y":
+            yes.append(name)
+    return yes
+
+
+def _cmd_local_channel(cfg, run, args):
+    """sampan local-channel: create, join and resume are the user's alone (a terminal, and not an agent through its
+    shell); list, leave, remove and pause only read or narrow."""
+    import os
+
+    from . import localcmd
+    from .send import command_caller
+    tty = bool(sys.stdin and sys.stdin.isatty())
+    if args.action == "list":
+        return localcmd.cmd_list(cfg, out)
+    need_session = args.action in ("join", "leave")
+    if not args.name or (need_session and not args.session):
+        out("❌ 用法：sampan local-channel " + {"create": "create <頻道>", "join": "join <頻道> <session> [--resume]",
+                                              "leave": "leave <頻道> <session>", "remove": "remove <頻道> [session]",
+                                              "pause": "pause <頻道> [session]", "resume": "resume <頻道>"}[args.action])
+        return 2
+    if args.action in ("create", "join", "resume") and cfg.mcp_confirm and tty and _agent_refused(
+            cfg, command_caller(cfg, run, os.getpid()), out):
+        return 2
+    if args.action == "create":
+        return localcmd.cmd_create(cfg, out, args.name, stdin_tty=tty)
+    if args.action == "join":
+        return localcmd.cmd_join(cfg, run, out, input, args.name, args.session, stdin_tty=tty, resume=args.resume)
+    if args.action == "resume":
+        return localcmd.cmd_resume(cfg, out, args.name, stdin_tty=tty)
+    if args.action == "leave":
+        return localcmd.cmd_leave(cfg, out, args.name, args.session)
+    if args.action == "remove":
+        return localcmd.cmd_remove(cfg, out, args.name, args.session)
+    return localcmd.cmd_pause(cfg, out, args.name, args.session)
 
 
 def _shows_upgrade_notice(args):
@@ -1021,14 +1087,18 @@ def _dispatch(cfg, args):
         from .runner import run
         if args.action == "install":
             # looked up only when consent could be given at all: the flag, or a terminal that would be asked
-            could = args.allow_channel or (not args.dry_run and bool(sys.stdin and sys.stdin.isatty()))
+            could = args.allow_channel or args.allow_local_channel or (not args.dry_run and bool(sys.stdin and sys.stdin.isatty()))
             person = could and _channel_consent_by_a_person(cfg, run)
-            if args.allow_channel and not person:
+            if (args.allow_channel or args.allow_local_channel) and not person:
                 out("❌ " + CHANNEL_AGENT_REFUSED)
                 return 2
+            if args.allow_local_channel and not args.profile:
+                out("❌ " + LOCAL_CHANNEL_NEEDS_PROFILE)
+                return 2
+            local = person and _want_local_channel_allow(cfg, args) or []
             allow = _want_inbox_allow(args.allow_inbox, dry_run=args.dry_run)
             return mcp_install.install(cfg, run, out, sampan_path=current_sampan(), dry_run=args.dry_run, profiles=args.profile,
-                                       allow_inbox=allow,
+                                       allow_inbox=allow, allow_local_channel=local,
                                        allow_channel=person and _want_channel_allow(args.allow_channel, dry_run=args.dry_run))
         return mcp_install.uninstall(cfg, run, out, dry_run=args.dry_run, profiles=args.profile)
     if cmd == "mcp":
@@ -1094,6 +1164,8 @@ def _dispatch(cfg, args):
         return _cmd_rc(cfg, run, args)
     if cmd == "channel":
         return _cmd_channel(cfg, run, args)
+    if cmd == "local-channel":
+        return _cmd_local_channel(cfg, run, args)
     if cmd in ("connect", "hub"):
         return _cmd_hub(cfg, run, args)
     if cmd == "model":
