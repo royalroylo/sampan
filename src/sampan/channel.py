@@ -222,11 +222,13 @@ def fail(d, code, now):
     d.state, d.status, d.reason, d.done_at, d.reply = "failed", "failed", code, _iso(now), None
 
 
-def drop_queued(cfg, now, *, channel=None, session_id=None, sender=None, code="not-joined", store=None, ended=False):
+def drop_queued(cfg, now, *, channel=None, session_id=None, sender=None, code="not-joined", store=None, ended=False,
+                envelope=None):
     """What still waits, of this channel and session (None: of all): received messages not yet taken fail, and our own
     that have not reached the other machine are taken back. sender: only what that member sent us.
     ended: a membership is over (not a mere leave). What was already taken is closed too, so no words of it leave even
-    after joining again, and our own still unanswered fail: the hub takes no reply for them."""
+    after joining again (the sender gets a failure without text), and our own still unanswered fail: the hub takes no
+    reply for them. envelope: only the received message of that envelope."""
     with opened(cfg, store) as s:
         withdraw = []
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
@@ -235,6 +237,8 @@ def drop_queued(cfg, now, *, channel=None, session_id=None, sender=None, code="n
             for d in items:
                 r = info(d)
                 if r is None or (channel is not None and r["channel"] != channel):
+                    continue
+                if envelope is not None and (r.get("role") != "in" or r.get("id") != envelope):
                     continue
                 finished = d.state in dispatch.FINISHED
                 if r.get("role") == "in":
@@ -245,7 +249,7 @@ def drop_queued(cfg, now, *, channel=None, session_id=None, sender=None, code="n
                             doorbell.drop_from_ring(items.conn, d.to_id, d.id)
                         fail(d, code, now)
                     elif ended and not r.get("reply_sent"):
-                        r.update(reply_sent=True, sent_receipt=True, code=code)  # nothing more is owed or sent
+                        r.update(closed=True, sent_receipt=True, code=code)  # only that it failed is still owed (pump_one)
                     continue
                 if finished or sender is not None or (session_id is not None and r.get("from_session_id") != session_id):
                     continue

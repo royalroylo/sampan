@@ -340,6 +340,23 @@ class RemovedWhileTakenTest(Case):
             pass
         self.assert_no_words_arrive(sent, d)
 
+    def test_queued_from_a_sender_who_was_out_for_a_moment_never_goes_in(self):
+        sent = self.p.message("old words")
+        d = self.received()
+        self.again(self.a)  # bob's list shows alice before and after
+        self.assertNotIn("old words", self.b.take())
+        self.assertEqual((self.b.get(d.id).state, self.b.get(d.id).reason), ("failed", "not-joined"))
+        self.assertEqual(self.a.get(sent.id).state, "failed")
+
+    def test_signing_out_with_one_in_hand_tells_the_sender_at_once(self):
+        sent, d = self.taken()
+        channel.forget_all(self.b.cfg, self.clock(), store=self.b.store)
+        with self.assertRaises(inbox.InboxError):
+            self.b.reply(d.id, "after signing out")
+        self.p.settle()
+        mine = self.a.get(sent.id)
+        self.assertEqual((mine.state, mine.reason, mine.reply), ("failed", "not-joined", None))
+
     def test_the_sender_seen_gone_closes_what_the_receiver_holds(self):
         sent, d = self.taken()
         self.p.hub.channel_remove("team", "alice")

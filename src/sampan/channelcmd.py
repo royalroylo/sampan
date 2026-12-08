@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from . import actionlog, channel, dispatch, heartbeat, procs, remote, send
 from . import hubproto as hp
-from .connect import BINDINGS_CHANGED
+from .connect import BINDINGS_CHANGED, BINDINGS_HEARD
 from .status import State, status_rows_light
 
 AGREE = ("yes", "同意")
@@ -89,15 +89,15 @@ def cmd_join(cfg, run, out, ask, name, session, *, public=None, primary=False, s
         if (answer or "").strip().lower() not in AGREE:
             out("沒有接上")
             return 1
-        before = store.get(channel.CACHE)
         store.bind(name, found.id, shown, handle, hp.iso(now_fn()) if primary else "", seat=entry["seat"])
-        store.put(BINDINGS_CHANGED, hp.iso(now_fn()) + " " + hp.new_id())
+        change = hp.iso(now_fn()) + " " + hp.new_id()
+        store.put(BINDINGS_CHANGED, change)
         out("等 hub 確認…")
-        confirmed = _confirmed(store, before, name, found.id, entry["seat"], sleep)
+        confirmed = _confirmed(store, change, name, found.id, entry["seat"], sleep)
     finally:
         store.close()
     if confirmed is False:
-        return _refuse(out, f"沒接上：{name} 的成員資格剛變動過（被移除或重新加入）。再執行一次 sampan channel join")
+        return _refuse(out, f"沒接上：這次接上被取消了（{name} 的成員資格或這台機器的登記剛變動過）。再執行一次 sampan channel join")
     actionlog.append(cfg, "channel", [f"{found.tmux} 接上頻道 {name}（公開名 {shown}{'' if confirmed else '，hub 未確認'}）"])
     if confirmed is None:
         out(f"⚠ 已記在這台機器，但 hub 還沒確認，成員目前不一定送得到。看 sampan connect 有沒有在跑、{shown} 是否被你另一台"
@@ -107,17 +107,18 @@ def cmd_join(cfg, run, out, ask, name, session, *, public=None, primary=False, s
     return 0
 
 
-def _confirmed(store, before, name, session_id, seat, sleep):
-    """True once a channel list newer than `before` has the session as joined; False when the join was dropped meanwhile;
-    None when the hub has not said within CONFIRM_S."""
+def _confirmed(store, change, name, session_id, seat, sleep):
+    """Wait for a channel list asked for after the hub heard of this join (`change`): True when it has the session as
+    joined; False when the join was dropped meanwhile; None when it was not taken, or the hub has not said in CONFIRM_S."""
     for _ in range(CONFIRM_S):
         sleep(1)
+        heard = store.get(BINDINGS_HEARD) == change  # read before the binding: the list is saved before this is
         if channel.binding_of(store, name, session_id) is None:
             return False
-        data = store.get(channel.CACHE)
-        if data != before and any(c["name"] == name and c.get("seat") == seat and session_id in c["bound"]
-                                  for c in (data or {}).get("items") or ()):
-            return True
+        if heard:
+            taken = any(c["name"] == name and c.get("seat") == seat and session_id in c["bound"]
+                        for c in (store.get(channel.CACHE) or {}).get("items") or ())
+            return True if taken else None
     return None
 
 

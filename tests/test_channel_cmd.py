@@ -70,6 +70,16 @@ class JoinTest(Case):
         self.assertIn("還沒確認", self.text())
         self.assertEqual((sum(waited), len(self.b.store.bindings())), (channelcmd.CONFIRM_S, 1))
 
+    def test_a_list_fetched_before_the_hub_heard_of_this_join_does_not_count(self):
+        self.assertEqual(self.join(), 0, self.text())
+
+        def list_only(seconds):
+            self.p.clock.advance(seconds=seconds)
+            self.b.conn._refresh_peers({})
+        self.said.clear()
+        self.assertEqual(self.join(sleep=list_only), 1, self.text())
+        self.assertNotIn("✔", self.text())
+
     def test_shows_the_risks_and_joins_on_yes_alone(self):
         self.assertEqual(self.join(answer="y"), 1)
         self.assertEqual(self.b.store.bindings(), [])

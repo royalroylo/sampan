@@ -911,6 +911,10 @@ class HubCore(PeopleMixin, ChannelMixin):
             self.db.execute("UPDATE envelopes SET state='rejected', reason='machine-revoked', body=NULL WHERE id=?", (e["id"],))
             if e["kind"] == "message":
                 self._hub_receipt(e, "rejected", "machine-revoked", now)
+        if self.version >= 3:  # channel messages it sent that may be stored over there already
+            for e in self.db.execute("SELECT * FROM envelopes WHERE from_machine=? AND state='delivered' AND kind='message'"
+                                     " AND channel IS NOT NULL", (r["machine_id"],)).fetchall():
+                self._channel_withdrawn(e, now)
         # what it sent and nobody has taken yet goes too (a stolen machine's queued messages must not arrive later)
         self.db.execute("UPDATE envelopes SET state='rejected', reason='sender-revoked', body=NULL WHERE from_machine=? AND state IN ('queued','delivered')",
                         (r["machine_id"],))

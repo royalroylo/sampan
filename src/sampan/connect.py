@@ -17,6 +17,7 @@ SLOW = ("mailbox-full", "rate-limited")  # and not too soon
 HUB_PHASES = ("taken", "rejected", "expired")  # receipts the hub may send without an owner signature
 SLOW_FLOOR = 30
 HELLO_EVERY = 60  # seconds between two hellos (they carry what the machine publishes and its busy/idle)
+BINDINGS_HEARD = "bindings_heard"  # the BINDINGS_CHANGED value the channel list we hold was asked after
 BINDINGS_CHANGED = "bindings_changed"  # remote.db state: set by `sampan channel join / leave`, so the hub hears at once
 KEY_FILE = "owner.key"
 KEY_KID = "k1"
@@ -108,6 +109,7 @@ class Connector:
         self.machine_id, self.machine_name, self.version = machine_id, machine_name, version
         self.keys, self.kid, self.clock = keys, kid, clock
         self._bindings_seen = store.get(BINDINGS_CHANGED, "")
+        self._bindings_said = ""  # what BINDINGS_CHANGED was when the last hello was put together
         self.key_path, self._use_cache, self._key_problem = key_path, {}, None
         self._key_sig = self._key_file_sig()
         self.state = store.get("machine_state", "unknown")  # one of STATES
@@ -198,6 +200,7 @@ class Connector:
 
     def hello(self):
         """Register or refresh this machine at the hub. The state it comes back with decides what else happens."""
+        self._bindings_said = self.store.get(BINDINGS_CHANGED, "")  # before the bindings are read
         payload = {"machine_id": self.machine_id, "name": self.machine_name, "version": self.version,
                    "proto_min": hp.PROTO_MIN, "proto_max": hp.PROTO, "published": self.hooks.published_status(),
                    "features": [hp.CHANNEL_FEATURE], "bindings": self.hooks.bindings(),
@@ -501,6 +504,7 @@ class Connector:
             self.store.peers_set(data.get("peers") or [])
             if isinstance(data.get("channels"), list):  # a hub from before channels sends none: keep what we have
                 self.hooks.directory(data["channels"], self.store.get("handle", ""))
+                self.store.put(BINDINGS_HEARD, self._bindings_said)
         except (TransportError, hp.ProtoError) as e:
             out["peers_error"] = str(e)
 

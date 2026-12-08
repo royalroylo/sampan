@@ -25,10 +25,11 @@ class ChannelMixin:
     def _member(self, channel, sub_key):
         return self.db.execute("SELECT 1 FROM channel_members WHERE channel=? AND sub_key=?", (channel, sub_key)).fetchone() is not None
 
-    def _seat(self, channel, sub_key):
-        """Which membership this is (None: not a member). Only ever told to the member."""
-        row = self.db.execute("SELECT seat FROM channel_members WHERE channel=? AND sub_key=?", (channel, sub_key)).fetchone()
-        return None if row is None else row["seat"]
+    def _seat(self, channel, m):
+        """Which membership, on which registration of this machine (None: not a member): both a removal and a revoke make
+        what was joined before count no more. Only ever told to that machine."""
+        row = self.db.execute("SELECT seat FROM channel_members WHERE channel=? AND sub_key=?", (channel, m["person_sub_key"])).fetchone()
+        return None if row is None else f"{row['seat']}.{m['ref']}"
 
     def _members(self, channel):
         """The active members, by handle."""
@@ -125,7 +126,7 @@ class ChannelMixin:
             if not (hp.channel_name_ok(channel) and hp.valid_machine_id(sid) and hp.channel_name_ok(public)):
                 continue
             key = (channel, sid)
-            seat = self._seat(channel, person["sub_key"])
+            seat = self._seat(channel, m)
             if key in kept or seat is None or b.get("seat") != seat:  # joined before a removal, or by another account
                 continue
             if self.db.execute("SELECT 1 FROM channel_bindings WHERE channel=? AND sub_key=? AND public=?",
@@ -190,7 +191,7 @@ class ChannelMixin:
             bound = [r["session_id"] for r in self.db.execute(
                 "SELECT session_id FROM channel_bindings WHERE channel=? AND machine_id=? ORDER BY session_id", (c["name"], me["machine_id"]))]
             out.append({"name": c["name"], "paused": bool(c["paused"]), "charter": c["charter"], "members": members, "bound": bound,
-                        "seat": self._seat(c["name"], me["person_sub_key"])})
+                        "seat": self._seat(c["name"], me)})
         return out
 
     @atomic
@@ -320,16 +321,32 @@ class ChannelMixin:
 
     # ---------- leaving ----------
 
+    def _channel_withdrawn(self, orig, now):
+        """Tell the machine that was handed a message that it no longer stands: its sender is out. The sender may be back
+        before that machine's next channel list, so the list alone would not say."""
+        self.db.execute(
+            "INSERT INTO envelopes(id,kind,from_name,from_session,owner,to_machine,to_session,created,expires,state,body,body_len,"
+            "phase,ref,reason,stamped_at,hub,channel,sender_person,sender_public,to_person,to_public,sender_owner)"
+            " VALUES(?,'receipt','hub','',?,?,?,?,?,'queued','',0,'rejected',?,'not-joined',?,1,?,?,?,?,?,?)",
+            (hp.new_id(), orig["owner"], orig["to_machine"], orig["to_session"], self._t(now), self._t(now + hp.EXPIRY_PERSON),
+             orig["id"], self._t(now), orig["channel"], orig["sender_person"], orig["sender_public"], orig["to_person"],
+             orig["to_public"], orig["sender_owner"]))
+        self._cond.notify_all()
+
     def _close_taken(self, where, args, tell, now):
         """Messages already handed over (state taken) take no reply or receipt any more, not even after the same person or
-        machine is back. A sender `tell` picks, who has no reply in hand, is told. The caller commits."""
+        machine is back. Where `tell` says the sender stays, they are told unless they have the reply in hand (one still on
+        its way is dropped, and their machine ignores the word about a message it already finished); otherwise the receiving
+        machine is. The caller commits."""
         taken = self.db.execute(f"SELECT * FROM envelopes WHERE channel IS NOT NULL AND kind='message' AND state='taken' AND {where}",
                                 args).fetchall()
         for e in taken:
             self.db.execute("UPDATE envelopes SET state='rejected', reason='not-joined', body=NULL WHERE id=?", (e["id"],))
             answered = self.db.execute("SELECT 1 FROM envelopes WHERE channel IS NOT NULL AND kind='reply' AND in_reply_to=?"
                                        " AND state='taken'", (e["id"],)).fetchone()
-            if answered is None and tell(e):
+            if not tell(e):
+                self._channel_withdrawn(e, now)
+            elif answered is None:
                 self._channel_receipt(e, "rejected", "not-joined", now)
 
     def _channel_drop(self, person, channel=None):
@@ -346,7 +363,10 @@ class ChannelMixin:
                                   f" AND state IN ('queued','delivered'){where}", (handle, handle, *args)).fetchall()
         for e in waiting:
             self.db.execute("UPDATE envelopes SET state='rejected', reason='not-joined', body=NULL WHERE id=?", (e["id"],))
-            if e["kind"] == "message" and not e["hub"] and e["sender_person"] != handle:
-                self._hub_receipt(e, "rejected", "not-joined", now)
+            if e["kind"] == "message" and not e["hub"]:
+                if e["sender_person"] != handle:
+                    self._hub_receipt(e, "rejected", "not-joined", now)
+                elif e["state"] == "delivered":  # it may be stored there already
+                    self._channel_withdrawn(e, now)
         self._close_taken(f"(to_person=? OR sender_person=?){where}", (handle, handle, *args),
                           lambda e: e["sender_person"] != handle, now)

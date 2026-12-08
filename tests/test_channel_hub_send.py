@@ -4,7 +4,7 @@ import unittest
 from datetime import timedelta, timezone
 
 from sampan import hubproto as hp
-from tests.channel_helpers import binding, channel_hub, fetch, hello, message, receipt, reply, send
+from tests.channel_helpers import binding, channel_hub, fetch, hello, message, receipt, reply, seats, send
 from tests.hub_person import Device, enroll
 
 ALLOWED = {"v", "id", "kind", "to", "channel", "from", "in_reply_to", "ref", "created", "expires", "body", "body_len", "stamp",
@@ -173,13 +173,14 @@ class PauseRemoveTest(Case):
         (told,) = fetch(self.hub, self.alice)
         self.assertEqual((told["phase"], told["reason"], told["ref"]), ("rejected", "not-joined", env["id"]))
 
-    def test_removing_the_sender_drops_without_a_word_and_replies_are_refused(self):
+    def test_removing_the_sender_drops_what_waits_and_replies_are_refused(self):
         sent, _ = self.deliver()
         self.ack(self.bob, sent)
         second = message(self.clock)
         send(self.hub, self.alice, second)
         self.hub.channel_remove("team", "alice")
-        self.assertEqual(fetch(self.hub, self.bob), [])
+        # only that the one already handed over no longer stands; the one still waiting is never delivered
+        self.assertEqual([(e["kind"], e["ref"], e["body"]) for e in fetch(self.hub, self.bob)], [("receipt", sent["id"], "")])
         self.assertEqual(fetch(self.hub, self.alice), [])
         self.assertEqual(refused(self.hub, self.bob, reply(self.clock, sent["id"]))[0], "unknown-target")
 
@@ -225,6 +226,24 @@ class PauseRemoveTest(Case):
         self.hub.channel_remove("team", "bob")
         self.assertEqual(fetch(self.hub, self.alice), [])
 
+    def test_the_receiver_is_told_when_the_sender_of_what_it_holds_is_out(self):
+        def removed():
+            self.again("alice")
+
+        def revoked():
+            self.hub.revoke(f"#{next(m['ref'] for m in self.hub.machines() if m['machine_id'] == self.alice.machine_id)}")
+        for gone in (removed, revoked):
+            for acked in (True, False):
+                with self.subTest(gone=gone.__name__, acked=acked):
+                    self.setUp()
+                    sent, _ = self.deliver()
+                    if acked:
+                        self.ack(self.bob, sent)
+                    gone()
+                    told = [(e["ref"], e["phase"], e["reason"], e["from"]["person"], e["stamp"]["hub"])
+                            for e in fetch(self.hub, self.bob)]
+                    self.assertEqual(told, [(sent["id"], "rejected", "not-joined", "alice", True)])
+
     def test_a_revoked_machine_signing_in_again_answers_nothing_from_before(self):
         for who in ("bob", "alice"):  # the receiving machine, then the sending one
             with self.subTest(revoked=who):
@@ -232,11 +251,16 @@ class PauseRemoveTest(Case):
                 sent, _ = self.deliver()
                 self.ack(self.bob, sent)
                 device = getattr(self, who)
+                old = seats(self.hub, device)["team"]
                 self.hub.revoke(f"#{next(m['ref'] for m in self.hub.machines() if m['machine_id'] == device.machine_id)}")
                 device.hello(self.hub)  # the same machine id, a new registration
                 ref = next(m["ref"] for m in self.hub.machines() if m["machine_id"] == device.machine_id)
                 self.hub.approve(f"#{ref}", code=device.code())
-                hello(self.hub, device, [binding("sid-b", "api") if who == "bob" else binding("sid-a", "web")])
+                entry = binding("sid-b", "api") if who == "bob" else binding("sid-a", "web")
+                hello(self.hub, device, [dict(entry, seat=old)])  # it did not hear it was revoked
+                self.assertEqual([c["bound"] for c in self.hub.directory(device.who())["channels"]], [[]])
+                self.assertNotEqual(seats(self.hub, device)["team"], old)
+                hello(self.hub, device, [entry])
                 self.assertEqual(refused(self.hub, self.bob, reply(self.clock, sent["id"]))[0], "unknown-target")
 
     def test_reasons_are_codes(self):

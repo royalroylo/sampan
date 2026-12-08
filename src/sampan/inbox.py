@@ -131,7 +131,7 @@ def _channel_reply_problem(cfg, run, d, text, row, now):
         return f"回覆超過 {hp.MAX_BODY:,} 字（頻道上限）"
     if bad := hp.unsafe_char(hp.clean_newlines(text)):
         return f"回覆含不能傳給對方的控制字元（{bad}）"
-    if r.get("reply_sent"):
+    if r.get("reply_sent") or r.get("closed"):
         return "這則已經結束，回覆送不回對方了（要說的話用 channel_send 再送一則）"
     with channel.opened(cfg) as store:
         verdict = channel.membership(cfg, store, r["channel"], r.get("person"), d.to_id, now)

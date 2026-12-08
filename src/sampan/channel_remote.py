@@ -169,7 +169,10 @@ def apply_receipt(cfg, env, now):
         elif phase in ("rejected", "expired"):
             r["phase"] = "failed"
             channel.fail(d, "expired" if phase == "expired" else hp.reason_code(env.get("reason")), now)
-    remote._update(cfg, env.get("ref"), remote.OUT, change)
+    ours = remote._update(cfg, env.get("ref"), remote.OUT, change)
+    if not ours and env.get("phase") == "rejected" and (env.get("stamp") or {}).get("hub"):
+        # about one we received: its sender is out of the channel, so it goes no further and nothing of it goes back
+        channel.drop_queued(cfg, now, channel=env.get("channel"), sender=env["from"]["person"], envelope=env.get("ref"), ended=True)
 
 
 def apply_reply(cfg, env, now):
@@ -202,8 +205,9 @@ def pump_one(cfg, store, did, now):
             store.outbox_add(hp.new_channel_envelope("receipt", r["channel"], now=now, ref=r["id"], phase="sent"), "")
             r["sent_receipt"] = True
             queued += 1
-        if d.state in dispatch.FINISHED and not r.get("reply_sent"):
-            joined = cfg.mcp_confirm and channel.binding_of(store, r["channel"], d.to_id) is not None
+        closed = bool(r.get("closed"))  # a membership ended: whatever was written does not leave
+        if (d.state in dispatch.FINISHED or closed) and not r.get("reply_sent"):
+            joined = not closed and cfg.mcp_confirm and channel.binding_of(store, r["channel"], d.to_id) is not None
             part = deliveries.latest_part(items.conn, d.id) if joined and d.state == "done" else None
             if part is not None and part["how"] == "tool" and part["text"]:
                 env = hp.new_channel_envelope("reply", r["channel"], now=now, in_reply_to=r["id"], status="done",
