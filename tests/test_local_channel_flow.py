@@ -149,16 +149,26 @@ class SendTest(FlowBase):
         self.assertEqual(self.dispatches(), [])
         self.send_tool()  # the one that did is let through
 
-    def test_a_same_name_new_claude_can_neither_send_nor_be_sent_to(self):
-        """The new claude is another process with another conversation; its own MCP writes a heartbeat as the member's
-        session id (that is what the registry says). The record says who consented."""
+    def change(self, session_id, sid, *, live=True):
+        """Another claude under this session's name: another MCP process, another conversation."""
         with dispatch.transaction(self.cfg.state_dir) as items:
-            items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?", (os.getppid(), "new-a", ID_A))
-            items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?", (os.getppid(), "new-b", ID_B))
-        self.rows["a"] = dataclasses.replace(self.rows["a"], sid="new-a", sid_live=True)
-        self.rows["b"] = dataclasses.replace(self.rows["b"], sid="new-b", sid_live=True)
-        self.assertIn("other", self.refused())  # sending from the new claude
-        did = self.local()  # something already waiting for the member that was
+            items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?", (os.getppid(), sid, session_id))
+        key = "a" if session_id == ID_A else "b"
+        self.rows[key] = dataclasses.replace(self.rows[key], sid=sid, sid_live=live)
+
+    def test_a_same_name_new_claude_cannot_send(self):
+        """Only the sender is the new one; the receiver is as it consented: the refusal is about the sender."""
+        self.change(ID_A, "new-a")
+        self.assertIn(channel_local.REASON_IDENTITY, self.refused())
+        self.assertEqual(self.dispatches(), [])
+
+    def test_a_same_name_new_claude_cannot_be_sent_to(self):
+        self.change(ID_B, "new-b")
+        self.assertIn(channel_local.REASON_IDENTITY, self.refused())
+
+    def test_what_already_waits_for_a_member_that_was_is_not_delivered_to_the_new_one(self):
+        did = self.local()
+        self.change(ID_B, "new-b")
         got = self.advance(runner(), did, later(1))
         self.assertEqual((got.state, got.status), ("queued", ""))  # not rung, not delivered
         self.assertEqual(self.rings(), [])

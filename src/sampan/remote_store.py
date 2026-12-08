@@ -310,8 +310,11 @@ class RemoteStore:
         with self._lock:
             self.db.execute("UPDATE local_channels SET paused=?, paused_at=? WHERE name=?", (int(bool(paused)), at, name))
             if paused:
-                self.db.execute("UPDATE local_members SET paused=1, paused_why='channel-paused', paused_at=? WHERE channel=?",
-                                (at, name))
+                # a member paused for safety (identity, profile, consent screen) keeps that reason
+                self.db.execute("UPDATE local_members SET paused_why=CASE WHEN paused=1 AND paused_why IN "
+                                "('identity-changed','profile-changed','reconsent') THEN paused_why ELSE 'channel-paused' END, "
+                                "paused=1, paused_at=CASE WHEN paused=1 AND paused_at IS NOT NULL THEN paused_at ELSE ? END "
+                                "WHERE channel=?", (at, name))
             self.db.commit()
 
     def local_put_channel(self, name, paused=0, paused_at=None):

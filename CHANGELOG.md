@@ -25,7 +25,8 @@ Upgrading: local channels need **0.34 and a restart of the sessions that will jo
 ### Known limits
 - Consent is a guard against mistakes, not a boundary: any process of the same system account can write the state files.
 - `channel_remote.pump_one` (a hub reply on its way out) does not look at local membership; only records written by hand reach it.
-- A `/clear` can delay the conversation id in the heartbeat by up to about 30 seconds; sending and receiving wait as "not running" meanwhile.
+- A `/clear` can delay the conversation id in the heartbeat by up to about 30 seconds; sending and receiving wait as "not running" meanwhile. A restore into a new conversation between two heartbeats after a `/clear` pauses the member (it has to consent again).
+- `reply` does not compare the caller's nonce with the receiver's heartbeat (only sending does).
 - Not tried on real Claude Code sessions or on WSL; two profiles in Linux containers with a stand-in agent (`scripts/linux-smoke/local-channel.sh`).
 
 ## [0.33.0] - 2026-12-08

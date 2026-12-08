@@ -42,6 +42,8 @@ REASON_IDENTITY = "這個 session 的行程與對話都換了，要重新同意"
 REASON_BOTH = "同一個 session 同時在本機頻道和 hub 頻道，兩邊都停用"
 REASON_PAUSE_CHANNEL = "本機頻道暫停中"
 REASON_GONE = "已不在這個本機頻道"
+REASON_IDENTITY_UNSURE = "還在確認這個 session 的身分，稍後再試"
+REASON_SENDER_NO_MCP = "你這個 session 的 sampan MCP 不支援本機頻道（要升到 0.34、重開 session）"
 REASON_BAD_NONCE = "這個 MCP 不是這個 session 目前心跳的那一個"
 PAUSE_RECONSENT, PAUSE_PROFILE, PAUSE_IDENTITY, PAUSE_CHANNEL = "reconsent", "profile-changed", "identity-changed", "channel-paused"
 PAUSE_WHY = {PAUSE_RECONSENT: REASON_RECONSENT, PAUSE_PROFILE: REASON_PROFILE, PAUSE_IDENTITY: REASON_IDENTITY}
@@ -134,6 +136,11 @@ def _member_problem(cfg, store, reg, session_id, expect_membership, channel, now
 
 
 def pause_member(store, session_id, why, now=None):
+    """Pause a member. A pause sampan set itself for safety (identity, profile, consent screen) keeps its reason when a
+    person's pause comes on top of it: the member still has to consent again."""
+    old = store.local_member(session_id)
+    if old is not None and old["paused"] and old["paused_why"] in PAUSE_WHY and why not in PAUSE_WHY:
+        return
     store.local_put_member(session_id, paused=1, paused_why=why, paused_at=hp.iso(now or _utcnow()))
 
 
@@ -174,25 +181,29 @@ def verdict(cfg, run, d, row, now, *, store=None, conn=None, permission=None, ro
                     conversation = srow.sid if srow is not None else ""
                 start_of = (lambda pid: procs.start_time(pid, run)) if run is not None else procs.start_time
                 beat = heartbeat.valid(conn, session_id=sid, conversation=conversation, now=now, local=True, start_of=start_of)
-                if beat is None:
-                    return _wait("not-running", REASON_LOCAL_NO_MCP)
+                if beat is None:  # whose server is missing: the sender's own is not "the other's"
+                    return _wait("not-running", REASON_SENDER_NO_MCP if sid == d.from_id and not delivering
+                                 else REASON_LOCAL_NO_MCP)
                 if sid == d.from_id and sender_nonce is not None and beat["nonce"] != sender_nonce:
                     return _wait("not-running", REASON_BAD_NONCE)  # the server asking is not the one that wrote the heartbeat
-                if not _carried_on(s, sid, beat, srow):
-                    return _wait("other", REASON_IDENTITY)
+                if (why := _identity_problem(s, sid, beat, srow)) is not None:
+                    return _wait("other", why)
     return None
 
 
-def _carried_on(store, session_id, beat, srow):
-    """Whether this end is still the one that consented: its MCP process (pid and start time) is the recorded one, or its
+def _identity_problem(store, session_id, beat, srow):
+    """None when this end is still the one that consented: its MCP process (pid and start time) is the recorded one, or its
     conversation is, and that only when the running agent itself gave it (the registry's older value is no evidence).
-    Neither: not carried on (advance pauses the member when both are known to differ; until then nothing goes)."""
+    Otherwise why not: REASON_IDENTITY when both are known to differ (advance pauses the member for it), REASON_IDENTITY_UNSURE
+    when the conversation cannot be told yet. Either way nothing goes meanwhile."""
     m = store.local_member(session_id)
     if m is None:
-        return False
+        return REASON_NOT_MEMBER
     if (m["hb_pid"], m["hb_started"]) == (beat["pid"], beat["started"]):
-        return True
-    return bool(srow is not None and srow.sid_live and m["conversation"] == srow.sid)
+        return None
+    if srow is None or not srow.sid_live:
+        return REASON_IDENTITY_UNSURE
+    return None if m["conversation"] == srow.sid else REASON_IDENTITY
 
 
 gate = verdict  # the name the hub side calls its own (channel.gate)

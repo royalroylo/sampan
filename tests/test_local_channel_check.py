@@ -183,6 +183,7 @@ class IdentityAtCheckTest(CheckHelpers):
         self.store.local_put_member(ID_B, conversation=SID_B)  # the record says this conversation...
         self.new_claude(sid=SID_B, live=False)  # ...and the registry's older value says so too, but nobody live does
         self.assertEqual(self.codes(did), ("wait", "other"))
+        self.assertEqual(self.verdict(did).why, channel_local.REASON_IDENTITY_UNSURE)
         self.new_claude(sid=SID_B, live=True)  # the running agent itself says it: a continuation
         self.assertIsNone(self.verdict(did))
 
@@ -193,26 +194,73 @@ class IdentityAtCheckTest(CheckHelpers):
         self.new_claude(sid=SID_B, live=True)  # restore: a new process, the same conversation
         self.assertIsNone(self.verdict(did))
 
-    def test_the_sender_counts_when_sending(self):
-        did = self.local(sender=("b", ID_B), to=("a", ID_A))
+    def sending(self, *, a_live=True, a_sid="new-a", a_pid=None):
+        """A message from a to b, judged as a send (both ends count). Only a's heartbeat and conversation are changed; b is
+        exactly as it consented."""
+        did = self.local(sender=("a", ID_A), to=("b", ID_B))
         self.heartbeat(ID_A, SID_A)
-        row_a = self.rows["a"]
         with dispatch.transaction(self.cfg.state_dir) as items:
-            items.conn.execute("UPDATE inboxes SET pid=? WHERE session_id=?", (os.getppid(), ID_A))
-        self.rows["a"] = dataclasses.replace(row_a, sid_live=False)
-        d = self.row(did)
+            items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?",
+                               (os.getppid() if a_pid is None else a_pid, a_sid, ID_A))
+        self.rows["a"] = dataclasses.replace(self.rows["a"], sid=a_sid, sid_live=a_live)
+        return did
+
+    def test_only_the_sender_changed_stops_a_send_and_not_a_delivery(self):
+        did = self.sending()
+        v = self.verdict(did, delivering=False)
+        self.assertEqual((v.kind, v.code, v.why), ("wait", "other", channel_local.REASON_IDENTITY))
+        self.assertIsNone(self.verdict(did, delivering=True))  # once queued only the receiver's end is looked at
+
+    def test_the_sender_whose_conversation_cannot_be_told_yet_waits_with_its_own_words(self):
+        did = self.sending(a_live=False)
+        v = self.verdict(did, delivering=False)
+        self.assertEqual((v.kind, v.why), ("wait", channel_local.REASON_IDENTITY_UNSURE))
+        self.assertNotIn("都換了", v.why)  # nothing says it changed: it is not known yet
+
+    def test_only_the_receiver_changed_says_so_too(self):
+        did = self.local()
+        self.new_claude()
+        self.assertEqual(self.verdict(did, delivering=False).why, channel_local.REASON_IDENTITY)
+
+    def test_the_senders_own_missing_server_is_not_called_the_others(self):
+        did = self.local()  # a never wrote a heartbeat
+        v = self.verdict(did, delivering=False)
+        self.assertEqual(v.why, channel_local.REASON_SENDER_NO_MCP)
+        self.assertNotIn("對方", v.why)
         with dispatch.transaction(self.cfg.state_dir) as items:
-            v = channel_local.verdict(self.cfg, runner(), d, row_a, later(1), store=self.store, conn=items.conn,
-                                      rows=list(self.rows.values()), delivering=False)
-        self.assertEqual((v.kind, v.code), ("wait", "other"))
+            items.conn.execute("DELETE FROM inboxes WHERE session_id=?", (ID_B,))
+        self.assertEqual(self.verdict(did, delivering=True).why, channel_local.REASON_LOCAL_NO_MCP)  # b is "the other"
+
+
+class MemberPauseReasonTest(CheckHelpers):
+    """A pause a person sets must not wipe what sampan found out."""
+
+    def test_a_channel_pause_keeps_a_members_safety_reason_and_the_member_still_must_consent(self):
+        did = self.local(sender=("b", ID_B), to=("a", ID_A))  # b is the end looked at first
+        channel_local.pause_member(self.store, ID_B, channel_local.PAUSE_IDENTITY)
+        self.store.local_pause_channel("team", True, "t1")
+        self.assertEqual(self.store.local_member(ID_B)["paused_why"], channel_local.PAUSE_IDENTITY)
+        self.assertEqual(self.store.local_member(ID_A)["paused_why"], channel_local.PAUSE_CHANNEL)
+        self.store.local_put_channel("team", paused=0)  # the channel resumed: members are still paused
+        self.assertEqual(self.verdict(did).why, channel_local.REASON_IDENTITY)
+        self.assertEqual(self.store.local_member(ID_B)["paused"], 1)
+
+    def test_a_members_own_pause_does_not_overwrite_it_either(self):
+        for why in (channel_local.PAUSE_IDENTITY, channel_local.PAUSE_PROFILE, channel_local.PAUSE_RECONSENT):
+            channel_local.pause_member(self.store, ID_B, why)
+            channel_local.pause_member(self.store, ID_B, "paused")  # what `local-channel pause <channel> <session>` records
+            self.assertEqual(self.store.local_member(ID_B)["paused_why"], why)
+            self.store.local_put_member(ID_B, paused=0, paused_why=None)
+
+    def test_a_person_pause_on_a_running_member_is_recorded_and_safety_reasons_still_replace_it(self):
+        channel_local.pause_member(self.store, ID_B, "paused")
+        self.assertEqual(self.store.local_member(ID_B)["paused_why"], "paused")
+        channel_local.pause_member(self.store, ID_B, channel_local.PAUSE_PROFILE)
+        self.assertEqual(self.store.local_member(ID_B)["paused_why"], channel_local.PAUSE_PROFILE)
 
 
 class ReplyAfterAPauseTest(CheckHelpers):
     """An answer to a message already taken goes through a pause a person set; every other reason it would wait stops it."""
-
-    def problem(self, did):
-        return channel_local.reply_problem(self.cfg, runner(), self.row(did), "answer", self.rows["b"], later(1),
-                                           store=self.store, conn=None)
 
     def with_conn(self, did):
         with dispatch.transaction(self.cfg.state_dir) as items:
@@ -239,31 +287,31 @@ class ReplyAfterAPauseTest(CheckHelpers):
             self.assertEqual(self.with_conn(did), "完全略過權限")
         with dispatch.transaction(self.cfg.state_dir) as items:
             items.conn.execute("DELETE FROM inboxes WHERE session_id=?", (ID_B,))
-        self.assertIsNotNone(self.with_conn(did))  # no heartbeat of the receiver's server
+        self.assertEqual(self.with_conn(did), channel_local.REASON_LOCAL_NO_MCP)  # no heartbeat of the receiver's server
         self.heartbeat()
         with dispatch.transaction(self.cfg.state_dir) as items:
             items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?", (os.getppid(), "new-conv", ID_B))
         self.rows["b"] = dataclasses.replace(self.rows["b"], sid="new-conv", sid_live=True)
-        self.assertIsNotNone(self.with_conn(did))  # a changed identity
+        self.assertEqual(self.with_conn(did), channel_local.REASON_IDENTITY)  # a changed identity
 
     def test_a_pause_sampan_set_for_safety_does_not(self):
         for why in (channel_local.PAUSE_IDENTITY, channel_local.PAUSE_PROFILE, channel_local.PAUSE_RECONSENT):
             did = self.local()
             channel_local.pause_member(self.store, ID_B, why)
-            self.assertIsNotNone(self.with_conn(did), why)
+            self.assertEqual(self.with_conn(did), channel_local.PAUSE_WHY[why], why)
             self.store.local_put_member(ID_B, paused=0, paused_why=None)
 
     def test_an_unreadable_registry_does_not(self):
         did = self.local()
         self.cfg.registry_path.write_text("{ not json")
-        self.assertIsNotNone(self.with_conn(did))
+        self.assertEqual(self.with_conn(did), channel_local.REASON_REGISTRY)
 
     def test_a_changed_identity_does_not(self):
         did = self.local()
         with dispatch.transaction(self.cfg.state_dir) as items:
             items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?", (os.getppid(), "new-conv", ID_B))
         self.rows["b"] = dataclasses.replace(self.rows["b"], sid="new-conv", sid_live=True)
-        self.assertIsNotNone(self.with_conn(did))
+        self.assertEqual(self.with_conn(did), channel_local.REASON_IDENTITY)
 
 
 class AdvanceTest(LocalBase):
