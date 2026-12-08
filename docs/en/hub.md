@@ -338,6 +338,8 @@ sampan local-channel remove team [session]        # without a session: the whole
 
 **Pause and resume**: pausing a channel pauses all its members; queued messages wait, at most 48 hours. `resume` only lifts the channel's own pause, and **each member must `join --resume` (consent again)**; that screen lists the queued messages and by default **drops them all** (type `keep` to keep them).
 
+**Two shapes of `reason`**: while a message still waits, the `reason` in `dispatch_result` is a sentence in Chinese (for example that the other session is not running); once it has failed it is one of the fixed codes above, with `reason_text` beside it in Chinese. Nothing sent or stored changes.
+
 **Limits** (per sending session, per channel): 30 an hour, 100 in 24 hours; 200 per channel in 24 hours; 20 not yet taken by one receiving session. Over a limit it is refused as `channel-limit`. A message nobody handled in 48 hours fails as `expired`.
 
 Failure reasons are fixed codes (`not-running`, `not-joined`, `permission-mode`, `expired`, `other`, and for local channels `channel-limit`, `identity-changed`, `profile-changed`, `reconsent`, `channel-paused`); `reason_text` adds the Chinese wording.

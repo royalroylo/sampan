@@ -2,6 +2,7 @@
 the one reply, and what the sender gets from dispatch_result."""
 import dataclasses
 import io
+import os
 import sqlite3
 import unittest
 from unittest import mock
@@ -29,6 +30,7 @@ class FlowBase(LocalBase):
         s = mcp_server.Server(self.cfg, runner(), io.StringIO(), io.StringIO(), caller=caller, parent_agent=True,
                               status_fn=self.status_fn, now_fn=lambda: now)
         s.client_name = mcp_server.CLAUDE_CODE
+        s.nonce = f"n-{caller.id}"  # the heartbeat the base writes for a session is keyed by this nonce
         return s
 
     def send_tool(self, server=None, **kw):
@@ -139,6 +141,27 @@ class SendTest(FlowBase):
         write_rows(self.cfg.registry_path, [Row("a", "claude", "alice", SID_A, "/c", id=ID_A),
                                             Row("b", "codex", "alice", SID_B, "/c", id=ID_B)], "t", self.cfg.history_dir)
         self.assertIn("Claude", self.refused())
+
+    def test_a_server_that_is_not_the_one_whose_heartbeat_counts_is_refused(self):
+        s = self.server()
+        s.nonce = "another-instance"  # this MCP did not write the sender's heartbeat
+        self.assertIn("not-running", self.refused(server=s))
+        self.assertEqual(self.dispatches(), [])
+        self.send_tool()  # the one that did is let through
+
+    def test_a_same_name_new_claude_can_neither_send_nor_be_sent_to(self):
+        """The new claude is another process with another conversation; its own MCP writes a heartbeat as the member's
+        session id (that is what the registry says). The record says who consented."""
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?", (os.getppid(), "new-a", ID_A))
+            items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?", (os.getppid(), "new-b", ID_B))
+        self.rows["a"] = dataclasses.replace(self.rows["a"], sid="new-a", sid_live=True)
+        self.rows["b"] = dataclasses.replace(self.rows["b"], sid="new-b", sid_live=True)
+        self.assertIn("other", self.refused())  # sending from the new claude
+        did = self.local()  # something already waiting for the member that was
+        got = self.advance(runner(), did, later(1))
+        self.assertEqual((got.state, got.status), ("queued", ""))  # not rung, not delivered
+        self.assertEqual(self.rings(), [])
 
     def test_the_senders_own_permission_mode_counts_not_only_the_receivers(self):
         only_a = lambda cfg, run, row: "完全略過權限" if row is not None and row.id == ID_A else None  # noqa: E731
@@ -283,6 +306,18 @@ class WholePathTest(FlowBase):
         self.assertEqual((got.state, out["reason"], out["reason_text"]), ("failed", "not-joined", hp.reason_text("not-joined")))
         self.assertEqual(out["replies"], [])
 
+    def test_the_lists_say_the_reason_in_chinese_too(self):
+        from sampan.ui import dispatch_watch
+        did = self.send_tool()["dispatch"]
+        self.store.local_del_member(ID_B)
+        self.advance(runner(), did, later(1))
+        d = self.row(did)
+        self.assertEqual(d.reason, "not-joined")  # stored as the code
+        said = []
+        send.cmd_dispatches(self.cfg, said.append, all_=True)
+        self.assertIn(hp.reason_text("not-joined"), "\n".join(said))
+        self.assertIn(hp.reason_text("not-joined"), dispatch_watch.dispatch_cells(d)[-1])
+
     def test_dispatches_show_does_not_list_the_receivers_parts(self):
         did, _r, _t = self.through()
         with dispatch.transaction(self.cfg.state_dir, ids=[did]) as items:  # the receiver's turn ended
@@ -295,11 +330,16 @@ class WholePathTest(FlowBase):
         self.assertNotIn("送達：", shown)
         self.assertIn("同一台機器上另一個 session「b」", shown)
 
-    def test_a_hub_message_is_unchanged_by_all_this(self):
-        d = dispatch.Dispatch("h1", "x", "", "", "a", "claude", "alice", "t", "done", "2026-10-26T12:00:00+00:00", from_id=ID_A,
-                              reply="r", extra={"remote": {"role": "out", "channel": "team"}})
+    def test_a_hub_message_still_takes_the_hub_branch(self):
+        d = dispatch.Dispatch("h1", "a", "alice", "claude", "x", "", "", "t", "done", "2026-10-26T12:00:00+00:00", from_id=ID_A,
+                              reply="r", extra={"remote": {"role": "out", "channel": "team", "person": "bob"}})
         self.assertFalse(dispatch.from_local_channel(d))
-        self.assertIsNone(self.server()._channel_reply_withheld(dataclasses.replace(d, extra={})))
+        with mock.patch.object(mcp_server.Server, "_local_reply_withheld", side_effect=AssertionError("local branch")):
+            # the hub branch: the sender is no hub member (no binding), so the reply is withheld the hub's way
+            why = self.server()._channel_reply_withheld(d)
+        self.assertIn("已不在頻道 team", why)
+        d2 = dataclasses.replace(d, reply="")
+        self.assertIsNone(self.server()._channel_reply_withheld(d2))
 
 
 if __name__ == "__main__":

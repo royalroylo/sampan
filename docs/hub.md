@@ -337,6 +337,8 @@ sampan local-channel remove team [session]        # 不帶 session：整個頻�
 
 **暫停與恢復**：暫停整個頻道時所有成員一併暫停；排隊中的訊息等，最久 48 小時。`resume` 只解除頻道的暫停，**每個成員仍要各自 `join --resume`（重新同意）**；恢復時會列出排隊中的訊息數，預設**全部丟棄**（要保留輸入 `keep`）。
 
+**`reason` 的兩種樣子**：訊息還在等的時候，`dispatch_result` 的 `reason` 是一句中文說明（例如對方沒在執行）；失敗之後才是固定代碼（上面那幾個），`reason_text` 另附中文。傳輸與存檔不受影響。
+
 **流量**（每個寄件 session、每頻道）：每小時 30、每 24 小時 100；每頻道 24 小時 200；對同一個收件 session 未取走的 20。超過以 `channel-limit` 拒。訊息 48 小時內沒處理以 `expired` 作廢。
 
 失敗原因有固定代碼（`not-running`、`not-joined`、`permission-mode`、`expired`、`other`，以及本機頻道用的 `channel-limit`、`identity-changed`、`profile-changed`、`reconsent`、`channel-paused`），`reason_text` 另附中文。

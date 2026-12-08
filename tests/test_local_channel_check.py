@@ -2,6 +2,7 @@
 identity that carries on, ending a membership."""
 import dataclasses
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,7 +18,7 @@ from tests.test_local_channel_paths import ID_A, SID_A, LocalBase
 PROC = (4242, "2026-10-26T08:00:00")
 
 
-class CheckTest(LocalBase):
+class CheckHelpers(LocalBase):
     def setUp(self):
         super().setUp()
         self.heartbeat()
@@ -33,6 +34,9 @@ class CheckTest(LocalBase):
         v = self.verdict(did, **kw)
         return None if v is None else (v.kind, v.code)
 
+
+
+class CheckTest(CheckHelpers):
     def test_a_member_to_a_member_goes(self):
         self.assertIsNone(self.verdict(self.local()))
 
@@ -153,6 +157,96 @@ class CheckTest(LocalBase):
         did = self.local()
         self.heartbeat(version="0.33.0;channel")
         self.assertEqual(self.codes(did), ("wait", "not-running"))
+
+
+class IdentityAtCheckTest(CheckHelpers):
+    """The record of a member says which MCP process and which conversation consented; a check every time compares it with
+    the heartbeat it finds now (and with the conversation the running agent itself reports)."""
+
+    def new_claude(self, *, sid="new-conv", live=True, same_proc=False):
+        """Another claude in the same tmux name: another MCP process (pid), another conversation."""
+        pid = os.getpid() if same_proc else os.getppid()
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?", (pid, sid, ID_B))
+        self.rows["b"] = dataclasses.replace(self.rows["b"], sid=sid, sid_live=live)
+
+    def test_a_same_name_new_claude_is_not_the_member(self):
+        did = self.local()
+        self.new_claude()  # process and conversation both new
+        self.assertEqual(self.codes(did), ("wait", "other"))
+        self.assertEqual(self.codes(did, delivering=False), ("wait", "other"))
+        self.assertIn(channel_local.REASON_IDENTITY, self.verdict(did).why)
+
+    def test_a_conversation_the_registry_only_remembers_is_no_evidence(self):
+        did = self.local()
+        self.store.local_put_member(ID_B, conversation=SID_B)  # the record says this conversation...
+        self.new_claude(sid=SID_B, live=False)  # ...and the registry's older value says so too, but nobody live does
+        self.assertEqual(self.codes(did), ("wait", "other"))
+        self.new_claude(sid=SID_B, live=True)  # the running agent itself says it: a continuation
+        self.assertIsNone(self.verdict(did))
+
+    def test_one_of_the_two_carried_on_is_enough(self):
+        did = self.local()
+        self.new_claude(same_proc=True)  # /clear: the same MCP process, a new conversation
+        self.assertIsNone(self.verdict(did))
+        self.new_claude(sid=SID_B, live=True)  # restore: a new process, the same conversation
+        self.assertIsNone(self.verdict(did))
+
+    def test_the_sender_counts_when_sending(self):
+        did = self.local(sender=("b", ID_B), to=("a", ID_A))
+        self.heartbeat(ID_A, SID_A)
+        row_a = self.rows["a"]
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            items.conn.execute("UPDATE inboxes SET pid=? WHERE session_id=?", (os.getppid(), ID_A))
+        self.rows["a"] = dataclasses.replace(row_a, sid_live=False)
+        d = self.row(did)
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            v = channel_local.verdict(self.cfg, runner(), d, row_a, later(1), store=self.store, conn=items.conn,
+                                      rows=list(self.rows.values()), delivering=False)
+        self.assertEqual((v.kind, v.code), ("wait", "other"))
+
+
+class ReplyAfterAPauseTest(CheckHelpers):
+    """An answer to a message already taken goes through a pause a person set; every other reason it would wait stops it."""
+
+    def problem(self, did):
+        return channel_local.reply_problem(self.cfg, runner(), self.row(did), "answer", self.rows["b"], later(1),
+                                           store=self.store, conn=None)
+
+    def with_conn(self, did):
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            return channel_local.reply_problem(self.cfg, runner(), self.row(did), "answer", self.rows["b"], later(1),
+                                               store=self.store, conn=items.conn)
+
+    def test_nothing_in_the_way(self):
+        self.assertIsNone(self.with_conn(self.local()))
+
+    def test_a_pause_a_person_set_lets_it_go(self):
+        did = self.local()
+        channel_local.pause_member(self.store, ID_B, "paused")
+        self.assertIsNone(self.with_conn(did))
+        self.store.local_put_member(ID_B, paused=0, paused_why=None)
+        self.store.local_put_channel("team", paused=1)
+        self.assertIsNone(self.with_conn(did))
+
+    def test_a_pause_sampan_set_for_safety_does_not(self):
+        for why in (channel_local.PAUSE_IDENTITY, channel_local.PAUSE_PROFILE, channel_local.PAUSE_RECONSENT):
+            did = self.local()
+            channel_local.pause_member(self.store, ID_B, why)
+            self.assertIsNotNone(self.with_conn(did), why)
+            self.store.local_put_member(ID_B, paused=0, paused_why=None)
+
+    def test_an_unreadable_registry_does_not(self):
+        did = self.local()
+        self.cfg.registry_path.write_text("{ not json")
+        self.assertIsNotNone(self.with_conn(did))
+
+    def test_a_changed_identity_does_not(self):
+        did = self.local()
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            items.conn.execute("UPDATE inboxes SET pid=?, conversation=? WHERE session_id=?", (os.getppid(), "new-conv", ID_B))
+        self.rows["b"] = dataclasses.replace(self.rows["b"], sid="new-conv", sid_live=True)
+        self.assertIsNotNone(self.with_conn(did))
 
 
 class AdvanceTest(LocalBase):

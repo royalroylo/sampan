@@ -730,7 +730,8 @@ class Server:
     def tool_local_channel_send(self, args):
         name, to, message = _arg_str(args, "channel"), _arg_str(args, "to"), _arg_str(args, "message")
         caller = self._local_caller()
-        d = channel_local.send(self.cfg, self.run, caller, name, to, message, now=self.now_fn(), status_fn=self.watch_status_fn)
+        d = channel_local.send(self.cfg, self.run, caller, name, to, message, now=self.now_fn(), nonce=self.nonce,
+                               status_fn=self.watch_status_fn)
         if isinstance(d, str):
             raise ToolError(d)
         self.mine.add(d.id)

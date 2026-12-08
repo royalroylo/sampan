@@ -452,6 +452,7 @@ REASON_TEXT = {
     "identity-changed": "對方這個 session 的行程與對話都換了，要重新同意",
     "profile-changed": "對方這個 session 換了 profile，要重新同意",
     "reconsent": "本機頻道的同意畫面升級了，要重新同意",
+    "paused": "已暫停",
 }
 
 

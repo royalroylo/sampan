@@ -2107,7 +2107,7 @@ def cmd_dispatches(cfg, out, *, all_, by_target=False, now_fn=_utcnow, alive=os.
     widths = (6, 24, 24, 14, 11)
     out(" ".join(_ljust(h, w) for h, w in zip(("編號", "從", "給", "狀態", "建立"), widths)) + " 說明")
     for d in shown:
-        note = d.reason or (_preview(d.reply) if d.state == "done" and d.reply else "")
+        note = hp.reason_text(d.reason) if d.reason else (_preview(d.reply) if d.state == "done" and d.reply else "")
         cells = (d.id, d.from_name, d.to_name, STATE_LABELS[d.state], fmt_local(parse_iso(d.created)))
         out(" ".join(_ljust(c, w) for c, w in zip(cells, widths)) + f" {note}")
     return 0

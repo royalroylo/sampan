@@ -169,6 +169,8 @@ def cmd_join(cfg, run, out, ask, name, session, *, stdin_tty, resume=False, stat
         row = next((r for r in (status_fn or status_rows_light)(cfg, run) if r.id == found.id), None)
         if row is None or row.state != State.RUNNING:
             return _refuse(out, f"{found.tmux} 沒在執行")
+        if not row.sid_live:  # only what the running agent says counts as its conversation, not the registry's older value
+            return _refuse(out, f"讀不到 {found.tmux} 現場的對話 id（先在它裡面打一則訊息，再試一次）")
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
             beat = heartbeat.valid(items.conn, session_id=row.id, conversation=row.sid, now=now, alive=alive,
                                    start_of=lambda pid: procs.start_time(pid, run), local=True)
@@ -203,7 +205,7 @@ def cmd_join(cfg, run, out, ask, name, session, *, stdin_tty, resume=False, stat
         if _between is not None:
             _between()
         problem = store.local_join_exclusive(
-            found.id, _after_select=_after_select, channel=name, profile=found.profile,
+            found.id, _after_select=_after_select, expect_membership=mine["membership_id"] if resume else None, channel=name, profile=found.profile,
             membership_id=mine["membership_id"] if resume else channel_local.new_membership_id(),
             consented_at=hp.iso(now_fn()), screen_version=channel_local.LOCAL_CONSENT_VERSION, hb_pid=beat["pid"],
             hb_started=beat["started"], conversation=row.sid, paused=0, paused_why=None, paused_at=None)
@@ -212,7 +214,8 @@ def cmd_join(cfg, run, out, ask, name, session, *, stdin_tty, resume=False, stat
     if problem is not None:
         return _refuse(out, {"hub": f"{found.tmux} 剛接上了 hub 頻道（一個 session 不能同時在兩種頻道）",
                              "other-channel": f"{found.tmux} 剛接上了另一個本機頻道",
-                             "no-channel": f"本機頻道 {name} 已不存在"}[problem])
+                             "no-channel": f"本機頻道 {name} 已不存在",
+                             "gone": f"{found.tmux} 在你回答的時候已被移出 {name}（或被移出又加入）：沒有恢復，要重新 join"}[problem])
     actionlog.append(cfg, "local-channel", [f"{found.tmux} {'恢復' if resume else '接上'}本機頻道 {name}（{found.profile}）"])
     out(f"✔ {found.tmux} 已{'恢復' if resume else '接上'}本機頻道 {name}")
     return 0

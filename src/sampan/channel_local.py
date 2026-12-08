@@ -42,7 +42,11 @@ REASON_IDENTITY = "這個 session 的行程與對話都換了，要重新同意"
 REASON_BOTH = "同一個 session 同時在本機頻道和 hub 頻道，兩邊都停用"
 REASON_PAUSE_CHANNEL = "本機頻道暫停中"
 REASON_GONE = "已不在這個本機頻道"
+REASON_BAD_NONCE = "這個 MCP 不是這個 session 目前心跳的那一個"
 PAUSE_RECONSENT, PAUSE_PROFILE, PAUSE_IDENTITY, PAUSE_CHANNEL = "reconsent", "profile-changed", "identity-changed", "channel-paused"
+PAUSE_WHY = {PAUSE_RECONSENT: REASON_RECONSENT, PAUSE_PROFILE: REASON_PROFILE, PAUSE_IDENTITY: REASON_IDENTITY}
+# a pause a person set (a member, or the channel): what a message already taken may still be answered through
+HUMAN_PAUSES = (REASON_PAUSED, REASON_PAUSE_CHANNEL)
 
 
 def _utcnow():
@@ -124,8 +128,10 @@ def _member_problem(cfg, store, reg, session_id, expect_membership, channel, now
         pause_member(store, session_id, PAUSE_PROFILE, now)
         return _wait("other", REASON_PROFILE)
     ch = store.local_channel(channel)
-    if m["paused"] or (ch is not None and ch["paused"]):
-        return _wait("other", REASON_PAUSED if m["paused"] else REASON_PAUSE_CHANNEL)
+    if m["paused"]:  # a pause a person asked for says so; the ones sampan set itself say what happened
+        return _wait("other", PAUSE_WHY.get(m["paused_why"], REASON_PAUSED))
+    if ch is not None and ch["paused"]:
+        return _wait("other", REASON_PAUSE_CHANNEL)
     return None
 
 
@@ -133,11 +139,12 @@ def pause_member(store, session_id, why, now=None):
     store.local_put_member(session_id, paused=1, paused_why=why, paused_at=hp.iso(now or _utcnow()))
 
 
-def verdict(cfg, run, d, row, now, *, store=None, conn=None, permission=None, rows=None, delivering=True):
+def verdict(cfg, run, d, row, now, *, store=None, conn=None, permission=None, rows=None, delivering=True, sender_nonce=None):
     """Every check a local channel message passes before it, a doorbell line included, reaches its session; None, or a
     Verdict. row: the receiver's status row now. delivering: the message is already queued (only the receiver's
     heartbeat counts: a sender that stopped does not hold the message for 48 hours); False: it is being sent (both
-    heartbeats count). conn: the dispatches connection the heartbeat is read in."""
+    heartbeats count). conn: the dispatches connection the heartbeat is read in. sender_nonce: when sending, the nonce of
+    the MCP server that is asking; the sender's valid heartbeat must be that server's own."""
     r = info(d)
     expires = hp.parse_time(r.get("expires"))
     if expires is None or now >= expires:  # step 0: the only 48 hours a local message has (send._expire skips it)
@@ -159,16 +166,32 @@ def verdict(cfg, run, d, row, now, *, store=None, conn=None, permission=None, ro
         if why:
             return _wait("permission-mode", why)
         if conn is not None:
-            ends = [(d.to_id, row.sid)] + ([] if delivering else [(d.from_id, None)])
-            for sid, conversation in ends:
+            ends = [(d.to_id, row.sid, row)] + ([] if delivering else [(d.from_id, None, None)])
+            for sid, conversation, srow in ends:
                 if conversation is None:
-                    rs = rows.get(sid) if isinstance(rows, dict) else next((x for x in (rows or ()) if x.id == sid), None)
-                    conversation = rs.sid if rs is not None else ""
+                    srow = rows.get(sid) if isinstance(rows, dict) else next((x for x in (rows or ()) if x.id == sid), None)
+                    conversation = srow.sid if srow is not None else ""
                 start_of = (lambda pid: procs.start_time(pid, run)) if run is not None else procs.start_time
-                if heartbeat.valid(conn, session_id=sid, conversation=conversation, now=now, local=True,
-                                   start_of=start_of) is None:
+                beat = heartbeat.valid(conn, session_id=sid, conversation=conversation, now=now, local=True, start_of=start_of)
+                if beat is None:
                     return _wait("not-running", REASON_LOCAL_NO_MCP)
+                if sid == d.from_id and sender_nonce is not None and beat["nonce"] != sender_nonce:
+                    return _wait("not-running", REASON_BAD_NONCE)  # the server asking is not the one that wrote the heartbeat
+                if not _carried_on(s, sid, beat, srow):
+                    return _wait("other", REASON_IDENTITY)
     return None
+
+
+def _carried_on(store, session_id, beat, srow):
+    """Whether this end is still the one that consented: its MCP process (pid and start time) is the recorded one, or its
+    conversation is, and that only when the running agent itself gave it (the registry's older value is no evidence).
+    Neither: not carried on (advance pauses the member when both are known to differ; until then nothing goes)."""
+    m = store.local_member(session_id)
+    if m is None:
+        return False
+    if (m["hb_pid"], m["hb_started"]) == (beat["pid"], beat["started"]):
+        return True
+    return bool(srow is not None and srow.sid_live and m["conversation"] == srow.sid)
 
 
 gate = verdict  # the name the hub side calls its own (channel.gate)
@@ -226,8 +249,9 @@ def reply_problem(cfg, run, d, text, row, now, *, store=None, conn=None):
     if r.get("reply_sent") or r.get("closed"):
         return "這則已經結束，回覆送不回對方了（要說的話用 local_channel_send 再送一則）"
     v = verdict(cfg, run, d, row, now, store=store, conn=conn, delivering=True)
-    # a pause lets an answer go (as in a hub channel); a drop or a missing mode does not
-    if v is not None and (v.kind == "drop" or v.code in ("permission-mode",) or v.why == REASON_CONFIRM_OFF):
+    # only a pause a person set lets an answer go; every other reason to wait (a pause sampan set for safety, an unreadable
+    # registry, a changed identity, a missing mode, confirm off) and every drop does not
+    if v is not None and v.why not in HUMAN_PAUSES:
         return v.why
     return None
 
@@ -279,9 +303,10 @@ def _refusal(code, why):
     return f"{code}：{why}"
 
 
-def send(cfg, run, caller, channel_name, to, message, *, now, store=None, status_fn=None, permission=None):
+def send(cfg, run, caller, channel_name, to, message, *, now, nonce, store=None, status_fn=None, permission=None):
     """Queue a message of a member of a local channel to another member of it. The dispatch, or why not (a str). The caller
-    has been identified just now as a session of this machine. Both ends are checked (and both heartbeats), then the
+    has been identified just now as a session of this machine; nonce: that of the MCP server asking (it must be the one
+    whose heartbeat counts for the caller). Both ends are checked (and both heartbeats), then the
     limits, and the dispatch is written in the same transaction as the counting."""
     if not cfg.mcp_confirm:
         return REASON_CONFIRM_OFF
@@ -325,7 +350,7 @@ def send(cfg, run, caller, channel_name, to, message, *, now, store=None, status
                                      "from_membership": mine["membership_id"], "to_membership": target["membership_id"],
                                      "expires": hp.iso(now + EXPIRY)}})
                 if (v := verdict(cfg, run, d, row, now, store=s, conn=items.conn, permission=permission, rows=rows,
-                                 delivering=False)) is not None:
+                                 delivering=False, sender_nonce=nonce)) is not None:
                     return _refusal(v.code, v.why)
                 if limit := _count_limit(items.conn, caller.id, channel_name, target["session_id"], now):
                     return _refusal(limit, hp.reason_text(limit))

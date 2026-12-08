@@ -6,6 +6,7 @@ import threading
 import time
 
 from .. import dispatch, send
+from .. import hubproto as hp
 from ..clock import fmt_local, parse_iso
 from ..runner import no_stdin
 from .text import MOVES, text_width
@@ -26,7 +27,7 @@ def dispatch_summary(items):
 
 
 def _note(d):
-    return d.reason or (" ".join(d.reply.split())[:40] if d.state == "done" and d.reply else "")
+    return hp.reason_text(d.reason) if d.reason else (" ".join(d.reply.split())[:40] if d.state == "done" and d.reply else "")
 
 
 def dispatch_cells(d):

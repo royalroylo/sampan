@@ -30,6 +30,8 @@ class CmdBase(LocalBase):
         super().setUp()
         for sid in (ID_A, ID_B):
             self.store.local_del_member(sid)
+        for k in self.rows:  # the running agents say their own conversation ids
+            self.rows[k] = dataclasses.replace(self.rows[k], sid_live=True)
         self.heartbeat()
         self.said, self.asked = [], []
         patch = mock.patch("sampan.channel.permission_problem", return_value=None)
@@ -154,6 +156,15 @@ class JoinTest(CmdBase):
     def test_a_session_already_in_a_hub_channel_is_refused_even_unconfirmed(self):
         self.store.bind("hubteam", ID_B, "bob", "bob", seat="")  # written before the hub has said anything
         self.refused("hub 頻道")
+
+    def test_a_conversation_only_the_registry_knows_is_not_recorded(self):
+        for k in self.rows:
+            self.rows[k] = dataclasses.replace(self.rows[k], sid_live=False)
+        self.said.clear()
+        self.assertEqual(self.cmd(), 2, self.text())
+        self.assertIn("現場的對話 id", self.text())
+        self.assertIsNone(self.member())
+        self.assertEqual(self.asked, [])
 
     def test_a_hub_join_that_lands_during_the_answer_is_found_when_writing(self):
         def ask(question):
@@ -331,6 +342,33 @@ class PauseResumeTest(CmdBase):
         self.assertEqual(self.row(did).reason, "other")
         self.assertIn("暫停期間排了 1 則", self.asked[-1])
 
+    def test_leaving_while_the_person_answers_is_not_undone_by_the_resume(self):
+        localcmd.cmd_pause(self.cfg, self.said.append, "team", "b", now_fn=lambda: ts.NOW)
+
+        def ask(question):
+            self.asked.append(question)
+            localcmd.cmd_leave(self.cfg, lambda line: None, "team", "b", now_fn=lambda: ts.NOW)  # an agent, meanwhile
+            return "yes"
+        self.said.clear()
+        rc = localcmd.cmd_join(self.cfg, runner(), self.said.append, ask, "team", "b", stdin_tty=True, resume=True,
+                               status_fn=lambda cfg, run: list(self.rows.values()), now_fn=lambda: ts.NOW,
+                               alive=lambda pid, sig: None)
+        self.assertEqual(rc, 2, self.text())
+        self.assertIsNone(self.member())  # not written back with the old membership_id
+        self.assertIn("被移出", self.text())
+
+    def test_leaving_and_joining_again_while_answering_is_another_membership(self):
+        localcmd.cmd_pause(self.cfg, self.said.append, "team", "b", now_fn=lambda: ts.NOW)
+
+        def ask(question):
+            localcmd.cmd_leave(self.cfg, lambda line: None, "team", "b", now_fn=lambda: ts.NOW)
+            self.store.local_put_member(ID_B, channel="team", profile="alice", membership_id="a-new-one", screen_version=1)
+            return "yes"
+        rc = localcmd.cmd_join(self.cfg, runner(), self.said.append, ask, "team", "b", stdin_tty=True, resume=True,
+                               status_fn=lambda cfg, run: list(self.rows.values()), now_fn=lambda: ts.NOW,
+                               alive=lambda pid, sig: None)
+        self.assertEqual((rc, self.member()["membership_id"]), (2, "a-new-one"))
+
     def test_keep_keeps_them(self):
         did = self.local("old", sender=("a", ID_A), to=("b", ID_B), membership={ID_A: self.member(ID_A)["membership_id"], ID_B: self.mid_b})
         localcmd.cmd_pause(self.cfg, self.said.append, "team", "b", now_fn=lambda: ts.NOW)
@@ -377,6 +415,8 @@ class LeaveRemoveTest(CmdBase):
         self.assertEqual(localcmd.cmd_list(self.cfg, self.said.append), 0)
         self.assertIn("team", self.said[0])
         self.assertTrue(any("b（alice）" in s and "暫停中" in s for s in self.said), self.said)
+        self.assertTrue(any("已暫停" in s for s in self.said), self.said)  # the reason in Chinese, "paused" is not shown raw
+        self.assertFalse(any("（paused）" in s for s in self.said), self.said)
 
 
 class WhoMayRunWhatTest(CmdBase):

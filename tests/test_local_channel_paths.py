@@ -1,6 +1,7 @@
 """A message through a local channel (another session on this machine): where it is stored, and that every path a
 queued message goes through (delivery, doorbell, inbox_take, reply, resend, expiry) handles it without touching the hub
 channel code (extra["remote"])."""
+import os
 import unittest
 from unittest import mock
 
@@ -43,7 +44,7 @@ class LocalBase(InboxBase):
     def join(self, session_id, conversation, profile="alice"):
         self.mid[session_id] = channel_local.new_membership_id()
         self.store.local_put_member(session_id, channel="team", profile=profile, membership_id=self.mid[session_id],
-                                    consented_at="t", screen_version=channel_local.LOCAL_CONSENT_VERSION, hb_pid=1,
+                                    consented_at="t", screen_version=channel_local.LOCAL_CONSENT_VERSION, hb_pid=os.getpid(),
                                     hb_started=STARTED, conversation=conversation)
 
     def heartbeat(self, session_id=ID_B, conversation=SID_B, agent="claude", at=ts.NOW, version=LOCAL_VERSION):

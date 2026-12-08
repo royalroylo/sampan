@@ -228,13 +228,19 @@ class RemoteStore:
                                lambda: self._bind(channel, session_id, public, handle, primary_at, seat),
                                _after_select, _immediate)
 
-    def local_join_exclusive(self, session_id, *, _after_select=None, _immediate=True, **fields):
+    def local_join_exclusive(self, session_id, *, expect_membership=None, _after_select=None, _immediate=True, **fields):
         """Write the member row of session_id (fields: LOCAL_MEMBER_FIELDS, channel among them) unless the channel is not
         there ("no-channel"), the session is bound in a hub channel, whatever its state there ("hub"), or is in another
-        local channel ("other-channel"). None when it was written."""
+        local channel ("other-channel"). expect_membership (a resume): the member must still be there with this membership_id
+        ("gone" otherwise: it was removed, or removed and added again, while the person was answering). None when it was
+        written."""
         def refuse():
             if self.local_channel(fields["channel"]) is None:
                 return "no-channel"
+            if expect_membership is not None:
+                m = self.local_member(session_id)
+                if m is None or m["membership_id"] != expect_membership or m["channel"] != fields["channel"]:
+                    return "gone"
             if any(b["session_id"] == session_id for b in self.bindings()):
                 return "hub"
             m = self.local_member(session_id)
