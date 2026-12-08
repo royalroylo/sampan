@@ -362,6 +362,9 @@ class ChannelMixin:
         waiting = self.db.execute(f"SELECT * FROM envelopes WHERE channel IS NOT NULL AND (to_person=? OR sender_person=?)"
                                   f" AND state IN ('queued','delivered'){where}", (handle, handle, *args)).fetchall()
         for e in waiting:
+            # the hub's own word that something failed or no longer stands, to someone who stays, is never taken back
+            if e["hub"] and e["phase"] in ("rejected", "expired") and e["to_person"] != handle:
+                continue
             self.db.execute("UPDATE envelopes SET state='rejected', reason='not-joined', body=NULL WHERE id=?", (e["id"],))
             if e["kind"] == "message" and not e["hub"]:
                 if e["sender_person"] != handle:

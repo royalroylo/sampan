@@ -244,6 +244,20 @@ class PauseRemoveTest(Case):
                             for e in fetch(self.hub, self.bob)]
                     self.assertEqual(told, [(sent["id"], "rejected", "not-joined", "alice", True)])
 
+    def test_the_hubs_word_to_who_stays_survives_another_removal(self):
+        sent, _ = self.deliver()
+        self.ack(self.bob, sent)
+        fetch(self.hub, self.alice)
+        self.again("alice")  # bob has not fetched the withdrawal yet
+        self.hub.channel_remove("team", "alice")
+        self.assertEqual([(e["ref"], e["phase"]) for e in fetch(self.hub, self.bob)], [(sent["id"], "rejected")])
+        self.setUp()
+        env = message(self.clock)
+        send(self.hub, self.alice, env)
+        self.again("bob")  # alice has not fetched the failure yet
+        self.hub.channel_remove("team", "bob")
+        self.assertEqual([(e["ref"], e["phase"]) for e in fetch(self.hub, self.alice)], [(env["id"], "rejected")])
+
     def test_a_revoked_machine_signing_in_again_answers_nothing_from_before(self):
         for who in ("bob", "alice"):  # the receiving machine, then the sending one
             with self.subTest(revoked=who):
