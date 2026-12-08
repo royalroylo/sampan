@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import (
     channel,
+    channel_local,
     channel_remote,
     dispatch,
     folders,
@@ -280,12 +281,19 @@ def _resolve_ref(rows, ref):
     return r.tmux
 
 
+def _say_reason(out, reason):
+    """The reason, as stored (a fixed code stays one), and in Chinese beside it when it is a code."""
+    out["reason"] = reason
+    if (text := hp.reason_text(reason)) != reason:
+        out["reason_text"] = text
+
+
 def _batch_item(d):
     out = {"session": d.to_name, "dispatch": d.id, "state": d.state}
     if d.state == "done":
         out["reply"] = d.reply or ""
     elif d.reason:
-        out["reason"] = d.reason
+        _say_reason(out, d.reason)
     return out
 
 
@@ -658,7 +666,7 @@ class Server:
         if d.state == "done":
             out["reply"] = d.reply or ""
         elif d.reason:
-            out["reason"] = d.reason
+            _say_reason(out, d.reason)
         if wait and d.state not in dispatch.FINISHED and caller.name is not None:
             send.set_notify(self.cfg, d.id, True)  # nobody has the reply yet: tell the caller when it comes
         if d.state == "failed":
@@ -678,7 +686,7 @@ class Server:
         if d.state == "done":
             out["reply"] = d.reply or ""
         elif d.reason:
-            out["reason"] = d.reason
+            _say_reason(out, d.reason)
         if wait and d.state not in dispatch.FINISHED and caller.name is not None:
             send.set_notify(self.cfg, d.id, True)
         if d.state == "failed":
@@ -860,6 +868,8 @@ class Server:
             raise ToolError(str(e)) from e
         status = send.status_of(d)
         out["status"], out["status_label"] = status, send.STATUS_LABELS.get(status, status)
+        if (text := hp.reason_text(d.reason)) != d.reason:
+            out["reason_text"] = text
         out["replies"] = [{"id": p["id"], "how": p["how"], "how_label": send.HOW_LABELS.get(p["how"], p["how"]),
                            "at": p["at"], "latest": p["latest"], "late": p["late"],
                            "text": p["text"][:send.REPLY_PREVIEW] if p["text"] is not None else None}
@@ -948,10 +958,14 @@ class Server:
             if self.started is None or row is None or not row.sid:
                 return
             with dispatch.transaction(self.cfg.state_dir, wait_s=2) as items:
-                heartbeat.beat(items.conn, session_id=caller.id, agent=caller.agent, conversation=row.sid,
-                               nonce=self.nonce, pid=os.getpid(), started=self.started,
-                               version=current_version() + heartbeat.CHANNEL_MARK,
-                               now=self.now_fn(), alive=os.kill, start_of=self.start_of)
+                wrote = heartbeat.beat(items.conn, session_id=caller.id, agent=caller.agent, conversation=row.sid,
+                                       nonce=self.nonce, pid=os.getpid(), started=self.started,
+                                       version=current_version() + heartbeat.CHANNEL_MARK + heartbeat.LOCAL_MARK,
+                                       now=self.now_fn(), alive=os.kill, start_of=self.start_of)
+                if wrote and caller.agent == "claude":  # only the instance whose heartbeat counts keeps the member's identity
+                    with channel.opened(self.cfg, now=self.now_fn()) as store:  # dispatches lock first, then remote.db
+                        channel_local.advance(store, caller.id, pid=os.getpid(), started=self.started,
+                                              conversation=row.sid, conversation_live=row.sid_live, now=self.now_fn())
         except Exception as e:  # noqa: BLE001  (a heartbeat must never stop the server or its watcher)
             _log(f"心跳寫不進去：{e!r}")
 

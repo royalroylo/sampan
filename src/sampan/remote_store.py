@@ -31,6 +31,19 @@ CHANNEL_BINDINGS = """CREATE TABLE IF NOT EXISTS channel_bindings (
 BACKOFF_MAX = 300  # seconds between two tries of one envelope, at most
 
 
+# local channels (another session on this machine): added beside version 1 like channel_bindings. Messages are in dispatches.db.
+LOCAL_CHANNELS = """CREATE TABLE IF NOT EXISTS local_channels (
+    name TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, paused_at TEXT, created TEXT
+)"""
+LOCAL_MEMBERS = """CREATE TABLE IF NOT EXISTS local_members (
+    session_id TEXT PRIMARY KEY, channel TEXT NOT NULL, profile TEXT NOT NULL, membership_id TEXT NOT NULL,
+    consented_at TEXT, screen_version INTEGER NOT NULL, hb_pid INTEGER, hb_started TEXT, conversation TEXT,
+    paused INTEGER NOT NULL DEFAULT 0, paused_why TEXT, paused_at TEXT
+)"""
+LOCAL_MEMBER_FIELDS = ("channel", "profile", "membership_id", "consented_at", "screen_version", "hb_pid", "hb_started",
+                       "conversation", "paused", "paused_why", "paused_at")
+
+
 class RemoteStore:
     def __init__(self, path, *, clock, rng=random.random):
         self.path, self.clock, self.rng = str(path), clock, rng
@@ -49,6 +62,8 @@ class RemoteStore:
             self.db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             self.db.commit()
         self.db.execute(CHANNEL_BINDINGS)
+        self.db.execute(LOCAL_CHANNELS)
+        self.db.execute(LOCAL_MEMBERS)
         self.db.commit()
         try:
             os.chmod(self.path, 0o600)
@@ -188,6 +203,49 @@ class RemoteStore:
 
     def bindings(self):
         return [dict(r) for r in self.db.execute("SELECT * FROM channel_bindings ORDER BY channel, public")]
+
+    # ---------- local channels ----------
+
+    def local_member(self, session_id):
+        row = self.db.execute("SELECT * FROM local_members WHERE session_id=?", (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def local_members(self, channel=None):
+        sql, args = "SELECT * FROM local_members", ()
+        if channel is not None:
+            sql, args = sql + " WHERE channel=?", (channel,)
+        return [dict(r) for r in self.db.execute(sql + " ORDER BY channel, session_id", args)]
+
+    def local_put_member(self, session_id, **fields):
+        """Write (insert or replace) the member row of session_id; fields are LOCAL_MEMBER_FIELDS."""
+        bad = set(fields) - set(LOCAL_MEMBER_FIELDS)
+        if bad:
+            raise ValueError(f"not a member field: {sorted(bad)}")
+        with self._lock:
+            old = self.local_member(session_id) or {}
+            row = {**{k: old.get(k) for k in LOCAL_MEMBER_FIELDS}, **fields}
+            row.setdefault("paused", 0)
+            row["paused"] = int(row["paused"] or 0)
+            self.db.execute("INSERT OR REPLACE INTO local_members VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (session_id, *(row[k] for k in LOCAL_MEMBER_FIELDS)))
+            self.db.commit()
+
+    def local_del_member(self, session_id):
+        with self._lock:
+            n = self.db.execute("DELETE FROM local_members WHERE session_id=?", (session_id,)).rowcount
+            self.db.commit()
+            return n > 0
+
+    def local_channel(self, name):
+        row = self.db.execute("SELECT * FROM local_channels WHERE name=?", (name,)).fetchone()
+        return dict(row) if row else None
+
+    def local_put_channel(self, name, paused=0, paused_at=None):
+        with self._lock:
+            self.db.execute("INSERT INTO local_channels (name, paused, paused_at, created) VALUES(?,?,?,?) "
+                            "ON CONFLICT(name) DO UPDATE SET paused=excluded.paused, paused_at=excluded.paused_at",
+                            (name, int(bool(paused)), paused_at, self._t()))
+            self.db.commit()
 
     def publish(self, session, alias=""):
         with self._lock:

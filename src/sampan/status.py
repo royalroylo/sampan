@@ -66,6 +66,7 @@ class StatusRow:
     registry: str = ""  # the registry row's state: "active" | "retired" | "" (no row)
     live: str = "stopped"  # whether an agent runs in it now: "running" | "stopped" | "unknown" (tmux could not be read)
     anomaly: str = ""  # a retired row only: what is wrong besides being retired (mismatch, trust prompt), ready to show
+    sid_live: bool = False  # sid is what the running agent says it is now; False: the registry's older value (or none)
 
     @property
     def display(self):
@@ -151,7 +152,8 @@ def status_rows(cfg, run, snapshot_fn=None, *, activity=True):
                                 lc.status if lc else "-", last, tokens, window, lc.pane_id if lc else None,
                                 name in alive, row.id if row is not None else "", row.alias if row is not None else "",
                                 row.model if row is not None else "", row.state if row is not None else "",
-                                "running" if (lc is not None or name in multi) else "stopped", anomaly))
+                                "running" if (lc is not None or name in multi) else "stopped", anomaly,
+                                bool(lc is not None and lc.session_id)))
     return result
 
 

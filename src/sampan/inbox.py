@@ -4,7 +4,7 @@ delivery, named by its receipt), and reply records its answer to one of them. Ne
 Both run inside dispatch.transaction. When the turn after a take ends, and what happens to the messages then, is
 judged by send._check (inbox deliveries), like every other delivery.
 """
-from . import channel, deliveries, dispatch, doorbell, send
+from . import channel, channel_local, deliveries, dispatch, doorbell, send
 from . import hubproto as hp
 from .claude_state import find_transcript
 from .clock import fmt_local, parse_iso
@@ -77,7 +77,8 @@ def take(cfg, caller, *, rows, now, run=None):
         old = [x for x in items if x.to_id == caller.id and x.status in OPEN and not any(x is y for y in new)
                and not dispatch.from_channel(x) and _still_linked(conn, x)]
         if alone and receipt:
-            text = "\n".join([CHANNEL_HEADER.format(receipt=receipt), "", new[0].text, "", CHANNEL_CLOSING.format(receipt=receipt)])
+            shown = channel_local.render_incoming(new[0]) if dispatch.from_local_channel(new[0]) else new[0].text
+            text = "\n".join([CHANNEL_HEADER.format(receipt=receipt), "", shown, "", CHANNEL_CLOSING.format(receipt=receipt)])
         else:
             text = _take_text(receipt, new, 0 if receipt else len(new), active, old)
         if receipt is not None:
@@ -161,7 +162,9 @@ def reply(cfg, caller, dispatch_id, text, receipt=None, *, now, run=None, rows=(
             raise InboxError(WRONG_RECEIPT if receipt and _taken_in(conn, d.id, None) else NOT_TAKEN)
         if dispatch.from_channel(d):
             row = next((r for r in rows if r.id == caller.id), None)
-            if problem := _channel_reply_problem(cfg, run, d, text, row, now):
+            local = dispatch.from_local_channel(d)
+            if problem := (channel_local.reply_problem(cfg, run, d, text, row, now, conn=conn) if local
+                           else _channel_reply_problem(cfg, run, d, text, row, now)):
                 raise InboxError(problem)
             text = hp.clean_newlines(text)
         late = bool(delivery["archived"] or delivery["link_archived"]) or d.state == "cancelled"
@@ -172,6 +175,8 @@ def reply(cfg, caller, dispatch_id, text, receipt=None, *, now, run=None, rows=(
         k = conn.execute("SELECT COUNT(*) FROM reply_parts WHERE message=? AND late=0 AND reply IN "
                          "(SELECT id FROM replies WHERE delivery=?)", (d.id, delivery["id"])).fetchone()[0]
         d.reply = text  # add_part wrote it; the record is written back whole
+        if dispatch.from_local_channel(d):
+            d.extra["local"]["reply_sent"] = True  # one answer only: more would start the sender's next round for free
         if delivery["state"] == deliveries.ACTIVE:
             d.status, d.reason = "partial", send.REASON_PARTIAL
         else:  # its turn already ended (replied or unanswered): one more part, and one more notice

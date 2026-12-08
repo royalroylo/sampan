@@ -439,6 +439,28 @@ def reason_code(text):
     return text if text in REASON_CODES else "other"
 
 
+# what each fixed reason code says on a screen. Display only: what is sent and stored stays the code.
+REASON_TEXT = {
+    "not-running": "對方 session 沒在執行",
+    "not-joined": "對方沒接上這個頻道",
+    "permission-mode": "對方的權限模式不能接頻道",
+    "expired": "已過期",
+    "other": "其他原因",
+    "unknown-target": "找不到這個目標",
+    "channel-paused": "頻道已暫停",
+    "channel-limit": "超過頻道流量上限",
+    "identity-changed": "對方這個 session 的行程與對話都換了，要重新同意",
+    "profile-changed": "對方這個 session 換了 profile，要重新同意",
+    "reconsent": "本機頻道的同意畫面升級了，要重新同意",
+}
+
+
+def reason_text(reason):
+    """A reason as people read it: a fixed code in Chinese; anything else (an older record that already says it in
+    Chinese, or a code this version does not know) as it is."""
+    return REASON_TEXT.get(reason, reason)
+
+
 def parse_channel_target(text):
     """(handle, public session name or "") for `@handle` / `@handle/session`, else None."""
     if not isinstance(text, str) or not text.startswith("@"):

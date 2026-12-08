@@ -222,7 +222,7 @@ class ToolTest(Case):
         server.beat()
         with dispatch.transaction(self.a.cfg.state_dir) as items:
             versions = [r["version"] for r in items.conn.execute("SELECT version FROM inboxes WHERE nonce=?", (server.nonce,))]
-        self.assertEqual([v.endswith(heartbeat.CHANNEL_MARK) for v in versions], [True])
+        self.assertEqual([v.endswith(heartbeat.CHANNEL_MARK + heartbeat.LOCAL_MARK) for v in versions], [True])
 
     def test_send_does_not_ask_the_user(self):
         tools = {t["name"]: t for t in mcp_server.tools_list(True)}

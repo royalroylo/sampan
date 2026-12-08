@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from . import (
     actionlog,
     channel,
+    channel_local,
     deliver,
     deliveries,
     dispatch,
@@ -208,7 +209,7 @@ def from_session(d, name, id=""):
 
 def notice_text(d):
     if d.state == "failed":
-        reason = " ".join((d.reason or "").split())
+        reason = " ".join(hp.reason_text(d.reason or "").split())
         return f"〔sampan：給 {d.to_name} 的派工 {d.id} 失敗：{reason}〕"
     return f"〔sampan：{d.to_name} 已回覆派工 {d.id}，用 sampan 工具 dispatch_result 看內容〕"
 
@@ -1021,14 +1022,15 @@ def _for_target(x, row):
 def _channel_blocked(cfg, run, items, d, row, now):
     """The checks a received channel message passes before anything of it reaches the session (channel.gate). True: not
     now; it leaves any ring that holds it, and fails when it never can."""
-    verdict = channel.gate(cfg, run, d, row, now)
+    local = dispatch.from_local_channel(d)
+    verdict = channel_local.verdict(cfg, run, d, row, now, conn=items.conn) if local else channel.gate(cfg, run, d, row, now)
     if verdict is None:
         return False
     if d.status == "rung":
         doorbell.drop_from_ring(items.conn, d.to_id, d.id)
         d.status = ""
     if verdict.kind == "drop":
-        channel.fail(d, verdict.code, now)
+        (channel_local if local else channel).fail(d, verdict.code, now)
         _log(cfg, "send", f"派工 {d.id}：{verdict.why}")
     else:
         d.reason = verdict.why
@@ -1608,7 +1610,7 @@ def cancel_done_text(d):
 
 def resend_refusal(d):
     """Why dispatch d cannot be resent, or None (failed, cancelled, or done and to be asked again)."""
-    if channel.info(d) is not None:
+    if channel.info(d) is not None or channel_local.info(d) is not None:
         return "頻道派工不能重送：要的話用 channel_send 再送一則"
     if remote.is_outgoing(d):
         return remote.RESEND_REFUSAL
@@ -1662,7 +1664,7 @@ def cmd_resend(cfg, run, out, did, *, sleep=time.sleep, snapshot_fn=None, status
     except (dispatch.DispatchError, RegistryError) as e:
         out(f"❌ {e}")
         return 2
-    out(f"已重送派工 {did}：{STATE_LABELS[d.state]}" + (f"（{d.reason}）" if d.reason else ""))
+    out(f"已重送派工 {did}：{STATE_LABELS[d.state]}" + (f"（{hp.reason_text(d.reason)}）" if d.reason else ""))
     return 0
 
 
@@ -1751,14 +1753,14 @@ def cmd_send(cfg, run, out, to, message, *, wait, timeout=600, sleep=time.sleep,
             out(f"❌ {e}")
             return 2
         if not wait:
-            out(f"派工 {did}：{STATE_LABELS[d.state]}" + (f"（{d.reason}）" if d.reason else "")
+            out(f"派工 {did}：{STATE_LABELS[d.state]}" + (f"（{hp.reason_text(d.reason)}）" if d.reason else "")
                 + (f"；sampan dispatches show {did} 看回覆" if d.state in ("queued", "sent") else ""))
             return 0
         if d.state == "done":
             out(d.reply or "")
             return 0
         if d.state in ("failed", "cancelled"):
-            out(f"❌ 派工 {did}{STATE_LABELS[d.state]}：{d.reason}")
+            out(f"❌ 派工 {did}{STATE_LABELS[d.state]}：{hp.reason_text(d.reason)}")
             return 1
         out(f"還在做，派工 {did}（sampan dispatches show {did} 看狀態）")
         return 124
@@ -1805,7 +1807,7 @@ def cmd_send_batch(cfg, run, out, names, message, *, wait, timeout=600, raw=Fals
             return 2
         if not wait:
             for d in items:
-                out(f"  派工 {d.id} → {d.to_name}：{STATE_LABELS[d.state]}" + (f"（{d.reason}）" if d.reason else ""))
+                out(f"  派工 {d.id} → {d.to_name}：{STATE_LABELS[d.state]}" + (f"（{hp.reason_text(d.reason)}）" if d.reason else ""))
             out("sampan dispatches show <編號> 看回覆")
             return 0
         for d in items:
@@ -1813,7 +1815,7 @@ def cmd_send_batch(cfg, run, out, names, message, *, wait, timeout=600, raw=Fals
                 out(f"──── {d.to_name}（派工 {d.id}）────")
                 out(d.reply or "")
             elif d.state in ("failed", "cancelled"):
-                out(f"❌ {d.to_name}（派工 {d.id}）{STATE_LABELS[d.state]}：{d.reason}")
+                out(f"❌ {d.to_name}（派工 {d.id}）{STATE_LABELS[d.state]}：{hp.reason_text(d.reason)}")
             else:
                 out(f"還在做：{d.to_name}（派工 {d.id}，sampan dispatches show {d.id} 看狀態）")
         if any(d.state not in dispatch.FINISHED for d in items):
@@ -1848,7 +1850,7 @@ def cmd_show(cfg, run, out, did, *, wait=0, sleep=time.sleep, clock=time.monoton
     out(f"派工 {d.id}：{label}" + (f"（{fine}）" if fine != label else ""))
     out(f"從 {_who(d)} 給 {d.to_name}（{d.to_agent}），建立 {fmt_local(parse_iso(d.created))}")
     if d.reason:
-        out(f"說明：{d.reason}")
+        out(f"說明：{hp.reason_text(d.reason)}")
     _show_history(out, d, h)
     if d.state == "done":
         out("──── 回覆 ────")

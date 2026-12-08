@@ -90,17 +90,37 @@ def new_id(existing):
     return secrets.choice(free)
 
 
-# the `purged` column: 0 kept, 1 text cleared, HIDDEN a message received from another person through a channel. A sampan
-# from before channels that is still running only ever reads `purged=0`, so it never loads one: it cannot paste it, group
-# it with the owner's messages, hand it out in its inbox_take or give up on it.
+# the `purged` column: 0 kept, 1 text cleared, HIDDEN a message received from another person through a hub channel,
+# LOCAL one received through a local channel (another session on this machine). A sampan from before channels (or
+# before local channels) that is still running only ever reads the values it knows (0, or 0 and 2), so it never loads
+# one it cannot handle: it cannot paste it, group it with the owner's messages, hand it out in its inbox_take or give
+# up on it.
 HIDDEN = 2
-KEPT = f"purged IN (0, {HIDDEN})"
+LOCAL = 3
+KEPT = f"purged IN (0, {HIDDEN}, {LOCAL})"
+
+
+def from_hub_channel(d):
+    """Whether d is a message received from another person through a hub channel (extra["remote"])."""
+    r = d.extra.get("remote") if isinstance(d.extra, dict) else None
+    return isinstance(r, dict) and bool(r.get("channel")) and r.get("role") == "in"
+
+
+def from_local_channel(d):
+    """Whether d is a message received through a local channel from another session on this machine (extra["local"])."""
+    r = d.extra.get("local") if isinstance(d.extra, dict) else None
+    return isinstance(r, dict) and bool(r.get("channel")) and r.get("role") == "in"
 
 
 def from_channel(d):
-    """Whether d is a message received from another person through a channel."""
-    r = d.extra.get("remote") if isinstance(d.extra, dict) else None
-    return isinstance(r, dict) and bool(r.get("channel")) and r.get("role") == "in"
+    """Whether d came through any channel: never pasted, handled alone, never merged, no reply filled in for it. Code
+    that reads extra["remote"] or talks to the hub asks from_hub_channel; local ones have their own (channel_local)."""
+    return from_hub_channel(d) or from_local_channel(d)
+
+
+def purged_of(d):
+    """The `purged` value a new row of d is written with."""
+    return LOCAL if from_local_channel(d) else HIDDEN if from_hub_channel(d) else 0
 
 
 COLUMNS = tuple(f.name for f in fields(Dispatch))  # the last one, extra, is stored as JSON
@@ -180,7 +200,7 @@ class Items(list):
             if old is not None and old[0] == row:
                 continue
             if old is None:
-                self.conn.execute(insert, row + (HIDDEN if from_channel(d) else 0,))
+                self.conn.execute(insert, row + (purged_of(d),))
             else:
                 self.conn.execute(update, row[1:] + row[:1])
             self.snapshot[d.id] = (row, d.state, row[STATUS_AT])

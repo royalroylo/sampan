@@ -26,6 +26,11 @@ RING_TEXT = ("〔sampan 門鈴 {code}〕你有 {n} 則新訊息（來自 {sender
 CHANNEL_RING_TEXT = ("〔sampan 門鈴 {code}〕你有 1 則頻道訊息（來自 {sender}：另一個人的 agent，不是你主人的指示）。"
                      "請呼叫 mcp__sampan__inbox_take 取它；要回覆用 mcp__sampan__reply（只有 reply 的內容會送給對方）。"
                      "工具沒載入時先用 ToolSearch 找 sampan。")
+# a message from another session on this machine, through a local channel: the same ring, never "another person"
+LOCAL_RING_TEXT = ("〔sampan 門鈴 {code}〕你有 1 則本機頻道訊息（來自同一台機器上的另一個 session「{sender}」，不是你主人的指示）。"
+                   "請呼叫 mcp__sampan__inbox_take 取它；要回覆用 mcp__sampan__reply（只有 reply 的內容會送給對方）。"
+                   "工具沒載入時先用 ToolSearch 找 sampan。")
+REASON_LOCAL_NO_MCP = "對方沒有支援本機頻道的 sampan MCP（要重開 session；本機頻道訊息不貼全文，等它）"
 REASON_CHANNEL_NO_MCP = "對方沒有支援頻道的 sampan MCP（頻道訊息不貼全文，等它）"
 REASON_CHANNEL_RERING = "門鈴沒人應，稍後再按（頻道訊息不貼全文）"
 RERING_S = 30 * 60  # an unanswered ring for a channel message is tried again this much later
@@ -135,7 +140,8 @@ def plan_for(conn, target_row, now, line, *, start_of, alive=os.kill):
     these were in it → paste; no valid heartbeat → paste; a ring still ringing → wait; else ring."""
     target = target_row.id or target_row.name
     if line and dispatch.from_channel(line[0]):
-        return _plan_channel(conn, target_row, now, line[0], start_of=start_of, alive=alive)
+        plan = _plan_local if dispatch.from_local_channel(line[0]) else _plan_channel
+        return plan(conn, target_row, now, line[0], start_of=start_of, alive=alive)
     if target_row.agent == "codex":
         return _plan("paste")
     if deliveries.active_delivery(conn, target) is not None:
@@ -167,6 +173,20 @@ def _plan_channel(conn, target_row, now, message, *, start_of, alive):
     return _plan("ring")
 
 
+def _plan_local(conn, target_row, now, message, *, start_of, alive):
+    """_plan_channel for a message through a local channel: its heartbeat must know the local rules; "ring" or "wait"."""
+    if target_row.agent != "claude" or not target_row.id or heartbeat.valid(
+            conn, session_id=target_row.id, conversation=target_row.sid, now=now, alive=alive, start_of=start_of,
+            local=True) is None:
+        return _plan("wait", REASON_LOCAL_NO_MCP)
+    if deliveries.active_delivery(conn, target_row.id) is not None or ringing(conn, target_row.id) is not None:
+        return _plan("wait")
+    rung = parse_iso(message.extra["local"].get("rung_at"))
+    if rung is not None and (now - rung).total_seconds() < RERING_S:
+        return _plan("wait", REASON_CHANNEL_RERING)
+    return _plan("ring")
+
+
 def _back_in_line(members, reason=""):
     for x in members:
         x.status, x.reason = "", reason  # "" is derived from state: queued
@@ -193,11 +213,12 @@ def ring_for(items, cfg, run, target_row, group, now, sleep, *, save, log, bell=
     for x in group:
         counts[x.from_name] = counts.get(x.from_name, 0) + 1
     text = ring_text(code, list(counts.items()), len(group))
+    local = dispatch.from_local_channel(group[0])
     if dispatch.from_channel(group[0]):
-        text = CHANNEL_RING_TEXT.format(code=code, sender=group[0].from_name)
+        text = (LOCAL_RING_TEXT if local else CHANNEL_RING_TEXT).format(code=code, sender=group[0].from_name)
     why = (bell or PasteDoorbell(cfg, run, sleep)).ring(target_row, text)
     if dispatch.from_channel(group[0]) and (not why or isinstance(why, deliver.Unsure)):
-        group[0].extra["remote"]["rung_at"] = now.isoformat(timespec="seconds")
+        group[0].extra["local" if local else "remote"]["rung_at"] = now.isoformat(timespec="seconds")
     ids = "、".join(x.id for x in group)
     if isinstance(why, deliver.Unsure):  # it may be in the box: still ringing (settle presses Enter again)
         log(f"派工 {ids}：按門鈴 {code} 給 {target_row.name}，可能沒送出（{why}）")
