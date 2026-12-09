@@ -18,7 +18,7 @@ class Cmd(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.db = self.dir / "hub.db"
         hub, _, _ = person_hub(path=self.db)
-        enroll(hub, Device("alice"), "alice")
+        self.alice = enroll(hub, Device("alice"), "alice")
         hub.close()
         self.file = self.dir / "charter.txt"
         self.file.write_text("rule one\nrule two\n", encoding="utf-8")
@@ -86,6 +86,30 @@ class ShowListArchiveTest(Cmd):
         self.assertIn("@alice", text)
         self.run_cli("create", "bare")
         self.assertIn("公約：（無）", self.run_cli("show", "bare")[1])
+
+    def test_a_channel_made_without_a_charter_stores_text_and_the_members_list_works(self):
+        """From the CLI, no --charter-file: the charter is "" (text), not b"" (a BLOB that is not JSON and breaks every
+        member's list)."""
+        import json
+
+        from sampan.hub.core import HubCore
+        self.assertEqual(self.run_cli("create", "bare")[0], 0)
+        self.run_cli("add", "bare", "alice")
+        empty = self.dir / "empty.txt"
+        empty.write_bytes(b"")
+        self.assertEqual(self.run_cli("create", "bare2", "--charter-file", str(empty))[0], 0)
+        self.run_cli("add", "bare2", "alice")
+        hub = HubCore(self.db)
+        try:
+            kinds = {r[0]: r[1] for r in hub.db.execute("SELECT name, typeof(charter) FROM channels WHERE name LIKE 'bare%'")}
+            self.assertEqual(kinds, {"bare": "text", "bare2": "text"})
+            channels = hub.directory(self.alice.who())["channels"]
+            self.assertEqual({c["name"]: c["charter"] for c in channels if c["name"].startswith("bare")}, {"bare": "", "bare2": ""})
+            json.dumps(channels)  # what the member's /v1/peers answers
+        finally:
+            hub.close()
+        self.assertIn("公約：（無）", self.run_cli("show", "bare")[1])
+        self.assertIn("公約：（無）", self.run_cli("show", "bare2")[1])
 
     def test_show_does_not_run_a_terminal_code_in_an_old_charter(self):
         con = sqlite3.connect(self.db)

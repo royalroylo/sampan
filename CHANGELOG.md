@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 Upgrading: the new commands run on the hub host, so **the hub host needs 0.34.1** (restart `sampan hub serve`; member machines need nothing). The hub database stays at version 3 and the wire protocol does not change. Back up `hub.db` before the upgrade. Going back to 0.34.0 later: the old version does not know the archive mark, so an archived channel could be resumed or added to again.
 
 ### Added
-- `sampan hub channel charter NAME --charter-file FILE [--no-reconsent]`: change a channel's charter. By default every member must agree again, and that holds the moment the command commits: in one transaction every member gets a new seat, the channel's joined sessions are cleared, and what is queued, delivered and not taken, or taken and not answered, is voided (the receiving machine is told the message was withdrawn, whoever sent it; senders get a failure receipt). Members stay members. `--no-reconsent` changes the text only. The same text changes nothing. The audit trail records a keyed fingerprint of old and new charter, never the text.
+- `sampan hub channel charter NAME --charter-file FILE [--no-reconsent]`: change a channel's charter. By default every member must agree again, and that holds the moment the command commits: in one transaction every member gets a new seat, the channel's joined sessions are cleared, and every message of the channel that is queued, delivered or taken (answered or not) is voided (the receiving machine is told the message was withdrawn, whoever sent it; senders get a failure receipt). Members stay members. `--no-reconsent` changes the text only. The same text changes nothing. The audit trail records a keyed fingerprint of old and new charter, never the text.
 - `sampan hub channel archive NAME`: members out, joined sessions and waiting messages dropped, the name kept for good; `add`, `resume`, `pause`, `remove` and `charter` are refused on it. The mark is a `channel-archived:NAME` row in the hub's meta table (no schema change), not "paused with no members".
 - `sampan hub channel show NAME` (charter line by line, creation time, state, members and their joined public names; read only) and `sampan hub channel list --all` (archived channels too, marked).
 - Audit line `channel-binding-ignored` (reason `seat-changed`) when a machine still reports a join under an earlier seat; once for each machine, channel and seat.
@@ -24,6 +24,7 @@ Upgrading: the new commands run on the hub host, so **the hub host needs 0.34.1*
 - docs/hub.md (and docs/en/): changing and reading a charter, archiving, pause versus archive, questions, and the note on going back to 0.34.0.
 
 ### Known limits
+- A reply or receipt that was already delivered is only voided; no withdrawal is sent for it. On archive, the failure receipts of the voided messages are queued for machines of people who are no longer members (those machines drop them). `--all` and `--no-reconsent` sit in the argument table of the whole `hub` command and are refused for other sub-commands.
 - Members are not notified of a charter change or an archive: the administrator has to tell them (a notice is for a later release).
 
 ## [0.34.0] - 2026-12-08

@@ -49,7 +49,7 @@ sampan channel join team web
 
 ## 之後
 
-- 公約被管理者換掉時，你接上的 session 會被清出頻道（成員資格還在）。重新執行第 5 步，看新公約並同意。管理者會另外通知你。
+- 公約被管理者換掉時，你接上的 session 會被清出頻道（成員資格還在）。重新執行第 5 步，看新公約並同意。管理者會另外通知你。換公約後約一分鐘內 join，可能還拿到舊資料，等一下再 join。
 - 想離開：`sampan channel leave team web`。
 - 收不到訊息時先看 `sampan channel list` 有沒有「已接上」，再看 hub.md 的「什麼情況收不到」。
 

@@ -49,7 +49,7 @@ It shows the charter and the risks, and **you type `yes` (or 「同意」) yours
 
 ## Afterwards
 
-- When the administrator changes the charter, your joined session is cleared from the channel (you stay a member). Run step 5 again, read the new charter and agree. The administrator will tell you separately.
+- When the administrator changes the charter, your joined session is cleared from the channel (you stay a member). Run step 5 again, read the new charter and agree. The administrator will tell you separately. A join within about a minute of the change may still get the old data; wait a moment, then join.
 - To leave: `sampan channel leave team web`.
 - If nothing arrives, check that `sampan channel list` says the session is joined, then read "When a message does not arrive" in hub.md.
 

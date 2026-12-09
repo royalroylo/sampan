@@ -57,7 +57,9 @@ class ChannelMixin:
         with self._lock:
             if not hp.channel_name_ok(name):
                 raise hp.ProtoError("bad-request", "頻道名稱只能是英數、點、底線、減號，最多 32 字")
-            if charter:
+            if not charter:
+                charter = ""  # never b"": a stored BLOB is not JSON and would break every member's list
+            else:
                 try:
                     charter = hp.load_notice(charter if isinstance(charter, bytes) else charter.encode("utf-8"))
                 except ValueError as e:

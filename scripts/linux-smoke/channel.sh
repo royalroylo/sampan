@@ -132,7 +132,7 @@ in_ bob 'grep 拒收 ~/.local/state/sampan/actions.log | tail -3'
 
 step "6a. the charter changes (members agree again)"
 in_ hub "printf 'second charter\n' > ~/charter2.txt"
-in_ hub "$H channel charter team --charter-file ~/charter2.txt $D" | grep -q 重新同意 && ok "the administrator was told members must agree again" || bad "charter output"
+out=$(in_ hub "$H channel charter team --charter-file ~/charter2.txt $D"); grep -q 重新同意 <<<"$out" && ok "the administrator was told members must agree again" || bad "charter output"
 expect "the hub shows no joined session for either member" in_ hub "$H channel show team $D | grep -c 還沒接上 | grep -qx 2"
 expect "the hub shows the new charter" in_ hub "$H channel show team $D | grep -q 'second charter'"
 for c in alice bob; do
@@ -146,19 +146,19 @@ for c in alice bob; do
     expect "$c was shown the new charter and joined again" in_ "$c" 'grep -q "│ second charter" ~/join.log && grep -q 已接上 ~/join.log'
 done
 expect "alice sees bob's session again" waitfor 90 alice 'sampan channel list | grep -q "@bob　api"'
-in_ hub "$H audit $D" | grep -q channel-charter-changed && ok "the audit trail has the change" || bad "audit line"
+out=$(in_ hub "$H audit $D"); grep -q channel-charter-changed <<<"$out" && ok "the audit trail has the change" || bad "audit line"
 expect "the audit trail does not hold the charter text" in_ hub "! $H audit $D | grep -q 'second charter'"
 
 step "6b. a typo fix without new consent"
 in_ hub "printf 'second charter!\n' > ~/charter3.txt"
-in_ hub "$H channel charter team --charter-file ~/charter3.txt --no-reconsent $D" | grep -q 不會重新同意 && ok "the administrator was told" || bad "no-reconsent output"
+out=$(in_ hub "$H channel charter team --charter-file ~/charter3.txt --no-reconsent $D"); grep -q 不會重新同意 <<<"$out" && ok "the administrator was told" || bad "no-reconsent output"
 sleep 20
 expect "the joins stand" in_ alice 'sampan channel list | grep -q "本機.*已接上"'
 in_ alice "tmux send-keys -t web 'CHSEND team @bob/api after-typo' Enter"
 expect "and a message still goes through" waitfor 90 bob 'grep -q "│ after-typo" ~/taken.log'
 
 step "6c. the channel is archived"
-in_ hub "$H channel archive team $D" | grep -q 已封存 && ok "archived" || bad "archive output"
+out=$(in_ hub "$H channel archive team $D"); grep -q 已封存 <<<"$out" && ok "archived" || bad "archive output"
 expect "list leaves it out" in_ hub "! $H channel list $D | grep -q '^team'"
 expect "list --all marks it" in_ hub "$H channel list --all $D | grep -q 'team（已封存）'"
 expect "show still works" in_ hub "$H channel show team $D | grep -q 'second charter'"

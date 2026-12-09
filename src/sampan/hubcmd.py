@@ -746,7 +746,7 @@ def cmd_channel(args, out):
             or (sub == "charter" and not args.charter_file):
         out(CHANNEL_USAGE)
         return 2
-    charter = b""
+    charter = ""
     if args.charter_file:
         charter, why = _read_charter(args.charter_file)
         if why:
