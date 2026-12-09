@@ -228,14 +228,37 @@ sampan hub channel create team [--charter-file charter.txt]
 sampan hub channel add team alice
 sampan hub channel remove team alice
 sampan hub channel pause team        # resume to undo
-sampan hub channel list
+sampan hub channel list [--all]      # --all: archived ones too
+sampan hub channel show team         # charter, creation time, members and the public names they joined (0.34.1)
+sampan hub channel charter team --charter-file new-charter.txt [--no-reconsent]   # change the charter (0.34.1)
+sampan hub channel archive team      # archive (0.34.1)
 ```
 
 - Only approved people can be added. Channel names, member names and public session names take letters, digits, `.`, `_`, `-`, at most 32 characters. A channel name is never reused.
 - The administrator **cannot** join a session for a member.
 - Pause: new messages are refused, queued ones wait for the resume (or expire), and replies to delivered ones still go through. Removing a member, `people revoke` or revoking a machine drops the related queued messages and replies; messages already taken and not yet answered take no reply any more (also after being added again), and the sender is told they failed.
 
+**Changing the charter, reading it, archiving (0.34.1)**
+
+- `show` prints the current charter line by line (an empty one reads "(none)"), the creation time, whether it is paused or archived, and the members with the public names they joined. It only reads: it does not write to the database.
+- `charter` replaces the charter with a new file, under the same rules as `create` (UTF-8, within 8 KiB, not empty). The same text as now changes nothing ("the charter is unchanged"). A paused channel can change it; an archived one cannot.
+  - **By default every member must agree again, and that holds the moment the command finishes**: in one transaction the hub gives each member a new seat, clears every joined session of the channel, and voids what is queued, delivered and not yet taken, and what was taken and not yet answered. Members stay members, and no "member removed" line is written. The receiving machine is told the message was withdrawn, and the sender gets a failure receipt. Right after, the old sessions neither receive nor send; no machine has to sync first.
+  - Members are not notified: **tell them to run `sampan channel join` again**. A join within about a minute of the change may still get the old data; wait a moment. A member machine that was off finds its old joins do not come back; the audit trail has one `channel-binding-ignored` line (reason `seat-changed`).
+  - `--no-reconsent`: the text only (a typo, an added note). Seats, joined sessions and messages stay as they are, and members do not agree again.
+  - The audit trail gets `channel-charter-changed` with a fingerprint of the old and new charter (the first 12 characters of a keyed hash made with the hub's secret), the lengths and whether agreement was asked again, **never the charter itself**.
+- `archive` closes a channel when a project is over. In one transaction: every member is removed, joined sessions are cleared, queued and delivered-not-taken messages are dropped as a whole, and the channel is marked paused and archived. An archived channel takes no messages; `add`, `resume`, `pause`, `remove` and `charter` are refused; `list` leaves it out (`list --all` marks it "archived"); `show` still works. The name is **kept for good** and cannot be created again. Archiving twice is not an error. The mark lives in the hub database's existing meta table (`channel-archived:<name>`); the database version does not change.
+- **Pause is not archive**: paused keeps the queued messages, which go on after a resume (or expire); archived drops them all and does not come back. A channel the administrator paused and then emptied of members is **not** archived: `resume` and `add` work as before.
+
+**Questions**
+- The charter is wrong; can the channel be deleted? No, only archived. Fix a wrong charter with `charter`; a typo only needs `--no-reconsent`.
+- What must members do after a charter change? Run `sampan channel join channel session` again, read the new charter and agree. You have to tell them.
+- Can an archived channel's name be used again? No. Use a new name for a new channel.
+- Can an archive be undone? There is no command for it. Create a new channel and add people again.
+- **Deploying and going back**: these commands need sampan 0.34.1 on the hub host; the hub database format is unchanged (still version 3). Back up `hub.db` first, as in the maintenance steps. If you go back to 0.34.0: the old version **does not know the archive mark**, so an archived channel may be brought back by `resume` or `add`. Check before going back, or do not touch those channels afterwards.
+
 ### Member (on their own machine)
+
+Someone newly added starts with the [channel member guide](channel-member-guide.md) (5 steps).
 
 First: sign in with an account as under Setup, keep `sampan connect` running, run `sampan mcp install`, then restart the session you will join.
 

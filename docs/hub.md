@@ -228,14 +228,37 @@ sampan hub channel create team [--charter-file 公約.txt]
 sampan hub channel add team alice
 sampan hub channel remove team alice
 sampan hub channel pause team        # resume 恢復
-sampan hub channel list
+sampan hub channel list [--all]      # --all：連已封存的也列
+sampan hub channel show team         # 公約、建立時間、成員與各自接上的公開名（0.34.1）
+sampan hub channel charter team --charter-file 新公約.txt [--no-reconsent]   # 換公約（0.34.1）
+sampan hub channel archive team      # 封存（0.34.1）
 ```
 
 - 只能加已核准的人。頻道名稱、成員名稱與 session 的公開名只收英數、`.`、`_`、`-`，最多 32 字。頻道名稱不重用。
 - 管理者**不能**替成員接 session。
 - 暫停：拒收新訊息，排隊中的留著等恢復（或過期），已送達那則的回覆照常。移除成員、`people revoke`、撤銷機器：相關的排隊訊息與回覆都丟掉；對方已經取走、還沒回的那些也不再收回覆（加回來也一樣），寄件人收到失敗。
 
+**改公約、看公約、封存（0.34.1）**
+
+- `show`：逐行印出現在的公約（空的顯示「（無）」）、建立時間、暫停或封存狀態、成員和各自接上的公開名。唯讀，不改資料庫。
+- `charter`：用新的檔取代公約，檔案規則和 `create` 一樣（UTF-8、8 KiB 內、不能是空的）。內容和現有的一模一樣就什麼都不動，回「公約沒有變」。暫停中的頻道可以換；已封存的不行。
+  - **預設要成員重新同意，而且當下就生效**：hub 在同一筆交易裡換掉每個成員的 seat、清掉這個頻道所有接上的 session、作廢排隊中和已送達未取走（含已取走還沒回）的訊息；成員資格留著，不寫「移出成員」。收件機器收到「撤回」，寄件人收到失敗回執。換完之後舊 session 馬上收不到也送不出，不用等成員機器同步。
+  - 成員不會被通知：請**另外告訴他們重新執行 `sampan channel join`**。換公約後約 1 分鐘內 join，可能還拿到舊資料，等一下再 join。成員機器離線時，回來後舊的接上紀錄不會復活，稽核裡有一行 `channel-binding-ignored`（原因 `seat-changed`）。
+  - `--no-reconsent`：只換文字（錯字、補充說明），seat、接上的 session 和訊息都不動，成員不會重新同意。
+  - 稽核寫 `channel-charter-changed`，記新舊公約的指紋（hub 的祕密金鑰算出來的前 12 碼）、長度、有沒有要求重新同意，**不記公約全文**。
+- `archive`：專案結束時收起頻道。同一筆交易：成員全部移出、接上的 session 清掉、排隊和已送達未取走的訊息整批丟掉、頻道標成暫停並加上封存標記。封存後不收訊息、`add`、`resume`、`pause`、`remove`、`charter` 都被拒，`list` 預設不列（`list --all` 會標「已封存」），`show` 還看得到。名字**永遠保留**，不能再 `create`。再封存一次不算錯。標記放在 hub 資料庫既有的 meta 表（`channel-archived:<名稱>`），不升資料庫版本。
+- **暫停和封存不一樣**：暫停＝排隊中的訊息留著，恢復後繼續送（或過期）；封存＝整批丟掉，也不會恢復。管理者先暫停再把成員移光的頻道**不算**封存，`resume`、`add` 照常。
+
+**常見問答**
+- 公約寫錯了，不能直接刪頻道嗎？不能刪，只能封存。公約有錯就 `charter`；只是錯字用 `--no-reconsent`。
+- 換公約後成員要做什麼？重新執行 `sampan channel join 頻道 session`，看新公約並同意。要由你另外通知。
+- 封存的頻道名字能再用嗎？不能。要新頻道就用新名字。
+- 封存能還原嗎？沒有還原指令。要繼續用就建一個新頻道、重新加人。
+- **部署與回退**：這些指令要在 hub 主機的 sampan 升到 0.34.1 才有，hub 資料庫格式不變（仍是版本 3）。升級前照維運流程備份 `hub.db`。若回退到 0.34.0：舊版**不認得封存標記**，被封存的頻道可能被 `resume` 或 `add` 重新用起來，所以回退前先確認沒有要保持封存的頻道，或回退後不要對它們動作。
+
 ### 成員（自己的機器）
+
+新加入的人先看 [頻道成員上手指南](channel-member-guide.md)（5 步）。
 
 前置：照「設定」用帳號登入、`sampan connect` 常駐、`sampan mcp install` 後重開要接的 session。
 
