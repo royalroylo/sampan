@@ -193,6 +193,8 @@ def membership(cfg, store, channel, person, session_id, now):
     entry = cache["channels"].get(channel)
     if entry is None or cache["handle"] != handle:
         return _drop("not-joined", "已經不在這個頻道")
+    if b["seat"] != entry["seat"]:  # the charter changed (or removed and added): joined under another consent. The list that
+        return _drop("not-joined", "公約或成員資格變了，要重新 join")  # says so also drops the binding; this is for the instant between
     if person not in _handles(entry):  # removed, or added since the list was taken: not before the list shows them
         return _wait("other", "寄件人不在頻道成員名單")
     if entry["paused"]:

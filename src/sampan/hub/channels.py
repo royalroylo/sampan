@@ -10,6 +10,9 @@ from .. import hubproto as hp
 from .atomic import atomic
 
 NO_SUCH = "沒有頻道 {name}"
+ARCHIVED = "頻道 {name} 已封存"
+ARCHIVE_KEY = "channel-archived:{name}"  # in meta: archiving is its own mark, not a paused channel without members
+FINGERPRINT = 12
 MAX_BINDINGS = 50  # of one machine
 STATUSES = ("idle", "busy", "offline")
 BINDING_LINES_A_DAY = 200  # join and leave lines of one person in the audit trail: a client chooses how often it changes its list
@@ -20,6 +23,16 @@ class ChannelMixin:
         row = self.db.execute("SELECT * FROM channels WHERE name=?", (name,)).fetchone()
         if row is None:
             raise hp.ProtoError("not-found", NO_SUCH.format(name=name))
+        return row
+
+    def _archived(self, name):
+        return self.meta(ARCHIVE_KEY.format(name=name)) is not None
+
+    def _open_channel(self, name):
+        """The channel, for a change that an archived one does not take."""
+        row = self._channel(name)
+        if self._archived(name):
+            raise hp.ProtoError("bad-request", ARCHIVED.format(name=name))
         return row
 
     def _member(self, channel, sub_key):
@@ -59,7 +72,7 @@ class ChannelMixin:
     @atomic(immediate=True)
     def channel_add(self, name, handle, actor="admin"):
         with self._lock:
-            self._channel(name)
+            self._open_channel(name)
             person = self._person(handle)
             if person["state"] != "active":
                 raise hp.ProtoError("bad-request", "只能加已核准的人")
@@ -75,7 +88,7 @@ class ChannelMixin:
     @atomic(immediate=True)
     def channel_remove(self, name, handle, actor="admin"):
         with self._lock:
-            self._channel(name)
+            self._open_channel(name)
             person = self._person(handle)
             if not self._member(name, person["sub_key"]):
                 raise hp.ProtoError("not-found", f"{handle} 不在頻道 {name}")
@@ -88,22 +101,80 @@ class ChannelMixin:
     @atomic(immediate=True)
     def channel_pause(self, name, paused, actor="admin"):
         with self._lock:
-            self._channel(name)
+            self._open_channel(name)
             self.db.execute("UPDATE channels SET paused=? WHERE name=?", (int(paused), name))
             self.audit(actor, "channel-paused" if paused else "channel-resumed", name)
             self._commit()
             self._cond.notify_all()
             return {"name": name, "paused": bool(paused)}
 
-    def channel_list(self):
+    @atomic(immediate=True)
+    def channel_charter(self, name, charter, reconsent=True, actor="admin"):
+        """Replace the charter (the file's bytes). By default every member must agree again, and that is true the moment this
+        commits: a new seat for each, no binding left, nothing still waiting or handed over stands (so no old session
+        sends or receives before any machine has heard). Members stay. reconsent False: the text only.
+        {changed, reconsent}."""
         with self._lock:
-            out = []
-            for c in self.db.execute("SELECT * FROM channels ORDER BY name").fetchall():
-                members = [{"handle": p["handle"], "sessions": [
-                    r["public"] for r in self.db.execute("SELECT public FROM channel_bindings WHERE channel=? AND sub_key=? ORDER BY public",
-                                                         (c["name"], p["sub_key"]))]} for p in self._members(c["name"])]
-                out.append({"name": c["name"], "paused": bool(c["paused"]), "created_at": c["created_at"], "members": members})
-            return out
+            row = self._open_channel(name)
+            try:
+                text = hp.load_notice(charter if isinstance(charter, bytes) else charter.encode("utf-8"))
+            except ValueError as e:
+                raise hp.ProtoError("bad-request", str(e).replace("須知", "公約")) from None
+            if text == row["charter"]:
+                return {"changed": False, "reconsent": False}
+            if reconsent:
+                self._channel_reset(name)
+                for m in self.db.execute("SELECT rowid AS r FROM channel_members WHERE channel=?", (name,)).fetchall():
+                    self.db.execute("UPDATE channel_members SET seat=? WHERE rowid=?", (hp.new_id(), m["r"]))
+            self.db.execute("UPDATE channels SET charter=? WHERE name=?", (text, name))
+            self.audit(actor, "channel-charter-changed", name,
+                       (f"old={self._fingerprint(row['charter'])} new={self._fingerprint(text)} "
+                        f"len={len(row['charter'])}->{len(text)} reconsent={'yes' if reconsent else 'no'}")[:200])
+            self._commit()
+            self._cond.notify_all()
+            return {"changed": True, "reconsent": bool(reconsent)}
+
+    def _fingerprint(self, text):
+        """Which charter, without saying what it is: keyed with the hub's secret, so a short or guessable text is not
+        recovered from the audit trail."""
+        return self._derive("charter", text)[:FINGERPRINT]
+
+    @atomic(immediate=True)
+    def channel_archive(self, name, actor="admin"):
+        """Close a channel for good: paused, no member, nothing waiting, the name kept. {name, already}."""
+        with self._lock:
+            self._channel(name)
+            if self._archived(name):
+                return {"name": name, "already": True}
+            self._channel_reset(name)
+            self.db.execute("DELETE FROM channel_members WHERE channel=?", (name,))
+            self.db.execute("UPDATE channels SET paused=1 WHERE name=?", (name,))
+            self.set_meta(ARCHIVE_KEY.format(name=name), self._t())
+            self.audit(actor, "channel-archived", name)
+            self._commit()
+            self._cond.notify_all()
+            return {"name": name, "already": False}
+
+    def channel_show(self, name):
+        with self._lock:
+            try:
+                c = self._channel(name)
+            except hp.ProtoError:
+                names = [r["name"] for r in self.db.execute("SELECT name FROM channels ORDER BY name")]
+                raise hp.ProtoError("not-found", f"沒有這個頻道 {name}；現有頻道：" + ("、".join(names) or "（無）")) from None
+            return {**self._summary(c), "charter": c["charter"]}
+
+    def _summary(self, c):
+        members = [{"handle": p["handle"], "sessions": [
+            r["public"] for r in self.db.execute("SELECT public FROM channel_bindings WHERE channel=? AND sub_key=? ORDER BY public",
+                                                 (c["name"], p["sub_key"]))]} for p in self._members(c["name"])]
+        return {"name": c["name"], "paused": bool(c["paused"]), "archived": self._archived(c["name"]), "created_at": c["created_at"],
+                "members": members}
+
+    def channel_list(self, all=False):
+        with self._lock:
+            out = [self._summary(c) for c in self.db.execute("SELECT * FROM channels ORDER BY name").fetchall()]
+            return out if all else [c for c in out if not c["archived"]]
 
     # ---------- what the members' machines say, and what they are shown ----------
 
@@ -128,6 +199,8 @@ class ChannelMixin:
             key = (channel, sid)
             seat = self._seat(channel, m)
             if key in kept or seat is None or b.get("seat") != seat:  # joined before a removal, or by another account
+                if seat is not None and key not in kept:
+                    self._note_old_seat(m, person, channel, public, b.get("seat"), seat)
                 continue
             if self.db.execute("SELECT 1 FROM channel_bindings WHERE channel=? AND sub_key=? AND public=?",
                                (channel, person["sub_key"], public)).fetchone():
@@ -144,6 +217,18 @@ class ChannelMixin:
         changes += [("channel-left", key[0], row["public"]) for key, row in old.items() if key not in kept]
         if changes:
             self._audit_bindings(m, handle, changes)
+
+    def _note_old_seat(self, m, person, channel, public, told, seat):
+        """A machine still says it joined under an earlier seat of the member (the charter changed, or the member was removed
+        and added again): the audit trail says why it was left out, once for each machine, channel and current seat. A
+        machine that is no longer a member, or re-registered (another ref), is not this."""
+        if not isinstance(told, str) or told.partition(".")[0] == seat.partition(".")[0]:
+            return
+        key, now_seat = f"seat-changed:{m['machine_id']}:{channel}", seat.partition(".")[0]
+        if self.meta(key) == now_seat:
+            return
+        self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, now_seat))
+        self.audit(m["client_id"], "channel-binding-ignored", channel, f"seat-changed {person['handle']}/{public}")
 
     def _audit_bindings(self, m, handle, changes):
         """One line a change, up to BINDING_LINES_A_DAY for a person (their machines together); then one line that says
@@ -348,6 +433,25 @@ class ChannelMixin:
                 self._channel_withdrawn(e, now)
             elif answered is None:
                 self._channel_receipt(e, "rejected", "not-joined", now)
+
+    def _channel_reset(self, channel):
+        """Everything of this channel that was joined or is on its way stands no more, all at once: bindings, what waits
+        (queued, delivered), what was handed over (taken). Members stay. The messages are voided first, then the words
+        about them are written: each sender is told (unless the reply is in hand), and the machine that was handed a
+        message is always told it was withdrawn, whoever sent it. The caller commits."""
+        now = self._now()
+        self.db.execute("DELETE FROM channel_bindings WHERE channel=?", (channel,))
+        live = self.db.execute("SELECT * FROM envelopes WHERE channel=? AND state IN ('queued','delivered','taken')", (channel,)).fetchall()
+        void = [e for e in live if not (e["hub"] and e["phase"] in ("rejected", "expired"))  # the hub's word of failure stays
+                and (e["state"] != "taken" or e["kind"] == "message")]  # a reply or receipt already taken is in its hands
+        answered = {e["in_reply_to"] for e in live if e["kind"] == "reply" and e["state"] == "taken"}
+        for e in void:
+            self.db.execute("UPDATE envelopes SET state='rejected', reason='not-joined', body=NULL WHERE id=?", (e["id"],))
+        for e in (e for e in void if e["kind"] == "message" and not e["hub"]):
+            if e["state"] in ("delivered", "taken"):  # it may be stored there already
+                self._channel_withdrawn(e, now)
+            if e["id"] not in answered:
+                self._hub_receipt(e, "rejected", "not-joined", now)
 
     def _channel_drop(self, person, channel=None):
         """This person is out of `channel` (None: of every channel): membership, bound sessions, everything of theirs still

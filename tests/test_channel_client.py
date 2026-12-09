@@ -119,6 +119,14 @@ class GateTest(Joined):
         self.store.unbind("team", ID)
         self.assertEqual(self.verdict(), ("drop", "not-joined"))
 
+    def test_a_binding_under_another_seat_is_not_a_member(self):
+        """A guard for the instant between a list that says another seat and the binding being dropped with it (the hub has
+        already cleared its side): what is joined under the old consent is never put into the session."""
+        data = self.store.get(channel.CACHE)
+        data["items"][0]["seat"] = "new-seat"
+        self.store.put(channel.CACHE, data)
+        self.assertEqual(self.verdict(), ("drop", "not-joined"))
+
     def test_not_now(self):
         self.assertEqual(self.verdict(now=NOW + timedelta(seconds=121)), ("wait", "other"))
         self.assertEqual(self.verdict(row=None), ("wait", "not-running"))
