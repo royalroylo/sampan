@@ -98,7 +98,9 @@ def build_parser():
     hb.add_argument("name", nargs="?", help="session 名稱（publish、unpublish）、機器（approve、revoke：#ref、owner/名稱或名稱），或 people 的 approve／revoke")
     hb.add_argument("person", nargs="?", help="people approve／revoke：#ref 或名稱；channel：頻道名稱")
     hb.add_argument("member", nargs="?", help="channel add／remove：成員的名稱（handle）")
-    hb.add_argument("--charter-file", dest="charter_file", help="channel create：頻道公約的檔（UTF-8，8 KiB 內）")
+    hb.add_argument("--charter-file", dest="charter_file", help="channel create、charter：頻道公約的檔（UTF-8，8 KiB 內）")
+    hb.add_argument("--no-reconsent", dest="no_reconsent", action="store_true", help="channel charter：只換文字，成員不用重新同意")
+    hb.add_argument("--all", action="store_true", help="channel list：連已封存的頻道一起列")
     hb.add_argument("--handle", help="people approve：這個人的名稱（核准時指定，撤銷也不釋出）")
     hb.add_argument("--join-owner", dest="join_owner", help="people approve：併入既有的 owner（看得到它所有機器；要加 --confirm-join）")
     hb.add_argument("--confirm-join", dest="confirm_join", action="store_true", help="people approve：已確認現有成員同意併入")
@@ -791,7 +793,7 @@ def _cmd_hub(cfg, run, args):
                 and not (args.action == "install" and args.print_only)
     else:
         acting = args.action in ("publish", "unpublish", "serve", "approve", "revoke") or (args.action == "install" and not args.print_only) \
-            or (args.action == "people" and args.name is not None) or (args.action == "channel" and args.name != "list")
+            or (args.action == "people" and args.name is not None) or (args.action == "channel" and args.name not in ("list", "show"))
     if acting and cfg.mcp_confirm:
         if args.cmd == "hub" and args.action == "serve":
             # what a service manager starts and restarts (KeepAlive): a process table that cannot be read is no reason to

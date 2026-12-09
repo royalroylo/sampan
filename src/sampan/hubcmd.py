@@ -643,9 +643,9 @@ def old_note(version):
 V1_NOTE = old_note(1)
 
 
-def _open_core(args, *, write=False, revoking=False):
+def _open_core(args, *, write=False, revoking=False, readonly=False):
     """(core, None) or (None, why not). These commands never migrate: an older database is read only, and writing to it
-    waits for `hub serve`. revoking: the one exception, a version 2 database takes it as it is (version 1: cmd_revoke)."""
+    waits for `hub serve`. readonly: a current database too is opened for reading only. revoking: the one exception, a version 2 database takes it as it is (version 1: cmd_revoke)."""
     from .hub import schema
     from .hub.core import HubCore
     path = _hub_db(args)
@@ -663,7 +663,7 @@ def _open_core(args, *, write=False, revoking=False):
             if write:
                 return None, f"資料庫還是 v{found}：請先重啟 hub 以升級資料庫"
             return HubCore(path, readonly=True), None
-        return HubCore(path), None
+        return HubCore(path, readonly=readonly), None
     except schema.UpgradeError as e:
         return None, str(e)
 
@@ -720,29 +720,40 @@ def cmd_machines(args, out):
     return 0
 
 
-CHANNEL_USAGE = "❌ 用法：sampan hub channel create NAME [--charter-file FILE]｜add NAME HANDLE｜remove NAME HANDLE｜pause NAME｜resume NAME｜list"
+CHANNEL_USAGE = ("❌ 用法：sampan hub channel create NAME [--charter-file FILE]｜add NAME HANDLE｜remove NAME HANDLE｜pause NAME｜resume NAME｜"
+                 "show NAME｜charter NAME --charter-file FILE [--no-reconsent]｜archive NAME｜list [--all]")
+
+
+def _read_charter(path):
+    """The file's bytes (one more than the most, so a file that is too big says so), or the reason it can not be read."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(hp.NOTICE_MAX + 1), None
+    except OSError as e:
+        return None, f"公約檔讀不到（{type(e).__name__}）"
 
 
 def cmd_channel(args, out):
     """sampan hub channel …: channels and their members, on the hub host."""
     sub, name, handle = args.name, args.person, args.member
     needs = {"create": (True, False), "add": (True, True), "remove": (True, True), "pause": (True, False), "resume": (True, False),
-             "list": (False, False)}
+             "show": (True, False), "charter": (True, False), "archive": (True, False), "list": (False, False)}
     if sub not in needs or (bool(name), bool(handle)) != needs[sub]:
         out(CHANNEL_USAGE)
         return 2
-    charter = ""
+    no_reconsent, show_all = getattr(args, "no_reconsent", False), getattr(args, "all", False)
+    if (args.charter_file and sub not in ("create", "charter")) or (no_reconsent and sub != "charter") or (show_all and sub != "list") \
+            or (sub == "charter" and not args.charter_file):
+        out(CHANNEL_USAGE)
+        return 2
+    charter = b""
     if args.charter_file:
-        if sub != "create":
-            out(CHANNEL_USAGE)
+        charter, why = _read_charter(args.charter_file)
+        if why:
+            out(f"❌ {why}：要是 UTF-8、{hp.NOTICE_MAX} 位元組內")
             return 2
-        try:
-            with open(args.charter_file, "rb") as fh:
-                charter = fh.read(hp.NOTICE_MAX + 1).decode("utf-8")
-        except (OSError, UnicodeDecodeError) as e:
-            out(f"❌ 公約檔讀不到（{type(e).__name__}）：要是 UTF-8、{hp.NOTICE_MAX} 位元組內")
-            return 2
-    core, problem = _open_core(args, write=sub != "list")
+    reading = sub in ("list", "show")
+    core, problem = _open_core(args, write=not reading, readonly=reading)
     if core is None:
         out(f"❌ {problem}")
         return 2
@@ -764,12 +775,38 @@ def cmd_channel(args, out):
         elif sub in ("pause", "resume"):
             core.channel_pause(name, sub == "pause")
             out(f"✔ 頻道 {p(name)} " + ("已暫停：新訊息拒收，排隊中的先不遞送" if sub == "pause" else "已恢復"))
+        elif sub == "charter":
+            done = core.channel_charter(name, charter, reconsent=not no_reconsent)
+            if not done["changed"]:
+                out(f"公約沒有變：頻道 {p(name)} 的公約和這個檔一樣，沒有動任何東西")
+            elif done["reconsent"]:
+                out(f"✔ 頻道 {p(name)} 的公約已換：成員要重新同意。已立刻清掉這個頻道所有接上的 session 和排隊、已送達未取走的訊息；"
+                    f"成員資格還在。請另外告訴成員重新執行 sampan channel join {p(name)} <session>（換公約後約 1 分鐘內 join 可能還拿到舊資料，等一下再 join）")
+            else:
+                out(f"✔ 頻道 {p(name)} 的公約文字已換，成員不會重新同意，接上的 session 和訊息都沒動")
+        elif sub == "archive":
+            if core.channel_archive(name)["already"]:
+                out(f"頻道 {p(name)} 已經封存")
+            else:
+                out(f"✔ 頻道 {p(name)} 已封存：成員全部移出，排隊中和已送達未取走的訊息已丟掉，不再收訊息，名字不能再用；"
+                    f"請另外告訴成員。（暫停會留著排隊訊息，封存不會）")
+        elif sub == "show":
+            c = core.channel_show(name)
+            out(f"頻道 {p(c['name'])}" + ("（已封存）" if c["archived"] else "（暫停中）" if c["paused"] else ""))
+            out(f"建立時間：{p(c['created_at'])}")
+            out("公約：" + ("" if c["charter"] else "（無）"))
+            for line in c["charter"].rstrip("\n").split("\n") if c["charter"] else ():
+                out("  " + p(line))
+            out("成員：" + ("" if c["members"] else "（無）"))
+            for m in c["members"]:
+                sessions = "、".join(p(s) for s in m["sessions"]) or "還沒接上"
+                out(f"  @{p(m['handle'])}　{sessions}")
         else:
-            rows = core.channel_list()
+            rows = core.channel_list(all=show_all)
             if not rows:
                 out("還沒有頻道")
             for c in rows:
-                out(f"{p(c['name'])}" + ("（暫停中）" if c["paused"] else ""))
+                out(f"{p(c['name'])}" + ("（已封存）" if c["archived"] else "（暫停中）" if c["paused"] else ""))
                 for m in c["members"]:
                     sessions = "、".join(p(s) for s in m["sessions"]) or "還沒接上"
                     out(f"  @{p(m['handle'])}　{sessions}")

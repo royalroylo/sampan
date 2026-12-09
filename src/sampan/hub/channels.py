@@ -59,7 +59,7 @@ class ChannelMixin:
                 raise hp.ProtoError("bad-request", "頻道名稱只能是英數、點、底線、減號，最多 32 字")
             if charter:
                 try:
-                    charter = hp.load_notice(charter.encode("utf-8"))
+                    charter = hp.load_notice(charter if isinstance(charter, bytes) else charter.encode("utf-8"))
                 except ValueError as e:
                     raise hp.ProtoError("bad-request", str(e).replace("須知", "公約")) from None
             if self.db.execute("SELECT 1 FROM channels WHERE name=?", (name,)).fetchone():
