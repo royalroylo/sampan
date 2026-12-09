@@ -2,7 +2,8 @@
 # Host-side driver of the channel smoke: two people (alice, bob) in two containers, one hub in a third whose loopback
 # they share (a --dev hub and plain http only ever listen there). Real tmux, `sampan connect`, `sampan mcp serve`,
 # join at a terminal; the agent is fake-channel/claude. Nothing of the host is mounted.
-# Walks: message and reply both ways; a session with permissions off; envelopes a taken-over hub could forge.
+# Walks: message and reply both ways; a session with permissions off; envelopes a taken-over hub could forge;
+# then (0.34.1) a charter change with and without new consent, and archiving the channel.
 # Usage: scripts/linux-smoke/channel.sh [git-ref]      (default: HEAD)
 set -uo pipefail
 ref="${1:-HEAD}"
@@ -128,6 +129,47 @@ expect "all three were refused by bob's machine" waitfor 90 hub 'test "$(python3
 expect "nothing of them became a dispatch" test "$(in_ bob "sampan dispatches --all | wc -l")" = "$before"
 expect "nothing of them reached the session" in_ bob '! grep -rq FORGED ~/taken.log ~/.fake-claude-received'
 in_ bob 'grep 拒收 ~/.local/state/sampan/actions.log | tail -3'
+
+step "6a. the charter changes (members agree again)"
+in_ hub "printf 'second charter\n' > ~/charter2.txt"
+in_ hub "$H channel charter team --charter-file ~/charter2.txt $D" | grep -q 重新同意 && ok "the administrator was told members must agree again" || bad "charter output"
+expect "the hub shows no joined session for either member" in_ hub "$H channel show team $D | grep -c 還沒接上 | grep -qx 2"
+expect "the hub shows the new charter" in_ hub "$H channel show team $D | grep -q 'second charter'"
+for c in alice bob; do
+    expect "$c's machine dropped the old join" waitfor 90 "$c" '! sampan channel list | grep -q "本機"'
+done
+in_ alice "tmux send-keys -t web 'CHSEND team @bob/api after-charter' Enter"; sleep 5
+expect "an old session sends nothing through" in_ bob '! grep -q after-charter ~/taken.log'
+for c in alice bob; do
+    s=web; [ "$c" = bob ] && s=api
+    in_ "$c" "(sleep 3; echo yes) | script -qec 'sampan channel join team $s' /dev/null > ~/join.log 2>&1"
+    expect "$c was shown the new charter and joined again" in_ "$c" 'grep -q "│ second charter" ~/join.log && grep -q 已接上 ~/join.log'
+done
+expect "alice sees bob's session again" waitfor 90 alice 'sampan channel list | grep -q "@bob　api"'
+in_ hub "$H audit $D" | grep -q channel-charter-changed && ok "the audit trail has the change" || bad "audit line"
+expect "the audit trail does not hold the charter text" in_ hub "! $H audit $D | grep -q 'second charter'"
+
+step "6b. a typo fix without new consent"
+in_ hub "printf 'second charter!\n' > ~/charter3.txt"
+in_ hub "$H channel charter team --charter-file ~/charter3.txt --no-reconsent $D" | grep -q 不會重新同意 && ok "the administrator was told" || bad "no-reconsent output"
+sleep 20
+expect "the joins stand" in_ alice 'sampan channel list | grep -q "本機.*已接上"'
+in_ alice "tmux send-keys -t web 'CHSEND team @bob/api after-typo' Enter"
+expect "and a message still goes through" waitfor 90 bob 'grep -q "│ after-typo" ~/taken.log'
+
+step "6c. the channel is archived"
+in_ hub "$H channel archive team $D" | grep -q 已封存 && ok "archived" || bad "archive output"
+expect "list leaves it out" in_ hub "! $H channel list $D | grep -q '^team'"
+expect "list --all marks it" in_ hub "$H channel list --all $D | grep -q 'team（已封存）'"
+expect "show still works" in_ hub "$H channel show team $D | grep -q 'second charter'"
+expect "archiving twice is no error" in_ hub "$H channel archive team $D | grep -q 已經封存"
+expect "add is refused" in_ hub "! $H channel add team alice $D"
+expect "the name cannot be created again" in_ hub "! $H channel create team $D"
+for c in alice bob; do
+    expect "$c's machine no longer has the channel" waitfor 90 "$c" '! sampan channel list | grep -q "^team"'
+done
+in_ alice "tmux send-keys -t web 'CHSEND team @bob/api after-archive' Enter"; sleep 5
+expect "nothing goes through an archived channel" in_ bob '! grep -q after-archive ~/taken.log'
 
 echo
 if [ "$fails" = 0 ]; then echo "channel smoke: all passed"; else
