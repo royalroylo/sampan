@@ -91,12 +91,26 @@ def _log(cfg, label, line):
 
 
 STATE_LABELS = {"queued": "排隊中", "sent": "已送出、等回覆", "done": "已回覆", "failed": "失敗", "cancelled": "已取消"}
-STATUS_LABELS = {"queued": "排隊中", "rung": "已按門鈴", "taken": "已取走", "partial": "已有回覆段落", "pasted": "已貼全文",
+NO_REPLY, NO_REPLY_TEXT = dispatch.NO_REPLY, dispatch.NO_REPLY_TEXT
+NO_REPLY_LABEL = "已送達沒回覆"
+STATUS_LABELS = {"no_reply": NO_REPLY_TEXT, "queued": "排隊中", "rung": "已按門鈴", "taken": "已取走", "partial": "已有回覆段落", "pasted": "已貼全文",
                  "replied": "已回覆", "unanswered": "已取走沒回覆", "failed": "失敗", "cancelled": "已取消"}
 HOW_LABELS = {"tool": "工具回覆", "marker": "標記分段", "whole": "整段", "fill": "整段補給"}
 KIND_LABELS = {"inbox": "取信", "paste": "貼全文", "raw": "直接送"}
 RING_LABELS = {"ringing": "等對方取信", "taken": "已取信", "no_answer": "沒人應", "paste_failed": "貼不進去",
                "superseded": "已取代"}
+
+
+def is_no_reply(d):
+    """d reached the other side's session and ended without a reply: finished, but not a failure of delivery."""
+    return d.state == "failed" and d.status == NO_REPLY
+
+
+def state_label(d):
+    """What the state column says: STATE_LABELS, except for a delivered message nobody answered."""
+    return NO_REPLY_LABEL if is_no_reply(d) else STATE_LABELS[d.state]
+
+
 RESENDABLE = ("failed", "cancelled", "done")
 REQUEUED_AT = "requeued_at"  # extra key: when resend put it back in line (created stays: line order, batch order)
 REPLY_PREVIEW = 2_000  # dispatch_result: the text of each reply part, up to this many characters
@@ -208,6 +222,8 @@ def from_session(d, name, id=""):
 
 
 def notice_text(d):
+    if is_no_reply(d):
+        return f"〔sampan：給 {d.to_name} 的派工 {d.id} {NO_REPLY_TEXT}〕"
     if d.state == "failed":
         reason = " ".join(hp.reason_text(d.reason or "").split())
         return f"〔sampan：給 {d.to_name} 的派工 {d.id} 失敗：{reason}〕"
@@ -1440,7 +1456,7 @@ def merged_notice_text(owers, items):
     Messages answered through the inbox are told by their delivery: 給 b 的派工 a1b2、c3d4（一起送出）已回覆, 給 b 的派工
     a1b2：已取走，這一輪結束卻沒有回覆, or 給 b 的派工 a1b2 又多了一段回覆 (a part after the turn ended).
     owers: plain dispatches (done or failed) and batches' first items, in creation order."""
-    replied, failed, batches, taken = {}, [], [], {}
+    replied, failed, batches, taken, unreplied = {}, [], [], {}, []
     conn = getattr(items, "conn", None)
     for x in owers:
         note = _inbox_note(conn, x) if x.batch is None else None
@@ -1451,6 +1467,8 @@ def merged_notice_text(owers, items):
             done = sum(g.state == "done" for g in group)
             bad = sum(g.state in ("failed", "cancelled") for g in group)
             batches.append(f"批次 {x.batch} 完成：{done} 完成、{bad} 失敗、{x.batch_skipped} 跳過")
+        elif is_no_reply(x):
+            unreplied.append(f"給 {x.to_name} 的派工 {x.id} {NO_REPLY_TEXT}")
         elif x.state == "failed":
             failed.append(f"給 {x.to_name} 的派工 {x.id} 失敗：{' '.join((x.reason or '').split())}")
         else:
@@ -1460,7 +1478,7 @@ def merged_notice_text(owers, items):
         together = "（一起送出）" if len(ids) > 1 and how != "more" else ""
         gap = together or (" " if how == "replied" else "")
         parts.append(f"給 {to} 的派工 {'、'.join(ids)}{gap}{INBOX_NOTES[how]}")
-    parts += failed + batches
+    parts += unreplied + failed + batches
     return "〔sampan：" + "；".join(parts) + "；用 sampan 工具 dispatch_result 看內容〕"
 
 
@@ -1549,7 +1567,7 @@ def cancel_refusal(d):
     """Why dispatch d cannot be cancelled, or None (queued: not sent yet; sent: stop waiting for its reply)."""
     if d.state in ("queued", "sent"):
         return None
-    return f"派工 {d.id} 是「{STATE_LABELS[d.state]}」，只能取消排隊中的，或不再等已送出的"
+    return f"派工 {d.id} 是「{state_label(d)}」，只能取消排隊中的，或不再等已送出的"
 
 
 def cancel(cfg, did, *, now=None, wait_s=None):
@@ -1616,7 +1634,7 @@ def resend_refusal(d):
         return remote.RESEND_REFUSAL
     if d.state in RESENDABLE:
         return None
-    return f"派工 {d.id} 是「{STATE_LABELS[d.state]}」，只能重送失敗、已取消或已回覆的"
+    return f"派工 {d.id} 是「{state_label(d)}」，只能重送失敗、已取消或已回覆的"
 
 
 def resend(cfg, did, *, now=None, notify=None):
@@ -1664,7 +1682,7 @@ def cmd_resend(cfg, run, out, did, *, sleep=time.sleep, snapshot_fn=None, status
     except (dispatch.DispatchError, RegistryError) as e:
         out(f"❌ {e}")
         return 2
-    out(f"已重送派工 {did}：{STATE_LABELS[d.state]}" + (f"（{hp.reason_text(d.reason)}）" if d.reason else ""))
+    out(f"已重送派工 {did}：{state_label(d)}" + (f"（{hp.reason_text(d.reason)}）" if d.reason else ""))
     return 0
 
 
@@ -1753,14 +1771,14 @@ def cmd_send(cfg, run, out, to, message, *, wait, timeout=600, sleep=time.sleep,
             out(f"❌ {e}")
             return 2
         if not wait:
-            out(f"派工 {did}：{STATE_LABELS[d.state]}" + (f"（{hp.reason_text(d.reason)}）" if d.reason else "")
+            out(f"派工 {did}：{state_label(d)}" + (f"（{hp.reason_text(d.reason)}）" if d.reason else "")
                 + (f"；sampan dispatches show {did} 看回覆" if d.state in ("queued", "sent") else ""))
             return 0
         if d.state == "done":
             out(d.reply or "")
             return 0
         if d.state in ("failed", "cancelled"):
-            out(f"❌ 派工 {did}{STATE_LABELS[d.state]}：{hp.reason_text(d.reason)}")
+            out(f"❌ 派工 {did}{state_label(d)}：{hp.reason_text(d.reason)}")
             return 1
         out(f"還在做，派工 {did}（sampan dispatches show {did} 看狀態）")
         return 124
@@ -1807,7 +1825,7 @@ def cmd_send_batch(cfg, run, out, names, message, *, wait, timeout=600, raw=Fals
             return 2
         if not wait:
             for d in items:
-                out(f"  派工 {d.id} → {d.to_name}：{STATE_LABELS[d.state]}" + (f"（{hp.reason_text(d.reason)}）" if d.reason else ""))
+                out(f"  派工 {d.id} → {d.to_name}：{state_label(d)}" + (f"（{hp.reason_text(d.reason)}）" if d.reason else ""))
             out("sampan dispatches show <編號> 看回覆")
             return 0
         for d in items:
@@ -1815,7 +1833,7 @@ def cmd_send_batch(cfg, run, out, names, message, *, wait, timeout=600, raw=Fals
                 out(f"──── {d.to_name}（派工 {d.id}）────")
                 out(d.reply or "")
             elif d.state in ("failed", "cancelled"):
-                out(f"❌ {d.to_name}（派工 {d.id}）{STATE_LABELS[d.state]}：{hp.reason_text(d.reason)}")
+                out(f"❌ {d.to_name}（派工 {d.id}）{state_label(d)}：{hp.reason_text(d.reason)}")
             else:
                 out(f"還在做：{d.to_name}（派工 {d.id}，sampan dispatches show {d.id} 看狀態）")
         if any(d.state not in dispatch.FINISHED for d in items):
@@ -1846,8 +1864,8 @@ def cmd_show(cfg, run, out, did, *, wait=0, sleep=time.sleep, clock=time.monoton
     except dispatch.DispatchError as e:
         out(f"❌ {e}")
         return 2
-    label, fine = STATE_LABELS[d.state], STATUS_LABELS.get(status_of(d), status_of(d))
-    out(f"派工 {d.id}：{label}" + (f"（{fine}）" if fine != label else ""))
+    label, fine = state_label(d), STATUS_LABELS.get(status_of(d), status_of(d))
+    out(f"派工 {d.id}：{label}" + (f"（{fine}）" if fine != label and not is_no_reply(d) else ""))
     out(f"從 {_who(d)} 給 {d.to_name}（{d.to_agent}），建立 {fmt_local(parse_iso(d.created))}")
     if d.reason:
         out(f"說明：{hp.reason_text(d.reason)}")
@@ -1857,7 +1875,7 @@ def cmd_show(cfg, run, out, did, *, wait=0, sleep=time.sleep, clock=time.monoton
     if d.state == "done":
         out("──── 回覆 ────")
         out(channel_local.render_local_reply(d, d.reply) if local and d.reply else d.reply or "")
-    if d.state in ("failed", "cancelled"):
+    if d.state in ("failed", "cancelled") and not is_no_reply(d):
         return 1
     return 124 if wait > 0 and d.state not in dispatch.FINISHED else 0
 
@@ -2108,6 +2126,6 @@ def cmd_dispatches(cfg, out, *, all_, by_target=False, now_fn=_utcnow, alive=os.
     out(" ".join(_ljust(h, w) for h, w in zip(("編號", "從", "給", "狀態", "建立"), widths)) + " 說明")
     for d in shown:
         note = hp.reason_text(d.reason) if d.reason else (_preview(d.reply) if d.state == "done" and d.reply else "")
-        cells = (d.id, d.from_name, d.to_name, STATE_LABELS[d.state], fmt_local(parse_iso(d.created)))
+        cells = (d.id, d.from_name, d.to_name, state_label(d), fmt_local(parse_iso(d.created)))
         out(" ".join(_ljust(c, w) for c, w in zip(cells, widths)) + f" {note}")
     return 0

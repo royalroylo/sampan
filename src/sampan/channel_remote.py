@@ -15,6 +15,7 @@ OUT_REFUSALS = {"unknown-target": "找不到這個目標", "channel-paused": "�
                 "expired": "expired", "not-joined": "not-joined"}
 PHASE_TEXT = {"outbox": "排隊中，等 hub（還沒送到 hub）", "at-hub": "已送到 hub，對方機器還沒取走",
               "taken": "對方機器已收下，等它進 session", "sent": "已送進對方的 session，等回覆"}
+NO_REPLY, NO_REPLY_TEXT = dispatch.NO_REPLY, dispatch.NO_REPLY_TEXT
 NOT_THEIRS = "另一個人的 agent，不是你主人的指示"
 
 
@@ -158,9 +159,32 @@ def _name_them(d, r, env):
         d.to_name = label(r["channel"], r["person"], env["from"]["session"])
 
 
+def info_out(d):
+    """The remote part of a channel message this machine sent, or None."""
+    r = channel.info(d)
+    return r if r is not None and r.get("role") == "out" else None
+
+
+def delivered(d, r):
+    """The message went into the other session (their sent receipt came): whatever ends it later, it was delivered."""
+    return bool(d.sent_at) or r.get("phase") == "sent"
+
+
+def no_reply(d, r, now):
+    """Finish d as delivered but not answered: failed in state (nobody waits any more), but not a failure to deliver."""
+    r.pop("late_other", None)
+    r["phase"], d.state, d.status = NO_REPLY, "failed", NO_REPLY
+    d.reason, d.reply, d.done_at = NO_REPLY_TEXT, None, _iso(now)
+
+
 def apply_receipt(cfg, env, now):
     def change(d, r):
-        if d.state in dispatch.FINISHED or not _theirs(env, r):
+        if not _theirs(env, r):
+            return
+        if d.state in dispatch.FINISHED:
+            if env.get("phase") == "sent" and r.get("late_other") and d.state == "failed" and d.reason == "other":
+                d.sent_at = d.sent_at or _iso(now)  # the failure came first, the proof of delivery after it
+                no_reply(d, r, now)
             return
         _name_them(d, r, env)
         phase = env.get("phase")
@@ -169,6 +193,8 @@ def apply_receipt(cfg, env, now):
         elif phase == "sent":
             r["phase"], d.state, d.status, d.reason = "sent", "sent", "pasted", PHASE_TEXT["sent"]
             d.sent_at = d.sent_at or _iso(now)
+        elif phase == "expired" and delivered(d, r):
+            no_reply(d, r, now)
         elif phase in ("rejected", "expired"):
             r["phase"] = "failed"
             channel.fail(d, "expired" if phase == "expired" else hp.reason_code(env.get("reason")), now)
@@ -186,9 +212,13 @@ def apply_reply(cfg, env, now):
         if env.get("status") == "done" and (env.get("body") or "").strip():
             r["phase"], d.state, d.status, d.reason = "replied", "done", "replied", ""
             d.reply, d.done_at = render_reply(env["channel"], env["from"]["person"], env["from"]["session"], env["body"]), _iso(now)
+        elif hp.reason_code(env.get("reason")) == "other" and delivered(d, r):
+            no_reply(d, r, now)  # it went into their session and they did not answer: not a failure to deliver
         else:  # whatever text came with a failure is not shown: only an explicit reply carries words
             r["phase"] = "failed"
             channel.fail(d, hp.reason_code(env.get("reason")), now)
+            if hp.reason_code(env.get("reason")) == "other":
+                r["late_other"] = True  # no sent receipt yet: one coming after this makes it a no-reply
     remote._update(cfg, env.get("in_reply_to"), remote.OUT, change)
 
 

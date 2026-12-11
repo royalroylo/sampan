@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.34.2] - 2026-12-11
+
+Upgrading: only the machines that **send** channel messages need it, and only to change what is shown; the hub, the hub database (still version 3) and the wire protocol do not change, and older machines keep working in both directions. **Restart the sessions** (the MCP server of a running session is the old one). A message sent before the upgrade that ended without a reply keeps its old "failed: other" display.
+
+### Changed
+- A channel message that reached the other person's session and got no reply is no longer shown as a failure. The sender's side now says "delivered (taken by the other side), no reply": in `dispatch_result` it is `status: "no_reply"` with `delivered: true` and `replied: false` (and one synthesised `deliveries` entry), in `sampan dispatches`, `dispatches show`, the notice and the screen it has its own wording (and, in the screen list, a warning colour instead of an error one). A message that never reached their session (not running, not joined, refused, expired before it went in) is still a failure. The state stays `failed` (an older sampan reads the same data and shows the old text), so nothing about the stored data or the wire changes. The reason cannot be told apart (no `reply` called, the session stopped or `/clear`-ed, or cancelled there), so the text does not guess. It also covers a message that expires after it went into the session, and a failure reply that arrives before the "pasted" receipt.
+- Every screen that names a dispatch's state goes through one function (`state_label`), and a test fails when one does not.
+
 ## [0.34.1] - 2026-12-09
 
 Upgrading: the new commands run on the hub host, so **the hub host needs 0.34.1** (restart `sampan hub serve`; member machines need nothing). The hub database stays at version 3 and the wire protocol does not change. Back up `hub.db` before the upgrade. Going back to 0.34.0 later: the old version does not know the archive mark, so an archived channel could be resumed or added to again.

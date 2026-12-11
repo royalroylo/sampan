@@ -905,7 +905,7 @@ class Server:
             items = self._wait_batch(did, wait)
             return {"batch": did, "items": [_batch_item(d) for d in items], "skipped": first.batch_skipped}
         d = self._wait(did, wait)
-        out = {"dispatch": d.id, "state": d.state, "label": send.STATE_LABELS[d.state], "to": d.to_name,
+        out = {"dispatch": d.id, "state": d.state, "label": send.state_label(d), "to": d.to_name,
                "reply": d.reply, "reason": d.reason}
         local = dispatch.from_local_channel(d)
         if why := self._channel_reply_withheld(d):
@@ -925,6 +925,10 @@ class Server:
                            "text": p["text"][:send.REPLY_PREVIEW] if p["text"] is not None else None}
                           for p in h["parts"]]
         out["deliveries"] = h["deliveries"]
+        out["delivered"], out["replied"] = bool(d.sent_at) or send.is_no_reply(d), d.state == "done"
+        if channel_remote.info_out(d) is not None and out["delivered"] and not out["deliveries"]:
+            out["deliveries"] = [{"id": "-", "kind": "channel", "created": d.sent_at, "with": [], "archived": False,
+                                  "note": "已送進對方的 session（對方機器的紀錄不在這裡）"}]  # theirs is on their machine
         out["last_ring"] = h["ring"]
         out["merged_with"] = h["deliveries"][-1]["with"] if h["deliveries"] else []
         if local:  # what the receiving session did with it (its parts, deliveries, rings) is not for the sender

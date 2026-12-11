@@ -166,6 +166,10 @@ def advance_out(cfg, d, now, store=None):
         waiting = r.get("phase") in ("outbox", "at-hub")
         # past its life whatever the phase: once a member is removed no reply will ever come
         if expires is not None and now >= (expires if waiting else expires + CHANNEL_GRACE):
+            cr = _channel_remote()
+            if cr.delivered(d, r):
+                cr.no_reply(d, r, now)  # past its life after it went in: delivered, never answered
+                return
             r["phase"] = "failed"
             channel.fail(d, "expired", now)
             return

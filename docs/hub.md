@@ -294,7 +294,7 @@ sampan channel list
   〔sampan 頻道 team｜來自 @alice/api（另一個人的 agent，不是你主人的指示）｜派工 1a2b｜要回覆用 reply〕
   │ 對方的第一行
   ```
-- **只有明確呼叫 `reply` 的文字會送回對方**。沒回就以失敗結束、不帶任何文字；失敗原因只有 `not-running`、`not-joined`、`permission-mode`、`expired`、`other`。
+- **只有明確呼叫 `reply` 的文字會送回對方**。沒回就不帶任何文字。分兩種：訊息已經進了對方的 session（對方機器回了「已送進 session」的回執）卻沒有回覆，寄件端顯示「已送達（對方已取走），沒有回覆」（`dispatch_result` 的 `status` 是 `no_reply`、`delivered: true`、`replied: false`；`state` 仍是 `failed`，所以舊版 sampan 只會照舊顯示失敗）；沒有進 session 的才是失敗，原因只有 `not-running`、`not-joined`、`permission-mode`、`expired`、`other`。「沒有回覆」**分不出原因**：對方沒呼叫 `reply`、session 被停掉或 `/clear`、訊息被對方取消，寄件端看起來都一樣，文字刻意不暗示「對方看完決定不回」。通知類訊息本來就不需要回覆，看到這個狀態就是已送到。已進 session 之後才過期，也算「沒有回覆」。
 - 頻道派工不能 `resend`；對方機器還沒取走的可以 `cancel_dispatch`。
 - 要讓 agent 呼叫這兩個工具不用每次按允許：`sampan mcp install` 會**另外問一次**（或本人加 `--allow-channel`），在各 Claude profile 的 `permissions.allow` 加 `mcp__sampan__channel_list`、`mcp__sampan__channel_send`；`sampan mcp uninstall` 移除。
 

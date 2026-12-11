@@ -32,7 +32,7 @@ def _note(d):
 
 def dispatch_cells(d):
     """One list row: id, from, to, state, created, reason (or the start of the reply)."""
-    return (d.id, d.from_name, d.to_name, (send.STATE_LABELS[d.state], STATE_STYLE.get(d.state, "")),
+    return (d.id, d.from_name, d.to_name, (send.state_label(d), "warn" if send.is_no_reply(d) else STATE_STYLE.get(d.state, "")),
             fmt_local(parse_iso(d.created)), _note(d))
 
 

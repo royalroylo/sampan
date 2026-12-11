@@ -61,11 +61,33 @@ class RoundTripTest(Case):
         self.assertEqual((done.state, done.status, done.reply), ("failed", "unanswered", None))
         self.p.settle()
         mine = self.a.get(sent.id)
-        self.assertEqual((mine.state, mine.reason, mine.reply), ("failed", "other", None))
+        # it went into bob's session and he did not reply: delivered, not a failure to deliver
+        self.assertEqual((mine.state, mine.status, mine.reason, mine.reply), ("failed", "no_reply", dispatch.NO_REPLY_TEXT, None))
         everything = json.dumps([dict(r) for r in self.p.hub.db.execute("SELECT * FROM envelopes")])
         self.assertNotIn("private note", everything)
         with self.assertRaises(inbox.InboxError):
             self.b.reply(d.id, "too late")
+
+    def test_taken_then_the_session_stops_or_the_message_is_cancelled_is_no_reply(self):
+        sent = self.p.message()
+        d = self.received()
+        self.b.take()
+        self.p.settle()
+        self.assertEqual(self.a.get(sent.id).state, "sent")
+        send.cancel(self.b.cfg, d.id, now=self.clock())
+        self.p.settle()
+        self.assertEqual(send.status_of(self.a.get(sent.id)), "no_reply")
+
+    def test_taken_then_the_session_stops_is_no_reply(self):
+        sent = self.p.message()
+        d = self.received()
+        self.b.take()
+        self.p.settle()
+        self.b.set_row(state=State.STOPPED)
+        self.b.advance(self.b.cfg, self.b.run, d.id, sleep=lambda s: None)
+        self.assertEqual(self.b.get(d.id).state, "failed")
+        self.p.settle()
+        self.assertEqual(send.status_of(self.a.get(sent.id)), "no_reply")
 
     def test_resend_is_refused_on_both_sides(self):
         sent = self.p.message()
@@ -390,7 +412,15 @@ class LimitAndPauseTest(Case):
         self.p.hub.channel_remove("team", "bob")
         self.clock.advance(hours=49, minutes=1)
         self.a.advance(self.a.cfg, self.a.run, sent.id, sleep=lambda s: None)
-        self.assertEqual(self.a.get(sent.id).reason, "expired")
+        # bob's machine had put it into his session (a sent receipt): past its life that is delivered, never answered
+        self.assertEqual((self.a.get(sent.id).status, self.a.get(sent.id).reason), ("no_reply", dispatch.NO_REPLY_TEXT))
+
+    def test_one_nobody_took_ends_as_expired_a_failure(self):
+        sent = self.a.send("@bob/api")
+        self.clock.advance(hours=49, minutes=1)
+        self.a.advance(self.a.cfg, self.a.run, sent.id, sleep=lambda s: None)
+        self.assertEqual((self.a.get(sent.id).state, self.a.get(sent.id).status != "no_reply", self.a.get(sent.id).reason),
+                         ("failed", True, "expired"))
 
 
 if __name__ == "__main__":

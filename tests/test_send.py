@@ -2141,7 +2141,8 @@ class GroupPasteTest(Base):
     def test_status_labels(self):
         self.assertEqual(send.STATUS_LABELS, {
             "queued": "排隊中", "rung": "已按門鈴", "taken": "已取走", "partial": "已有回覆段落", "pasted": "已貼全文",
-            "replied": "已回覆", "unanswered": "已取走沒回覆", "failed": "失敗", "cancelled": "已取消"})
+            "replied": "已回覆", "unanswered": "已取走沒回覆", "failed": "失敗", "cancelled": "已取消",
+            "no_reply": "已送達（對方已取走），沒有回覆"})
 
 
 class SearchAndInboxTest(Base):

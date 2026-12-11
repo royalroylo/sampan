@@ -306,7 +306,7 @@ def tell_flow(cfg, run, out, ask, names):
     if len(names) > 1:
         out(f"批次 {r.id}：送給 {len(items)} 個 session" + (f"，跳過 {len(skipped)} 個" if skipped else ""))
     for d in items:
-        out(f"派工 {d.id} → {d.to_name}：{send_mod.STATE_LABELS[d.state]}" + (f"（{d.reason}）" if d.reason else ""))
+        out(f"派工 {d.id} → {d.to_name}：{send_mod.state_label(d)}" + (f"（{d.reason}）" if d.reason else ""))
     for name, why in skipped:
         out(f"跳過 {name}：{why}")
     return 0
