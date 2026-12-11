@@ -933,6 +933,7 @@ class Server:
         out["merged_with"] = h["deliveries"][-1]["with"] if h["deliveries"] else []
         if local:  # what the receiving session did with it (its parts, deliveries, rings) is not for the sender
             out["replies"], out["deliveries"], out["last_ring"], out["merged_with"] = [], [], None, []
+            del out["delivered"], out["replied"]  # what happened at the receiving session is not the sender's to see
             out["local"] = channel_local.summary(d)
         if (rem := remote.summary(d)) is not None:
             out["remote"] = rem

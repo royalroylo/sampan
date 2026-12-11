@@ -134,6 +134,15 @@ class ShownTest(Case):
         self.assertEqual(len(out["deliveries"]), 1)
         self.assertEqual(out["deliveries"][0]["kind"], "channel")
 
+    def test_a_failure_with_a_notice_already_told_is_upgraded_by_code_not_by_text(self):
+        Case.setUp(self)
+        self.sent = self.a.send("@bob/api")
+        self.reply()
+        with dispatch.transaction(self.a.cfg.state_dir, ids=[self.sent.id]) as items:  # a notice added words after the code
+            next(x for x in items if x.id == self.sent.id).reason = "other；完成通知已送出"
+        self.receipt("sent")
+        self.assertEqual(send.status_of(self.now()), "no_reply")
+
     def test_a_failure_to_deliver_says_not_delivered(self):
         Case.setUp(self)  # fresh: no receipt
         self.sent = self.a.send("@bob/api")

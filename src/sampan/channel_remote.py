@@ -182,7 +182,7 @@ def apply_receipt(cfg, env, now):
         if not _theirs(env, r):
             return
         if d.state in dispatch.FINISHED:
-            if env.get("phase") == "sent" and r.get("late_other") and d.state == "failed" and d.reason == "other":
+            if env.get("phase") == "sent" and r.get("late_other") and d.state == "failed" and r.get("code") == "other":
                 d.sent_at = d.sent_at or _iso(now)  # the failure came first, the proof of delivery after it
                 no_reply(d, r, now)
             return

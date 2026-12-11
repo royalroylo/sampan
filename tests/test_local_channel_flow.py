@@ -258,6 +258,8 @@ class WholePathTest(FlowBase):
         self.assertEqual(self.row(did).reply, "my answer")  # the original, without the line
         self.assertEqual(out["local"], {"channel": "team", "session": "a", "expires": self.row(did).extra["local"]["expires"]})
         self.assertNotIn("remote", out)
+        self.assertNotIn("delivered", out)  # what happened at the receiving session is not the sender's to see
+        self.assertNotIn("replied", out)
 
     def test_what_the_receiver_did_with_it_is_not_the_senders(self):
         did, _r, _t = self.through()
