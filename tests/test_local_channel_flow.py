@@ -354,5 +354,67 @@ class WholePathTest(FlowBase):
         self.assertIsNone(self.server()._channel_reply_withheld(d2))
 
 
+class NoReplyTest(WholePathTest):
+    """The other session took it and its turn ended with no reply: delivered, no reply (not a failed send)."""
+
+    def cleared(self):
+        from tests.test_inbox import NEW_SID
+        did, receipt, _t = self.through(reply=None)
+        self.set_row("b", sid=NEW_SID)  # /clear: the turn the take was in is gone
+        run = runner()
+        got = self.advance(run, did, later(30))
+        return did, receipt, got, run
+
+    def test_taken_and_never_answered_is_no_reply(self):
+        did, _receipt, got, _run = self.cleared()
+        self.assertEqual((got.state, got.status, got.reason), ("failed", "no_reply", dispatch.NO_REPLY_TEXT))
+        self.assertTrue(send.is_no_reply(got))
+        self.assertEqual(send.state_label(got), send.NO_REPLY_LABEL)
+        out = self.result(did)
+        self.assertEqual((out["label"], out["status"]), ("已送達沒回覆", "no_reply"))
+        self.assertNotIn("delivered", out)  # a local one still does not say what happened at the other session
+        self.assertNotIn("replied", out)
+
+    def test_the_notice_says_delivered_no_reply_not_failed_and_not_replied(self):
+        _did, _receipt, got, run = self.cleared()
+        text = send.notice_text(got)
+        self.assertIn(dispatch.NO_REPLY_TEXT, text)
+        self.assertNotIn("失敗", text)
+        self.assertNotIn("已回覆", text)
+        merged = send.merged_notice_text([got], [got])
+        self.assertIn(dispatch.NO_REPLY_TEXT, merged)
+        self.assertNotIn("失敗", merged)
+        self.assertNotIn("已回覆", merged)
+
+    def test_a_late_reply_still_turns_it_into_replied(self):
+        from tests.test_inbox import NEW_SID
+        did, receipt, _got, _run = self.cleared()
+        self.heartbeat(ID_B, NEW_SID)  # the session is alive in its new conversation
+        self.reply(did, "late answer", receipt, at=40)
+        d = self.row(did)
+        self.assertEqual((d.state, d.reply), ("done", "late answer"))
+        self.assertFalse(send.is_no_reply(d))
+
+    def test_a_stopped_session_is_still_a_failure_with_its_reason(self):
+        did, _receipt, _t = self.through(reply=None)
+        self.set_row("b", state=ts.State.STOPPED)
+        got = self.advance(runner(), did, later(30))
+        self.assertEqual((got.state, got.status, got.reason), ("failed", "failed", send.REASON_STOPPED))
+        self.assertFalse(send.is_no_reply(got))
+
+    test_the_receiver_sees_the_source_and_the_original_words = None
+    test_the_sender_gets_the_reply_with_a_source_line_and_the_record_keeps_the_words = None
+    test_what_the_receiver_did_with_it_is_not_the_senders = None
+    test_the_sender_is_told_without_the_words = None
+    test_only_one_reply_and_the_second_is_refused = None
+    test_a_sender_that_left_gets_the_state_and_no_words = None
+    test_the_same_member_again_is_a_new_membership_and_gets_nothing_of_the_old = None
+    test_confirm_off_or_permissions_off_withhold_it_too = None
+    test_a_failed_one_says_why_in_chinese_beside_the_code = None
+    test_the_lists_say_the_reason_in_chinese_too = None
+    test_dispatches_show_does_not_list_the_receivers_parts = None
+    test_a_hub_message_still_takes_the_hub_branch = None
+
+
 if __name__ == "__main__":
     unittest.main()

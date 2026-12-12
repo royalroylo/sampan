@@ -192,12 +192,15 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "channel_send",
      "description": "傳一則訊息給頻道裡另一個人的 agent（不會先問使用者）。對方是別人，不是你的使用者：只傳使用者同意讓對方知道的內容。"
-                    "回傳派工編號；完成或失敗時會通知你，用 dispatch_result 看回覆。只有接上該頻道的 session 能用。",
+                    "回傳派工編號；完成或失敗時會通知你，用 dispatch_result 看回覆。只有接上該頻道的 session 能用。"
+                    "對方離線時不會送出，回 offline：開頭的錯誤；把它的問句轉給使用者，使用者同意改成寄信才帶 when_offline=\"mail\" 重送。",
      "inputSchema": {"type": "object", "properties": {
          "summary": _str(SUMMARY_DESC_OPT),
          "channel": _str("頻道名稱（channel_list 看）"),
          "to": _str("@成員 或 @成員/session（不寫 session 送他們的 primary）"),
-         "message": _str("要送的訊息（最多 8,000 字）")},
+         "message": _str("要送的訊息（最多 8,000 字）"),
+         "when_offline": _str('選填，只能是 "mail"：對方離線時，改成寄信（交給 hub 保管，對方上線後才收到，最多 48 小時）。'
+                              "預設不帶：對方離線就不送、回「offline：」。只有使用者同意才帶")},
          "required": ["channel", "to", "message"]}},
     {"name": "local_channel_list",
      "description": "列出你這個 session 接上的本機頻道，以及同一台機器上還有哪些 session 在裡面（名稱、profile、是否暫停）。唯讀。"
@@ -809,14 +812,19 @@ class Server:
     def tool_channel_send(self, args):
         name, to, message = _arg_str(args, "channel"), _arg_str(args, "to"), _arg_str(args, "message")
         summary = _summary_arg(args, required=False)
+        when_offline = args.get("when_offline")
+        if when_offline is not None and not isinstance(when_offline, str):
+            raise ToolError('參數 when_offline 只能是 "mail"')
         caller = self._channel_caller()
+        remarks = {}
         d = channel_remote.submit(self.cfg, self.run, caller, name, to, message, now=self.now_fn(),
-                                  status_fn=self.watch_status_fn)
+                                  status_fn=self.watch_status_fn, when_offline=when_offline,
+                                  remark=lambda kind, text: remarks.__setitem__(kind, text))
         if isinstance(d, str):
             raise ToolError(d)
         self._keep_summary([d.id], summary)
         self.mine.add(d.id)
-        return {"dispatch": d.id, "state": d.state, "to": d.to_name}
+        return {"dispatch": d.id, "state": d.state, "to": d.to_name, **remarks}
 
     def _local_reply_withheld(self, d):
         """The reply of another session on this machine: shown only while this session is still the member that sent the

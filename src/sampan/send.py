@@ -1298,8 +1298,14 @@ def _end_inbox(cfg, conn, delivery, waiting, now, last_text, *, status="unanswer
             x.status = "replied"
             done.append(x.id)
         else:
-            _finish(x, "failed", now, reason)
-            x.status = status
+            if status == "unanswered" and dispatch.from_local_channel(x):
+                # a local channel message the other session took and never answered: delivered, no reply (as a
+                # channel message to another person is); a stop or a changed agent keeps its failure, that reason is plain here
+                _finish(x, "failed", now, NO_REPLY_TEXT)
+                x.status = NO_REPLY
+            else:
+                _finish(x, "failed", now, reason)
+                x.status = status
             missed.append(x.id)
     deliveries.end_delivery(conn, delivery["id"], now)
     said = [f"已回覆 {'、'.join(done)}"] if done else []

@@ -184,6 +184,36 @@ class ToolTest(Case):
         self.a.store.unbind("team", self.a.id)
         self.assertEqual(self.make(self.a).tool_channel_list({})["channels"], [])
 
+    def bob_is(self, status):
+        """The channel list alice's machine holds says bob's api session is `status`."""
+        self.a.refresh()
+        data = self.a.store.get(channel.CACHE)
+        for m in data["items"][0]["members"]:
+            if m["handle"] == "bob":
+                m["sessions"] = [{"session": "api", "status": status, "primary": True}]
+        self.a.store.put(channel.CACHE, data)
+
+    def test_an_offline_member_is_not_sent_to_until_the_user_chose_mail(self):
+        server = self.make(self.a)
+        self.bob_is("offline")
+        text = self.refused(server)
+        self.assertTrue(text.startswith("offline："), text)
+        self.assertIn("要改成寄信嗎", text)
+        self.assertEqual(self.a.dispatches(), [])
+        with self.assertRaises(mcp_server.ToolError) as bad:
+            self.send(server, when_offline="queue")
+        self.assertIn("when_offline", str(bad.exception))
+        got = self.send(server, when_offline="mail")
+        self.assertIn("48 小時", got["note"])
+        self.assertEqual(len(self.a.dispatches()), 1)
+
+    def test_an_online_member_gets_no_note_or_warning(self):
+        server = self.make(self.a)
+        self.bob_is("idle")
+        got = self.send(server)
+        self.assertNotIn("note", got)
+        self.assertNotIn("warning", got)
+
     def test_send_and_result(self):
         server = self.make(self.a)
         got = self.send(server)

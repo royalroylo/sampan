@@ -151,6 +151,25 @@ def cached(store, now):
     return {"handle": data.get("handle") or "", "channels": {c["name"]: c for c in data.get("items") or ()}}
 
 
+def target_status(store, now, name, person, public):
+    """What the hub last said about whom a channel message is for: "offline" (every session it could reach is
+    offline), "online" (one of them is idle or busy), or None when it is not known (the list is older than
+    CACHE_FRESH_S, no such channel or member, no session of theirs is joined, or the state is blank).
+    public names one session; "" means the member's primary, or (without a primary) all of their sessions."""
+    data = cached(store, now)
+    entry = data["channels"].get(name) if data else None
+    member = next((m for m in entry["members"] if m["handle"] == person), None) if entry else None
+    if member is None or not member["sessions"]:
+        return None
+    if public:
+        sessions = [x for x in member["sessions"] if x["session"] == public]
+    else:
+        sessions = [x for x in member["sessions"] if x["primary"]] or member["sessions"]
+    if not sessions or any(not x["status"] for x in sessions):
+        return None
+    return "offline" if all(x["status"] == "offline" for x in sessions) else "online"
+
+
 def binding_of(store, channel, session_id):
     return next((b for b in store.bindings() if b["channel"] == channel and b["session_id"] == session_id), None)
 

@@ -46,9 +46,23 @@ def render_reply(name, person, public, body):
 
 # ---------- sending ----------
 
-def submit(cfg, run, caller, name, target, message, *, now, notify=True, store=None, status_fn=None, permission=None):
+OFFLINE_ASK = ("對方離線。要改成寄信嗎？對方上線後才會收到（最多保留 48 小時）；或是等對方上線再傳。")
+OFFLINE_REFUSED = ("offline：對方離線（狀態最多晚約 3 分鐘；剛上線的話等幾分鐘再試）。請問使用者：" + OFFLINE_ASK
+                   + "使用者同意才帶 when_offline=\"mail\" 重送。")
+OFFLINE_UNKNOWN = "讀不到對方目前的狀態（最多晚約 3 分鐘），已照常送出"
+OFFLINE_MAILED = "對方離線：交給 hub 保管，上線後才收到，最多 48 小時"
+WHEN_OFFLINE = ("mail",)
+
+
+def submit(cfg, run, caller, name, target, message, *, now, notify=True, store=None, status_fn=None, permission=None,
+           when_offline=None, remark=None):
     """Queue a message of a joined session to another member. The dispatch, or why not (str). The caller has been
-    identified just now as a session of this machine."""
+    identified just now as a session of this machine. When the other side is offline (what the hub last said, at most
+    CACHE_FRESH_S old) nothing is queued unless when_offline="mail" (the hub keeps it until they are back, 48 hours at
+    most); remark(kind, text) is told "warning" (their state is not known) or "note" (it was queued for later)."""
+    if when_offline is not None and when_offline not in WHEN_OFFLINE:
+        return '參數 when_offline 只能是 "mail"（對方離線時改成寄信）'
+
     if not cfg.mcp_confirm:
         return channel.REASON_CONFIRM_OFF
     if caller.name is None or not caller.id or caller.agent != "claude":
@@ -79,6 +93,15 @@ def submit(cfg, run, caller, name, target, message, *, now, notify=True, store=N
         row = next((r for r in (status_fn or status_rows_light)(cfg, run) if r.id == caller.id), None)
         if why := (permission or channel.permission_problem)(cfg, run, row):
             return why
+        seen = channel.target_status(s, now, name, person, public)
+        if seen == "offline" and when_offline != "mail":
+            actionlog.append(cfg, "send", [f"頻道 {name} {_who(person, public)} 離線，沒有送出（{actionlog.body_note(cfg, text)}）"])
+            return OFFLINE_REFUSED
+        if remark is not None:
+            if seen == "offline":
+                remark("note", OFFLINE_MAILED)
+            elif seen is None:
+                remark("warning", OFFLINE_UNKNOWN)
         env = hp.new_channel_envelope("message", name, now=now, person=person, session=public, body=text,
                                       from_session_id=caller.id)
         info = {"role": remote.OUT, "id": env["id"], "phase": "outbox", "channel": name, "person": person, "session": public,
