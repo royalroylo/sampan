@@ -40,7 +40,14 @@ def init(rid=0, version="2025-06-18", elicitation=True, client="claude-code"):
                                   {"protocolVersion": version, "capabilities": caps})
 
 
-def call(rid, name, args):
+NEEDS_SUMMARY = ("send", "send_batch", "new_session", "resend")
+
+
+def call(rid, name, args, *, summary=True):
+    """A tools/call. Since 0.34.3 these four tools need a `summary`: it is added here unless the test is about its
+    absence (summary=False) or already gives one (or sends raw)."""
+    if summary and name in NEEDS_SUMMARY and "summary" not in args and args.get("raw") is not True:
+        args = {"summary": "測試用的說明：這次傳送是為了確認測試流程。", **args}
     return req(rid, "tools/call", {"name": name, "arguments": args})
 
 
@@ -160,9 +167,9 @@ class ProtocolTest(Base):
         for t in tools.values():
             self.assertEqual(t["inputSchema"]["type"], "object")
             self.assertTrue(t["description"])
-        self.assertEqual(tools["send"]["inputSchema"]["required"], ["session", "message"])
+        self.assertEqual(tools["send"]["inputSchema"]["required"], ["summary", "session", "message"])
         self.assertEqual(tools["send"]["inputSchema"]["properties"]["wait"]["type"], "boolean")
-        self.assertEqual(sorted(tools["new_session"]["inputSchema"]["required"]), ["cwd", "message", "name", "target"])
+        self.assertEqual(sorted(tools["new_session"]["inputSchema"]["required"]), ["cwd", "message", "name", "summary", "target"])
         self.assertEqual(tools["dispatch_result"]["inputSchema"]["properties"]["wait"]["maximum"], 60)
         self.assertEqual(tools["cancel_dispatch"]["inputSchema"]["required"], ["id"])
         self.assertNotIn("required", tools["list_sessions"]["inputSchema"])
@@ -328,7 +335,7 @@ class ResendAndResultTest(Base):
         self.assertIn("resend", mcp_server.ACTING_TOOLS)
         tools = {t["name"]: t for t in mcp_server.tools_list(True)}
         self.assertEqual(tools["resend"]["_meta"], {"anthropic/requiresUserInteraction": True})
-        self.assertEqual(tools["resend"]["inputSchema"]["required"], ["dispatch_id"])
+        self.assertEqual(tools["resend"]["inputSchema"]["required"], ["summary", "dispatch_id"])
         self.assertNotIn("_meta", {t["name"]: t for t in mcp_server.tools_list(False)}["resend"])
         a = self.caller("a")
         self.rows["b"] = dataclasses.replace(self.rows["b"], agent_status="busy")
@@ -1407,7 +1414,7 @@ class SendBatchToolTest(Base):
         self.assertEqual(schema["properties"]["sessions"]["items"], {"type": "string"})
         self.assertEqual(schema["properties"]["raw"]["type"], "boolean")
         self.assertEqual(schema["properties"]["wait"]["type"], "boolean")
-        self.assertEqual(sorted(schema["required"]), ["message", "sessions"])
+        self.assertEqual(sorted(schema["required"]), ["message", "sessions", "summary"])
         c = self.serve(Client([init(1, client="other"), call(2, "send_batch", {"sessions": ["d"], "message": "hi"})]))
         self.assertTrue(c.response(2)["result"]["isError"])  # a client that does not ask is refused
         self.assertEqual(self.dispatches(), [])

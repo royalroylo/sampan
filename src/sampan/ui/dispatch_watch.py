@@ -27,7 +27,12 @@ def dispatch_summary(items):
 
 
 def _note(d):
-    return hp.reason_text(d.reason) if d.reason else (" ".join(d.reply.split())[:40] if d.state == "done" and d.reply else "")
+    if d.reason:
+        return hp.reason_text(d.reason)
+    if d.state == "done" and d.reply:
+        return " ".join(d.reply.split())[:40]
+    summary = d.extra.get(send.SUMMARY) if isinstance(d.extra, dict) else None
+    return hp.printable("說明：" + " ".join(summary.split())) if isinstance(summary, str) and summary else ""
 
 
 def dispatch_cells(d):

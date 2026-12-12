@@ -112,6 +112,8 @@ def state_label(d):
 
 
 RESENDABLE = ("failed", "cancelled", "done")
+SUMMARY = "summary"  # extra key: the sending agent's note for whoever approved the send (kept here, never sent to the other side)
+SUMMARY_BEFORE = "summary_before"  # extra key: the summary a resend replaced (one kept)
 REQUEUED_AT = "requeued_at"  # extra key: when resend put it back in line (created stays: line order, batch order)
 REPLY_PREVIEW = 2_000  # dispatch_result: the text of each reply part, up to this many characters
 LOG_PREVIEW = 100
@@ -1637,7 +1639,16 @@ def resend_refusal(d):
     return f"派工 {d.id} 是「{state_label(d)}」，只能重送失敗、已取消或已回覆的"
 
 
-def resend(cfg, did, *, now=None, notify=None):
+def set_summary(cfg, ids, summary):
+    """Write summary on the dispatches ids (extra["summary"]), as one transaction. Not part of the message, never put
+    in an envelope: it is shown to this machine's user only (dispatch_result, dispatches, show)."""
+    with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=list(ids)) as items:
+        for d in items:
+            if d.id in ids:
+                d.extra = {**d.extra, SUMMARY: summary}
+
+
+def resend(cfg, did, *, now=None, notify=None, summary=None):
     """Put a failed, cancelled or done dispatch back in line, as one transaction: its links to the deliveries it was
     in are archived (a reply to one of those is late history and never finishes it), and it is queued again with no
     reason, sent / done times or cached reply. It keeps its id, created (its place in line and in its batch) and every
@@ -1659,6 +1670,10 @@ def resend(cfg, did, *, now=None, notify=None):
             d.extra = {**{k: v for k, v in d.extra.items()
                           if k not in (send_restore.PHASE, send_restore.PHASE_AT, send_restore.LIMIT_WAIT_AT)},
                        REQUEUED_AT: _iso(now)}
+            if summary:  # why it is sent again; the one it had is kept (just that one)
+                if d.extra.get(SUMMARY):
+                    d.extra[SUMMARY_BEFORE] = d.extra[SUMMARY]
+                d.extra[SUMMARY] = summary
             d.reason, d.sent_at, d.done_at, d.reply = "", None, None, None
             d.startup = False  # its session is up by now: an ordinary message
             if notify is not None:
@@ -1869,6 +1884,10 @@ def cmd_show(cfg, run, out, did, *, wait=0, sleep=time.sleep, clock=time.monoton
     out(f"從 {_who(d)} 給 {d.to_name}（{d.to_agent}），建立 {fmt_local(parse_iso(d.created))}")
     if d.reason:
         out(f"說明：{hp.reason_text(d.reason)}")
+    if isinstance(d.extra, dict) and isinstance(d.extra.get(SUMMARY), str) and d.extra[SUMMARY]:
+        out("寄件 agent 的說明：")
+        for line in d.extra[SUMMARY].splitlines():
+            out(f"  {hp.printable(line)}")
     local = dispatch.from_local_channel(d)
     if not local:  # a local channel message: what the receiving session did with it is not shown
         _show_history(out, d, h)

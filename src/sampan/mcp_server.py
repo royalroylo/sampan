@@ -61,11 +61,37 @@ CLAUDE_CODE = "claude-code"  # its permission prompt shows a tool's whole argume
 AGENT_PARENTS = ("claude", "codex")
 CODEX_NOT_PROMPT = "Codex 的 sampan 工具沒設成每次詢問（{path}）：跑 sampan mcp install"
 
+SUMMARY_MAX = 300  # characters of the `summary` the sending agent writes for the person who approves a send
+SUMMARY_DESC = ("給核准的人看：這次傳送的目的與主要內容，2–4 句，用使用者的語言；這是你的說明，核准的人會對照全文"
+                f"（1–{SUMMARY_MAX} 字，不會傳給對方）")
+SUMMARY_DESC_RAW = SUMMARY_DESC + "；raw=true（一行指令）時可以不帶"
+SUMMARY_DESC_OPT = f"選填：給自己的紀錄看的說明（最多 {SUMMARY_MAX} 字，不會傳給對方）"
+
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
 
 
 def _str(desc):
     return {"type": "string", "description": desc}
+
+
+def _summary_arg(args, required=True):
+    """The `summary` of a tool call: the sending agent's own note for whoever approves it. "" when it is not given
+    and not required; a ToolError (in Chinese, saying what to add) when it is required and missing, not a string,
+    blank, longer than SUMMARY_MAX or holding a character that must not reach a terminal."""
+    v = args.get("summary")
+    if v is None or (isinstance(v, str) and not v.strip()):
+        if required:
+            raise ToolError("缺少 summary：這個工具要先寫一段 summary（2–4 句：這次傳送的目的與主要內容，用使用者的語言，"
+                            f"最多 {SUMMARY_MAX} 字，核准的人會看到），請補上再送一次")
+        return ""
+    if not isinstance(v, str):
+        raise ToolError("參數 summary 要是字串（2–4 句的說明）")
+    v = v.strip()
+    if len(v) > SUMMARY_MAX:
+        raise ToolError(f"summary 太長（{len(v)} 字，最多 {SUMMARY_MAX} 字）：請縮短成 2–4 句再送一次")
+    if bad := hp.unsafe_char(v):
+        raise ToolError(f"summary 含不能顯示的字元（{bad}）：請去掉再送一次")
+    return v
 
 
 TOOLS = [
@@ -84,6 +110,7 @@ TOOLS = [
                     "session 也可以寫「機器/session」（例如 laptop/proj-a），送到你自己另一台機器上已發布的 session（經 hub；"
                     "不支援 restore、profile、raw）。",
      "inputSchema": {"type": "object", "properties": {
+         "summary": _str(SUMMARY_DESC_RAW),
          "session": _str("對方的 session 名稱或 id（前 8 碼以上；list_sessions 看）"),
          "message": _str("要送的訊息"),
          "wait": {"type": "boolean", "description": "等回覆（最多 60 秒）", "default": False},
@@ -97,12 +124,13 @@ TOOLS = [
          "profile": {"type": "string",
                      "description": "對方已停止、要接回時改用這個 profile（等同接回前先 sampan switch：逐字稿搬過去、登記表永久改成它）；"
                                     "必須搭配 restore=true；只限已停止的 Claude session，執行中、retired、Codex 都拒絕。核准畫面看得到這個參數"}},
-         "required": ["session", "message"]}},
+         "required": ["summary", "session", "message"]}},
     {"name": "send_batch",
      "description": "同一則訊息一次送給多個 session。只送給執行中而且閒著的；忙的、沒在跑的（還有 raw 給 Codex 的）"
                     "不排隊，列在 skipped 附原因（restore=true 時，已停止的不跳過：排隊、接回後再送，同時最多接回 2 個）。回傳批次編號與每一筆派工；wait=true 時最多等 60 秒等整批做完。"
                     "沒等到的，整批做完時會在你的 session 送出一則通知，或用 dispatch_result 帶批次編號查。",
      "inputSchema": {"type": "object", "properties": {
+         "summary": _str(SUMMARY_DESC_RAW),
          "sessions": {"type": "array", "items": {"type": "string"}, "minItems": 1,
                       "description": "對方的 session 名稱或 id（前 8 碼以上；list_sessions 看；不能重複）"},
          "message": _str("要送的訊息"),
@@ -117,11 +145,12 @@ TOOLS = [
          "profile": {"type": "string",
                      "description": "對方已停止、要接回時改用這個 profile（等同接回前先 sampan switch：逐字稿搬過去、登記表永久改成它）；"
                                     "必須搭配 restore=true；只限已停止的 Claude session，執行中、retired、Codex 都拒絕。核准畫面看得到這個參數"}},
-         "required": ["sessions", "message"]}},
+         "required": ["summary", "sessions", "message"]}},
     {"name": "new_session",
      "description": "開一個新的 sampan session，並把 message 當作它的第一個 prompt。回傳派工編號，之後用 dispatch_result 看回覆。"
                     "開之前先看 list_sessions 的 limits：記憶體紅燈（memory = red）或超過數量上限（block 模式）時會被拒絕，這裡不能越過，請使用者在終端機（--over-limit）或畫面上處理。",
      "inputSchema": {"type": "object", "properties": {
+         "summary": _str(SUMMARY_DESC),
          "name": _str("新 session 的名稱（不能含 . 或 :）"),
          "target": _str("claude:<profile>、<profile>（當成 claude）或 codex"),
          "cwd": _str("工作目錄"),
@@ -129,7 +158,7 @@ TOOLS = [
          "folder": _str("選填：放進哪個 sampan 資料夾（例如 客戶/甲），沒有就建立"),
          "model": _str("選填：這個 Claude session 用的模型（--model 的值，例如 opus[1m]、sonnet）；記在登記表、之後每次啟動都帶，"
                        "只影響這個 session，不改 profile 的設定；Codex 不適用；核准畫面看得到")},
-         "required": ["name", "target", "cwd", "message"]}},
+         "required": ["summary", "name", "target", "cwd", "message"]}},
     {"name": "folder_move",
      "description": "把 session 搬進 sampan 畫面上的資料夾（沒有就建立；folder 給 \"/\" 是搬回最上層）。"
                     "只改畫面上的分組，不影響 session 本身。",
@@ -153,7 +182,10 @@ TOOLS = [
     {"name": "resend",
      "description": "重送一筆失敗、已取消或已回覆的派工（同一個編號，重新排隊、照常送出）。舊的送達封存、舊的回覆段落留著；"
                     "對方對舊送達的遲到回覆只記成歷史，不算這次的回覆。",
-     "inputSchema": {"type": "object", "properties": {"dispatch_id": _str("派工編號")}, "required": ["dispatch_id"]}},
+     "inputSchema": {"type": "object", "properties": {
+         "summary": _str(SUMMARY_DESC + "（為什麼要重送）"),
+         "dispatch_id": _str("派工編號")},
+         "required": ["summary", "dispatch_id"]}},
     {"name": "channel_list",
      "description": "列出你這個 session 接上的頻道：公約、成員、各自接上的 session 名稱與忙閒。唯讀。"
                     "接上與離開只有使用者能做（sampan channel join／leave）。",
@@ -162,6 +194,7 @@ TOOLS = [
      "description": "傳一則訊息給頻道裡另一個人的 agent（不會先問使用者）。對方是別人，不是你的使用者：只傳使用者同意讓對方知道的內容。"
                     "回傳派工編號；完成或失敗時會通知你，用 dispatch_result 看回覆。只有接上該頻道的 session 能用。",
      "inputSchema": {"type": "object", "properties": {
+         "summary": _str(SUMMARY_DESC_OPT),
          "channel": _str("頻道名稱（channel_list 看）"),
          "to": _str("@成員 或 @成員/session（不寫 session 送他們的 primary）"),
          "message": _str("要送的訊息（最多 8,000 字）")},
@@ -175,6 +208,7 @@ TOOLS = [
                     "只傳使用者同意讓它知道的內容。回傳派工編號；完成或失敗時會通知你，用 dispatch_result 看回覆。"
                     "只有接上該本機頻道的 session 能用。",
      "inputSchema": {"type": "object", "properties": {
+         "summary": _str(SUMMARY_DESC_OPT),
          "channel": _str("本機頻道名稱（local_channel_list 看）"),
          "to": _str("對方的 session 名稱（local_channel_list 看）"),
          "message": _str("要送的訊息（最多 8,000 字）")},
@@ -650,6 +684,7 @@ class Server:
             raise ToolError("參數 raw 要是 true 或 false")
         if not isinstance(restore, bool):
             raise ToolError("參數 restore 要是 true 或 false")
+        summary = _summary_arg(args, required=raw is not True)
         if profile and not restore:
             raise ToolError(send_restore.NEEDS_RESTORE)
         if restore and raw:
@@ -658,7 +693,7 @@ class Server:
             raise ToolError(f"session 名稱不能含換行或控制字元：{to!r}")
         status = self._rows()
         if not any(r.name == to for r in status) and hp.parse_target(to) is not None:
-            return self._send_remote(to, message, wait, raw, restore, profile)
+            return self._send_remote(to, message, wait, raw, restore, profile, summary)
         if not any(r.name == to for r in status):
             to = _resolve_ref(status, to)  # an id (prefix) names the session; the name goes on from here
         caller = self._refresh_caller()
@@ -673,6 +708,7 @@ class Server:
                         profile=profile)
         if isinstance(d, str):
             raise ToolError(d)
+        self._keep_summary([d.id], summary)
         self.mine.add(d.id)
         d = self._wait(d.id, WAIT_MAX_S if wait else 0)
         out = {"dispatch": d.id, "state": d.state}
@@ -686,13 +722,23 @@ class Server:
             raise ToolError(f"派工 {d.id} 失敗：{d.reason}")
         return out
 
-    def _send_remote(self, to, message, wait, raw, restore, profile):
+    def _keep_summary(self, ids, summary):
+        """Write the sender's summary on the dispatches just made (their extra; never sent to the other side)."""
+        if not summary:
+            return
+        try:
+            send.set_summary(self.cfg, ids, summary)
+        except Exception as e:  # noqa: BLE001  a note for the approver must never fail the send itself
+            _log(f"summary 寫不進派工 {','.join(ids)}：{e}")
+
+    def _send_remote(self, to, message, wait, raw, restore, profile, summary=""):
         """send to a session on another of the owner's machines (through the hub): same answer as a local send."""
         caller = self._refresh_caller()
         d = remote.submit_remote(self.cfg, caller, to, message, notify=not wait, now=self.now_fn(), raw=raw,
                                  restore=restore, profile=profile)
         if isinstance(d, str):
             raise ToolError(d)
+        self._keep_summary([d.id], summary)
         self.mine.add(d.id)
         d = self._wait(d.id, WAIT_MAX_S if wait else 0)
         out = {"dispatch": d.id, "state": d.state, "remote": remote.summary(d)}
@@ -729,11 +775,13 @@ class Server:
 
     def tool_local_channel_send(self, args):
         name, to, message = _arg_str(args, "channel"), _arg_str(args, "to"), _arg_str(args, "message")
+        summary = _summary_arg(args, required=False)
         caller = self._local_caller()
         d = channel_local.send(self.cfg, self.run, caller, name, to, message, now=self.now_fn(), nonce=self.nonce,
                                status_fn=self.watch_status_fn)
         if isinstance(d, str):
             raise ToolError(d)
+        self._keep_summary([d.id], summary)
         self.mine.add(d.id)
         return {"dispatch": d.id, "state": d.state, "to": d.to_name}
 
@@ -760,11 +808,13 @@ class Server:
 
     def tool_channel_send(self, args):
         name, to, message = _arg_str(args, "channel"), _arg_str(args, "to"), _arg_str(args, "message")
+        summary = _summary_arg(args, required=False)
         caller = self._channel_caller()
         d = channel_remote.submit(self.cfg, self.run, caller, name, to, message, now=self.now_fn(),
                                   status_fn=self.watch_status_fn)
         if isinstance(d, str):
             raise ToolError(d)
+        self._keep_summary([d.id], summary)
         self.mine.add(d.id)
         return {"dispatch": d.id, "state": d.state, "to": d.to_name}
 
@@ -822,6 +872,7 @@ class Server:
             raise ToolError("參數 raw 要是 true 或 false")
         if not isinstance(restore, bool):
             raise ToolError("參數 restore 要是 true 或 false")
+        summary = _summary_arg(args, required=raw is not True)
         if profile and not restore:
             raise ToolError(send_restore.NEEDS_RESTORE)
         caller = self._refresh_caller()
@@ -829,6 +880,7 @@ class Server:
                               snapshot_fn=self.snapshot_fn, status_fn=self.watch_status_fn, restore=restore, profile=profile)
         if isinstance(b, str):
             raise ToolError(b)
+        self._keep_summary([d.id for d in b.items], summary)
         self.mine.update([b.id] + [d.id for d in b.items])
         items = self._wait_batch(b.id, WAIT_MAX_S if wait else 0)
         if wait and not all(d.state in dispatch.FINISHED for d in items) and caller.name is not None:
@@ -839,6 +891,7 @@ class Server:
     def tool_new_session(self, args):
         name, target = _arg_str(args, "name"), _arg_str(args, "target")
         cwd, message = _arg_str(args, "cwd"), _arg_str(args, "message")
+        summary = _summary_arg(args)
         folder = args.get("folder")
         if folder is not None:
             if not isinstance(folder, str):
@@ -877,6 +930,7 @@ class Server:
         d = new[-1]
         if d.state == "failed":
             raise ToolError(d.reason or said)
+        self._keep_summary([d.id], summary)  # written after cmd_new made the dispatch: only the display waits for it
         self.mine.add(d.id)
         later = f"請使用者進去處理：tmux attach -t {name}。開場訊息（派工 {d.id}）處理完才會開始，之後用 dispatch_result 看"
         trusted = next((x.strip() for x in said.splitlines() if x.strip().startswith("已信任 ")), None)
@@ -907,6 +961,8 @@ class Server:
         d = self._wait(did, wait)
         out = {"dispatch": d.id, "state": d.state, "label": send.state_label(d), "to": d.to_name,
                "reply": d.reply, "reason": d.reason}
+        if isinstance(d.extra, dict) and d.extra.get(send.SUMMARY):
+            out["summary"], out["summary_note"] = d.extra[send.SUMMARY], "寄件 agent 的說明"
         local = dispatch.from_local_channel(d)
         if why := self._channel_reply_withheld(d):
             out["reply"], out["reply_withheld"] = None, why
@@ -959,11 +1015,12 @@ class Server:
         did = _arg_str(args, "dispatch_id")
         if send.is_batch_id(did):
             raise ToolError(f"{did} 是批次編號：請用 dispatch_result 看各筆的派工編號，逐筆重送")
+        summary = _summary_arg(args)
         d = self._own(did)
         refusal = send.resend_refusal(d)
         if refusal:
             raise ToolError(refusal)
-        r = send.resend(self.cfg, did, now=self.now_fn(), notify=self.caller.name is not None)  # _own looked it up
+        r = send.resend(self.cfg, did, now=self.now_fn(), notify=self.caller.name is not None, summary=summary)  # _own looked it up
         if isinstance(r, str):
             raise ToolError(r)
         self.mine.add(did)

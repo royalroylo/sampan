@@ -131,10 +131,10 @@ class ServerRowsTest(Env):
     def test_send_batch_and_inbox_tools_read_no_activity(self):
         server = self.server()
         seen = self.count_activity()
-        out = server.tool_send({"session": "b", "message": "hi"})
+        out = server.tool_send({"summary": "測試", "session": "b", "message": "hi"})
         self.assertEqual(out["state"], "queued")  # b is busy
         with self.assertRaises(mcp_server.ToolError):  # refused (b is busy), after the rows were read
-            server.tool_send_batch({"sessions": ["b"], "message": "again"})
+            server.tool_send_batch({"summary": "測試", "sessions": ["b"], "message": "again"})
         server.tool_inbox_take({})
         self.assertEqual(seen.call_count, 0)
         self.assertEqual(len(dispatch.load(self.cfg.state_dir)), 1)
