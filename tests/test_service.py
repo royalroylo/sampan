@@ -318,12 +318,46 @@ class DaemonTest(unittest.TestCase):
 
     def test_no_written_time_means_no_judgement(self):
         self.assertEqual(service.stale_daemons(self.run_with(pid_out=1), platform="darwin", sampan_path=SAMPAN, now=self.NOW,
-                                               uid=501, verdict="ok", written_at=None), [])
+                                               uid=501, verdict="ok", written_at=lambda: None), [])
 
-    def test_the_written_time_is_the_later_of_mtime_and_ctime(self):
-        st = mock.Mock(st_mtime=100.0, st_ctime=500.0)
-        with mock.patch("pathlib.Path.stat", return_value=st):
-            self.assertEqual(service.package_written_at(), 500.0)
+    def test_a_unit_that_is_not_this_sampans_is_not_judged_at_all(self):
+        for verdict in ("wrong", "env"):
+            run = self.run_with(pid_out=4242, ps=f"  300 python {SAMPAN} connect --service\n")
+            self.assertEqual(self.stale(run, verdict=verdict), [], verdict)
+            self.assertEqual(run.called(["launchctl"]) + run.called(["ps", "-U"]), [], verdict)  # nothing was even asked
+
+    def test_the_service_managers_pid_is_used_only_when_the_unit_is_right_and_loaded(self):
+        for verdict in ("not_running", "missing", "unreadable", None):
+            run = self.run_with(pid_out=4242)
+            self.stale(run, verdict=verdict)
+            self.assertEqual(run.called(["launchctl", "print"]), [], verdict)  # the process table instead
+
+    def test_the_written_time_is_the_later_of_the_package_and_its_dist_info_and_ctime_is_not_used(self):
+        import tempfile
+        from pathlib import Path
+        root = Path(tempfile.mkdtemp())
+        pkg = root / "sampan"
+        pkg.mkdir()
+        (pkg / "service.py").write_text("")
+        (pkg / "__init__.py").write_text("")
+        info = root / "sampan-9.9.9.dist-info"
+        info.mkdir()
+        os.utime(pkg / "__init__.py", (100, 100))
+        os.utime(info, (300, 300))
+        with mock.patch.object(service, "__file__", str(pkg / "service.py")):
+            self.assertEqual(service.package_written_at(), 300.0)
+            os.utime(info, (50, 50))
+            self.assertEqual(service.package_written_at(), 100.0)
+
+    def test_a_checkout_that_is_not_the_installation_says_nothing(self):
+        import tempfile
+        from pathlib import Path
+        venv = Path(tempfile.mkdtemp())
+        (venv / "bin").mkdir()
+        (venv / "bin" / "sampan").write_text("")
+        # this test module runs from the checkout, which is not inside that venv
+        self.assertIsNone(service.package_written_at(venv / "bin" / "sampan"))
+        self.assertIsNotNone(service.package_written_at(Path(service.__file__).resolve().parents[2] / "bin" / "sampan"))
 
     def test_the_epoch_age_does_not_depend_on_the_local_timezone(self):
         with mock.patch.dict(os.environ, {"TZ": "Pacific/Auckland"}):

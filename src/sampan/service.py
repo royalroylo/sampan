@@ -255,14 +255,26 @@ def daemon_pid(platform, run, uid=None):
     return int(m.group(1)) if m and int(m.group(1)) > 0 else None
 
 
-def package_written_at():
-    """When the installed package was last written: the later of mtime and ctime of its __init__.py (a tool installer
-    can link a cached file in place, keeping an old mtime); None if unreadable."""
+def package_written_at(sampan_path=None):
+    """When the installed package was put there: the later of the mtime of its __init__.py and of its `sampan-*.dist-info`
+    folder (an installer that links files from a cache keeps their old mtime, but it creates the dist-info folder new; ctime
+    is not used, because on Linux a hard link to a cached file changes its ctime whenever another environment links the same
+    cache file). None when it cannot be told: unreadable, or, with sampan_path, when the running module is not inside the
+    installation that program belongs to (a checkout or worktree run through `uv run` says nothing about the installed one)."""
+    here = Path(__file__).resolve()
+    if sampan_path is not None:
+        try:
+            root = Path(os.path.realpath(str(sampan_path))).parent.parent  # <venv>/bin/sampan -> <venv>
+        except OSError:
+            return None
+        if root not in here.parents:
+            return None
     try:
-        st = Path(__file__).with_name("__init__.py").stat()
+        times = [here.with_name("__init__.py").stat().st_mtime]
+        times += [d.stat().st_mtime for d in here.parent.parent.glob("sampan-*.dist-info")]
     except OSError:
         return None
-    return max(st.st_mtime, st.st_ctime)
+    return max(times)
 
 
 def _is_daemon(args, sampan_path):
@@ -280,18 +292,20 @@ def _is_daemon(args, sampan_path):
     return bool(rest) and rest[0] == "connect" and all(t == "--service" for t in rest[1:])
 
 
-def stale_daemons(run, *, platform, sampan_path, now, uid=None, env=None, verdict=None, written_at=package_written_at):
+def stale_daemons(run, *, platform, sampan_path, now, uid=None, env=None, verdict=None, written_at=None):
     """[(pid, started)] of the connect daemons of this installation that started before the installed program was written
-    (epoch seconds; they load modules lazily from a package that was replaced under them). With the service installed and
+    (epoch seconds; they load modules lazily from a package that was replaced under them). With the service installed, right and
     loaded, the service manager's pid is the one looked at; otherwise (no service, WSL without systemd) the process
     table, only this user's processes with this installation's program and this state directory. A start time that
     cannot be read judges nothing. now: an aware datetime."""
-    at = written_at() if callable(written_at) else written_at
+    if verdict in ("wrong", "env"):  # the unit is not this sampan's: nothing says which program it runs; install it again
+        return []
+    at = package_written_at(sampan_path) if written_at is None else written_at() if callable(written_at) else written_at
     if at is None:
         return []
     uid = os.getuid() if uid is None else uid
     pids = []
-    if verdict not in (None, "missing", "unreadable"):
+    if verdict == "ok":  # only a unit this sampan wrote, loaded and running
         if (pid := daemon_pid(platform, run, uid)) is not None:
             pids = [pid]
     if not pids:

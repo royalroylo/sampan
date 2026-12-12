@@ -6,7 +6,7 @@ import json
 import unittest
 from unittest import mock
 
-from sampan import channel, channelcmd, cli, dispatch, heartbeat, mcp_install, mcp_server
+from sampan import channel, channelcmd, cli, dispatch, heartbeat, mcp_install, mcp_server, send
 from sampan.send import Caller, CallerUnsure
 from sampan.status import State
 from tests.channel_box import Pair
@@ -176,6 +176,15 @@ class ToolTest(Case):
             self.send(server)
         self.assertEqual(self.a.store.outbox_pending(), [])
         return str(caught.exception)
+
+    def test_the_summary_is_kept_on_the_senders_dispatch_and_is_not_in_the_signed_envelope(self):
+        text = "給核准的人：說明文字，只留在寄件端。"
+        out = self.send(self.make(self.a), summary=text)
+        [d] = [x for x in dispatch.load(self.a.cfg.state_dir) if x.id == out["dispatch"]]
+        self.assertEqual(d.extra[send.SUMMARY], text)
+        self.assertNotIn(text, json.dumps(d.extra["remote"]["env"], ensure_ascii=False))
+        self.assertNotIn(text, d.text)
+        self.assertNotIn(text, json.dumps(self.a.store.outbox_pending(), ensure_ascii=False, default=str))
 
     def test_list_shows_only_the_channels_this_session_joined(self):
         got = self.make(self.a).tool_channel_list({})

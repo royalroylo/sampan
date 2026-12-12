@@ -602,6 +602,14 @@ def _agree(cfg, ui, link, refusal):
     return answer
 
 
+def _clear_pending(cfg):
+    """Drop the "signed in but not agreed" flag (written as None, which _toml leaves out: it writes every value as a string)."""
+    with _locked(cfg):
+        current = read_login(cfg)
+        if current is not None and current.get("consent_pending"):
+            _write_private(_path(cfg, LOGIN_FILE), _toml({**current, "consent_pending": None}))
+
+
 def register(cfg, ui, *, ask_notice=False):
     """Say hello as this machine, agreeing to the notice when the hub asks. Prints what the person has to do next.
     The first hello never carries an agreement: a machine the hub does not know (or a person who has not agreed to this
@@ -616,6 +624,7 @@ def register(cfg, ui, *, ask_notice=False):
                 raise
             answer = _agree(cfg, ui, link, e)
         else:
+            _clear_pending(cfg)  # the hub took the hello: whatever was waiting on an agreement is settled (maybe agreed elsewhere)
             if (read_login(cfg) or {}).get("notice"):
                 if ask_notice:
                     ui.out("已經同意過目前的使用須知。")

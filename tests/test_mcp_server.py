@@ -1657,6 +1657,21 @@ class RemoteToolTest(Base):
         self.assertEqual(body["reason"], self.remote.PHASES["outbox"])
         self.assertEqual(self.remote.info(d)["session"], "proj-a")
 
+    def test_the_summary_of_a_send_to_another_machine_is_kept_here_and_never_in_what_goes_out(self):
+        text = "給核准的人：這是說明，不該送到對方機器。"
+        self.serve(Client([init(1), call(2, "send", {"session": "desktop/proj-a", "message": "do it", "summary": text})]), confirm=False)
+        [d] = self.dispatches()
+        self.assertEqual(d.extra[send.SUMMARY], text)
+        self.assertNotIn(text, d.text)
+        self.assertNotIn(text, json.dumps(self.remote.info(d)["env"], ensure_ascii=False))  # the signed envelope
+        dispatch_mod = dispatch
+        self.assertNotIn(text, dispatch_mod.outbox_path(self.cfg.state_dir, d.id).read_text())  # the outbox body
+        store = self.remote.open_store(self.cfg)
+        try:
+            self.assertNotIn(text, json.dumps(store.outbox_pending(), ensure_ascii=False, default=str))
+        finally:
+            store.close()
+
     def test_dispatch_result_carries_the_remote_phase(self):
         c = self.serve(Client([init(1), call(2, "send", {"session": "desktop/main", "message": "do it"})]), confirm=False)
         did = tool_json(c.response(2))["dispatch"]

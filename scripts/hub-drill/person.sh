@@ -77,7 +77,7 @@ self_test() {
 }
 
 real_client() {  # the real `sampan connect login` on a terminal, against the same hub (a checkout's tests/hub_idp.FakeIdp)
-    step "真的 client：不同意使用須知（exit 3）、之後同意並核准、稽核沒有 consent-mismatch"
+    step "真的 client：不同意（exit 3）、用 connect consent 同意並核准、登出再登入；稽核沒有 consent-mismatch"
     if ! "$PY" -P -s "$DRILL_DIR/fakeidp.py" --check 2>/dev/null; then
         say "  （略過：找不到 tests/hub_idp，只有 checkout 才有）"; return
     fi
@@ -98,19 +98,26 @@ real_client() {  # the real `sampan connect login` on a terminal, against the sa
     expect_in "不同意：登入留著、說明下一步" "$(cat "$tmp/carol/login.log")" "sampan connect consent"
     mismatch=$(hub_admin audit --event consent-mismatch)
     [ -z "$mismatch" ] && ok "不同意後稽核沒有 consent-mismatch" || bad "不同意後稽核有 consent-mismatch"
-    carol_login 同意; rc=$?
-    [ "$rc" = 0 ] && ok "之後同意：登入完成" || bad "之後同意應該是 exit 0，實際 $rc"
+    mach carol "$PY" -P -s "$DRILL_DIR/ptyrun.py" "$tmp/carol/consent.log" --on 'I agree）>' 同意 -- "$SAMPAN" connect consent; rc=$?
+    [ "$rc" = 0 ] && ok "之後用 connect consent 同意：登記完成" || bad "connect consent 同意應該是 exit 0，實際 $rc"
+    mismatch=$(hub_admin audit --event consent-mismatch)
+    [ -z "$mismatch" ] && ok "connect consent 之後稽核沒有 consent-mismatch" || bad "connect consent 之後稽核有 consent-mismatch"
     set -- $(hub_admin people --json | "$PY" -I -c 'import json,sys; p=[x for x in json.load(sys.stdin) if x["state"]=="pending"][0]; print("#%d %s"%(p["ref"],p["pcode"]))')
     pref=$1; pcode=$2
     mref=$(hub_admin machines --json | "$PY" -I -c 'import json,sys; print("#%d"%[m["ref"] for m in json.load(sys.stdin) if m["name"]=="carol-laptop"][0])')
-    mcode=$(grep -oE '[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}' "$tmp/carol/login.log" | tail -n 1)
+    mcode=$(grep -oE '[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}' "$tmp/carol/consent.log" | tail -n 1)
     hub_admin people approve "$pref" --code "$pcode" --handle carol --and-first-machine "$mref" --machine-code "$mcode" >/dev/null \
         && ok "管理者核准 carol 和她的機器" || bad "核准失敗"
     expect_in "核准後機器是 active" "$(hub_admin machines)" "carol-laptop　active"
-    out=$(mach carol "$SAMPAN" connect consent 2>&1)
-    expect_in "核准後 connect consent：已經同意過，不再送" "$out" "已經同意過"
+    out=$(mach carol "$SAMPAN" connect logout 2>&1)
+    expect_in "登出時提醒同一個人的其他機器" "$out" "其他機器"
+    carol_login 同意; rc=$?
+    [ "$rc" = 0 ] && ok "登出再登入同一個帳號：登入完成" || bad "再登入應該是 exit 0，實際 $rc"
+    expect_not_in "同一個帳號再登入不用再輸入同意" "$(cat "$tmp/carol/login.log")" "I agree）>"
+    expect_in "再登入後這台機器還是已核准" "$(cat "$tmp/carol/login.log")" "已核准"
+    expect_in "再登入後機器仍是 active" "$(hub_admin machines)" "carol-laptop　active"
     mismatch=$(hub_admin audit --event consent-mismatch)
-    [ -z "$mismatch" ] && ok "整段下來稽核沒有 consent-mismatch" || bad "稽核有 consent-mismatch"
+    [ -z "$mismatch" ] && ok "整段下來（含登出再登入）稽核沒有 consent-mismatch" || bad "稽核有 consent-mismatch"
 }
 
 case "${1:-}" in

@@ -67,6 +67,30 @@ class DeclineTest(Base):
         self.assertEqual(tomllib.loads(login._toml({"flag": False}).decode()), {"flag": "False"})  # why None is used
 
 
+class PendingFlagTest(Base):
+    def test_the_flag_goes_as_soon_as_a_hello_succeeds_even_when_the_agreement_was_given_elsewhere(self):
+        self.assertEqual(self.log_in(Ui(["no"]))[0], 3)
+        self.assertEqual(self.read("login.toml").get("consent_pending"), "1")
+        with mock.patch("sampan.login._hello", return_value={"state": "active"}):  # the hub knows this person agreed
+            self.assertEqual(login.consent(self.cfg, Ui([])), 0)
+        self.assertNotIn("consent_pending", self.read("login.toml"))
+        self.assertFalse(any("還沒同意使用須知" in t for _l, t, _h in self.hubcheck_lines()))
+
+    def hubcheck_lines(self):
+        from sampan import hubcheck
+        with mock.patch("sampan.hubcheck._running", return_value=False), mock.patch("sampan.login.logged_in", return_value=True):
+            return hubcheck.client_checks(self.cfg, self.runner(), now=login_now(), platform="linux", sampan_path="/x/sampan")
+
+    def runner(self):
+        from tests.fakes import FakeRunner
+        return FakeRunner()
+
+
+def login_now():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc)
+
+
 class KeptTest(Base):
     def test_the_same_account_signing_in_again_agrees_to_nothing_and_leaves_no_mismatch(self):
         self.assertEqual(self.log_in()[0], 0)
