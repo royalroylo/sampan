@@ -30,6 +30,7 @@ FILE = "notify.json"
 LOCK_FILE = "notify.lock"
 CONFIRM_WAIT_S = 600  # how long the person has to type the code
 CONFIRM_TRIES = 3
+LOCK_WAIT_S = 10  # the same as tree.TREE_LOCK_WAIT_S: a write takes milliseconds, so more means a stuck process
 STALE_DAYS = 7  # a pass older than this is "stale" (doctor warns, list says so)
 OUTPUT_CAP = 4096  # bytes read from each of stdout and stderr
 KILL_GRACE_S = 0.5  # SIGTERM to the group, then SIGKILL this much later
@@ -160,25 +161,51 @@ def command_hash(argv):
     return hashlib.sha256(json.dumps(list(argv), ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def load(state_dir):
-    """{owner: {"passed_at", "command_hash"}}; {} when the file is missing, unreadable or not the expected shape. Reads only."""
+def read_state(state_dir):
+    """({owner: {"passed_at", "command_hash"}}, problem). problem is "" when the file is missing or fine, else why it cannot be used (then the dict
+    is empty). Reads only."""
     try:
-        data = json.loads((Path(state_dir) / FILE).read_text(encoding="utf-8"))
-        owners = data["owners"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+        text = (Path(state_dir) / FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, ""
+    except (OSError, UnicodeDecodeError) as e:
+        return {}, f"讀不出（{type(e).__name__}）"
+    try:
+        owners = json.loads(text)["owners"]
+    except (ValueError, KeyError, TypeError):
+        return {}, "不是預期的格式"
     if not isinstance(owners, dict):
-        return {}
-    return {o: r for o, r in owners.items() if isinstance(r, dict) and isinstance(r.get("passed_at"), str)}
+        return {}, "owners 不是物件"
+    return {o: r for o, r in owners.items() if isinstance(r, dict) and isinstance(r.get("passed_at"), str)}, ""
 
 
-def record_pass(state_dir, owner, argv, at):
-    """Under notify.lock: read the file, set this owner's pass, write it back (0600, atomic). Raises OSError."""
+def load(state_dir):
+    """The passes by owner; {} when the file is missing, unreadable or not the expected shape. Reads only."""
+    return read_state(state_dir)[0]
+
+
+def broken_message(problem):
+    return f"notify.json 壞了：{problem}；移走它再重新 notify test"
+
+
+def record_pass(state_dir, owner, argv, at, lock_wait=LOCK_WAIT_S, sleep=time.sleep, monotonic=time.monotonic):
+    """Under notify.lock (waited for at most lock_wait seconds): read the file, set this owner's pass, write it back (0600, atomic).
+    A file that cannot be read is not replaced (it would drop the other owners' passes). Raises OSError."""
     state_dir = Path(state_dir)
     fsutil.private_dir(state_dir)
     with os.fdopen(os.open(state_dir / LOCK_FILE, os.O_WRONLY | os.O_CREAT, fsutil.PRIVATE_FILE), "w") as lk:
-        fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
-        owners = load(state_dir)
+        end = monotonic() + lock_wait
+        while True:
+            try:
+                fcntl.flock(lk.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if monotonic() >= end:
+                    raise OSError("notify.json 正被另一個指令寫入，稍後再試") from None
+                sleep(0.05)
+        owners, problem = read_state(state_dir)
+        if problem:
+            raise OSError(broken_message(problem))
         owners[owner] = {"passed_at": at, "command_hash": command_hash(argv)}
         fsutil.atomic_write(state_dir / FILE, json.dumps({"version": 1, "owners": owners}, indent=1, ensure_ascii=False) + "\n",
                             mode=fsutil.PRIVATE_FILE, encoding="utf-8")

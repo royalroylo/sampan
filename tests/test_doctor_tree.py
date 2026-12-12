@@ -26,7 +26,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
-        self.make("")
+        self.make("\n[tree]\n")  # most tests are about a machine that wrote [tree]; the quiet ones say make("")
 
     def make(self, extra, rows=None):
         self.cfg = make_env(self.tmp, TOML + extra)
@@ -50,8 +50,9 @@ class Base(unittest.TestCase):
     def ok_line(self, child, when=T0, verb="parent", result="ok", tz=TAIPEI):
         self.log(when, f"tree {verb} {child.name}#{child.id[:8]}（alice） → x#00000000（alice） 結果={result} caller=terminal tty=有 owner=alice", tz)
 
-    def checks(self):
-        return doctor._tree(self.cfg)
+    def checks(self, raw=False):
+        out = doctor._tree(self.cfg)
+        return out if raw else [c for c in out if not c.title.startswith("上下級：mode")]  # the one summary line of a written [tree]
 
     def levels(self):
         return [(c.level, c.title) for c in self.checks()]
@@ -59,11 +60,13 @@ class Base(unittest.TestCase):
 
 class QuietTest(Base):
     def test_nothing_at_all_without_a_section_or_a_file(self):
+        self.make("")
         self.assertEqual(self.checks(), [])
         self.make(OWNERS)
         self.assertEqual(self.checks(), [])
 
     def test_run_checks_prints_the_same_as_before(self):
+        self.make("")
         def run():
             return doctor.run_checks(self.cfg, FakeRunner(), now=T0, uid=os.getuid(), sampan_path="/x/sampan", which=lambda n: f"/bin/{n}",
                                      env={"PATH": "/usr/bin"}, platform="linux", current="0.22.0", latest_fn=lambda: "0.22.0")
@@ -79,6 +82,7 @@ class QuietTest(Base):
         self.assertTrue(any(c.title.startswith("上下級") for c in out))
 
     def test_a_healthy_tree_json_without_a_section_says_nothing(self):
+        self.make("")
         child = Named("s1", S1)
         self.put(S1, parent=S2)
         self.ok_line(child)
@@ -86,8 +90,7 @@ class QuietTest(Base):
         self.assertTrue((self.state / "tree.json").exists())  # reading never rewrote it
 
     def test_a_healthy_section_gives_one_info_line(self):
-        self.make("\n[tree]\n")
-        [c] = self.checks()
+        [c] = self.checks(raw=True)
         self.assertEqual(c.level, "info")
         self.assertIn("上下級", c.title)
 
@@ -95,6 +98,57 @@ class QuietTest(Base):
         self.make("\n[tree]\nroot = 'nothing'\n")
         self.checks()
         self.assertFalse((self.state / "tree.json").exists())
+
+
+class NoSectionTest(Base):
+    """Without a [tree] section doctor prints what 0.34.3 did, whatever tree.json holds; only a file that cannot be read and a loop are said."""
+
+    def setUp(self):
+        super().setUp()
+        self.make("")
+
+    def test_a_rotated_log_a_missing_log_and_a_forgotten_parent_say_nothing(self):
+        gone = "deadbeef-0000-4000-8000-000000000000"
+        self.put(S1, parent=S2, at=T0 - timedelta(days=3))  # no log at all: the trail cannot be compared
+        self.put(S3, parent=gone)  # a parent that was forgotten
+        self.put(gone, parent=S1)  # an entry whose session is gone
+        self.assertEqual(self.checks(raw=True), [])
+        self.log(T0, "tree parent x#00000000（alice） → y#00000000（alice） 結果=ok caller=terminal tty=有 owner=alice")  # now the log is newer: rotated
+        self.assertEqual(self.checks(raw=True), [])
+        self.put(S2, parent=S1, owner="zed", at=T0)  # a set_at no ok line accounts for, an owner that differs
+        self.assertEqual([(c.level) for c in self.checks(raw=True) if "循環" not in c.title], [])
+
+    def test_a_forged_entry_without_a_log_line_says_nothing(self):
+        self.put(S1, parent=S2)
+        self.log(T0 + timedelta(hours=1), "tree parent x#00000000（alice） → y#00000000（alice） 結果=ok caller=terminal tty=有 owner=alice")
+        self.assertEqual(self.checks(raw=True), [])
+
+    def test_a_broken_file_and_a_loop_are_still_fails(self):
+        self.put(S1, parent=S2)
+        self.put(S2, parent=S1)
+        self.assertEqual([c.level for c in self.checks(raw=True)], ["fail"])
+        (self.state / "tree.json").write_text("{oops")
+        self.assertEqual([c.level for c in self.checks(raw=True)], ["fail"])
+
+    def test_unknown_tree_keys_are_said_only_when_the_section_is_written(self):
+        self.make("\n[tree]\nmodee = 'x'\n")
+        out = self.checks()
+        self.assertEqual([c.level for c in out], ["warn"])
+        self.assertIn("modee", out[0].title)
+        self.make("")
+        self.assertEqual(self.checks(raw=True), [])
+
+
+class NewerFileTest(Base):
+    def test_a_file_from_a_later_version_is_a_warn_with_a_section_only(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "tree.json").write_text('{"version": 9, "sessions": {}}')
+        out = self.checks()
+        self.assertEqual([c.level for c in out], ["warn"])
+        self.assertIn("較新版本", out[0].title)
+        self.make("")
+        (self.state / "tree.json").write_text('{"version": 9, "sessions": {}}')
+        self.assertEqual(self.checks(raw=True), [])
 
 
 class Named:
@@ -136,7 +190,7 @@ class FileProblemsTest(Base):
         self.assertIn("deadbeef", out[0].title)
 
     def test_an_explicit_owner_that_differs_from_the_profile_is_a_warn(self):
-        self.make(OWNERS)
+        self.make("\n[tree]\nmode = 'multi'\n" + OWNERS)
         self.put(S1, owner="bob")
         self.ok_line(Named("s1", S1), verb="owner")
         out = self.checks()

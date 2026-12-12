@@ -640,6 +640,8 @@ class Server:
         view = tree.view(self.cfg, reg.values())  # None without a [tree] section: the answer is then the one it always was
         if view is not None and view.error:
             warnings.append(f"讀不到上下級設定：{view.error}")
+        elif view is not None and view.newer:
+            warnings.append(tree.NEWER_NOTICE)
         mach = machine.load_or_create(self.cfg.path)
         out = {"machine": {"id": mach.id, "name": mach.name},
                "sessions": [{"name": r.name, "id": r.id, "machine": mach.id, "agent": r.agent, "profile": r.profile, "cwd": reg[r.name].cwd if r.name in reg else "",

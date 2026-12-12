@@ -1,7 +1,7 @@
+import ast
 import json
 import multiprocessing
 import os
-import re
 import tempfile
 import threading
 import time
@@ -322,17 +322,62 @@ class PureTest(TreeBase):
         self.assertFalse((cfg.state_dir / "tree.json").exists())
 
 
+def calls_tree_edit(source):
+    """True when the module source calls tree.edit by any spelling: `tree.edit(`, an alias of the module (`import … tree as t`,
+    `from . import tree as t`), a dotted `sampan.tree.edit(`, or the function imported (`from .tree import edit [as e]`)."""
+    parsed = ast.parse(source)
+    modules, funcs = set(), set()
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.split(".")[-1] == "tree":
+                    modules.add(a.asname or a.name)
+        elif isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                if a.name == "tree":
+                    modules.add(a.asname or a.name)
+                elif a.name == "edit" and (node.module or "").split(".")[-1] == "tree":
+                    funcs.add(a.asname or a.name)
+    for node in ast.walk(parsed):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if isinstance(f, ast.Name) and f.id in funcs:
+            return True
+        if isinstance(f, ast.Attribute) and f.attr == "edit":
+            dotted = []
+            v = f.value
+            while isinstance(v, ast.Attribute):
+                dotted.append(v.attr)
+                v = v.value
+            if isinstance(v, ast.Name):
+                dotted.append(v.id)
+            dotted = ".".join(reversed(dotted))
+            if dotted in modules or dotted.endswith(".tree") or dotted == "tree":
+                return True
+    return False
+
+
 class CallSiteTest(unittest.TestCase):
     # The writers of tree.json (plan 0.36, spec 3.1). Update this set, and the spec's list of writers, when one is added.
     EXPECTED = {"treecmd.py"}  # `tree parent|owner` and the parent new_session records are both written by treecmd (new_session calls treecmd.record_new_session)
 
+    def test_the_scan_sees_every_spelling(self):
+        for src in ("from . import tree\ntree.edit(a, b)", "from . import tree as t\nt.edit(a, b)", "import sampan.tree as tree_mod\ntree_mod.edit(a)",
+                    "from .tree import edit\nedit(a)", "from .tree import edit as e\ne(a)", "from sampan.tree import edit\nedit(a)",
+                    "import sampan.tree\nsampan.tree.edit(a)", "from sampan import tree as T\nT.edit(a)"):
+            with self.subTest(src=src):
+                self.assertTrue(calls_tree_edit(src))
+        for src in ("from . import tree\ntree.load(a)", "x.edit(a)", "from .tree import load\nload(a)", "def edit(a):\n    pass\nedit(1)"):
+            with self.subTest(src=src):
+                self.assertFalse(calls_tree_edit(src))
+
     def test_only_the_known_writers_call_edit(self):
         found = set()
-        call = re.compile(r"\btree\.edit\(|from \.+(?:sampan\.)?tree import[^\n]*\bedit\b")
         for path in SRC.rglob("*.py"):
             if path.relative_to(SRC) == Path("tree.py"):
                 continue
-            if call.search(path.read_text()):
+            if calls_tree_edit(path.read_text()):
                 found.add(str(path.relative_to(SRC)))
         self.assertEqual(found, self.EXPECTED)
 

@@ -1,4 +1,5 @@
 """[notify.<owner>] command, sampan notify test | list, and the doctor lines (0.36 stage 5). The fake scripts live in a temp dir."""
+import fcntl
 import hashlib
 import io
 import json
@@ -207,6 +208,14 @@ class TestCmd(Base):
         self.assertEqual(stat.S_IMODE((self.state / "notify.json").stat().st_mode), 0o600)
         self.assertEqual(json.loads((self.state / "notify.json").read_text())["version"], 1)
 
+    def test_a_broken_notify_json_is_kept_and_the_person_is_told_what_to_do(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "notify.json").write_text("{oops")
+        self.assertEqual(self.cmd(["CODE"]), 1)
+        self.assertIn("notify.json 壞了", self.text())
+        self.assertIn("移走它再重新 notify test", self.text())
+        self.assertEqual((self.state / "notify.json").read_text(), "{oops")
+
     def test_the_message_has_the_code_and_the_machine_name(self):
         self.cmd(["CODE"])
         sent = (self.tmp / "sent").read_text()
@@ -363,7 +372,53 @@ class ListTest(Base):
         self.assertIn("alice", self.lst())
 
 
+class StateFileTest(Base):
+    def test_a_broken_file_is_not_replaced_and_the_reason_says_what_to_do(self):
+        n = self.make([self.script("exit 0\n")])
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "notify.json").write_text("{oops")
+        with self.assertRaises(OSError) as cm:
+            notify.record_pass(self.state, "alice", n.command, NOW.isoformat(timespec="seconds"))
+        self.assertIn("notify.json 壞了", str(cm.exception))
+        self.assertIn("移走它再重新 notify test", str(cm.exception))
+        self.assertEqual((self.state / "notify.json").read_text(), "{oops")
+
+    def test_a_wrong_shape_is_broken_too_but_a_missing_file_is_fine(self):
+        n = self.make([self.script("exit 0\n")])
+        self.state.mkdir(parents=True, exist_ok=True)
+        notify.record_pass(self.state, "alice", n.command, NOW.isoformat(timespec="seconds"))  # no file yet: created
+        (self.state / "notify.json").write_text('{"version": 1, "owners": []}')
+        with self.assertRaises(OSError):
+            notify.record_pass(self.state, "bob", n.command, NOW.isoformat(timespec="seconds"))
+
+    def test_the_lock_is_waited_for_a_limited_time_only(self):
+        n = self.make([self.script("exit 0\n")])
+        self.state.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.state / notify.LOCK_FILE, os.O_WRONLY | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        t0 = time.monotonic()
+        with self.assertRaises(OSError) as cm:
+            notify.record_pass(self.state, "alice", n.command, NOW.isoformat(timespec="seconds"), lock_wait=0.3)
+        self.assertIn("正被另一個指令寫入", str(cm.exception))
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertFalse((self.state / "notify.json").exists())
+
+    def test_the_wait_is_ten_seconds(self):
+        self.assertEqual(notify.LOCK_WAIT_S, 10)
+
+
 class DoctorTest(Base):
+    def test_a_broken_notify_json_is_a_fail_only_when_notify_is_configured(self):
+        self.make([self.script("exit 0\n")])
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "notify.json").write_text("{oops")
+        fails = [c for c in self.checks() if c.level == "fail"]
+        self.assertEqual(len(fails), 1)
+        self.assertIn("notify.json 壞了", fails[0].title)
+        self.cfg = make_env(self.tmp, TOML)
+        self.assertEqual(self.checks(), [])
+
     def checks(self):
         return doctor._notify(self.cfg, NOW)
 

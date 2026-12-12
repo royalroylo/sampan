@@ -102,6 +102,17 @@ def owner_verdict(cfg, rows, tr, sid, owner):
         return NOOP, f"{row.tmux} 的 owner 已經是 {owner}"
     if cur:
         return REFUSE, f"{row.tmux} 的 owner 是 {cur}，改成別的 owner 要身分驗證，這版不開放"
+    root, by_id = cfg.tree.root, _by_id(rows)
+    parent_id = tr.get(row.id).parent
+    if parent_id and parent_id != root and parent_id in by_id:
+        op = effective_owner(cfg, tr, by_id[parent_id])[0]
+        if not same_owner(owner, op, cfg.tree.mode):
+            return REFUSE, f"{row.tmux} 的上級 {by_id[parent_id].tmux} 的 owner 是 {op or '（沒有）'}，設成 {owner} 會變成跨 owner 的連結；先 sampan tree parent {row.tmux} --none"
+    if row.id != root:
+        for cid in tr.children(row.id):
+            child = by_id.get(cid)
+            if child is not None and not same_owner(effective_owner(cfg, tr, child)[0], owner, cfg.tree.mode):
+                return REFUSE, f"{child.tmux} 掛在 {row.tmux} 下面，設成 {owner} 會變成跨 owner 的連結；先 sampan tree parent {child.tmux} --none"
     return OK, None
 
 
@@ -322,6 +333,8 @@ def _show(cfg, out, args, as_json):
         out(f"⚠ 讀不到上下級設定：{e}")
         return 2
     items = _entries(cfg, rows, tr)
+    if tr.newer and not as_json:
+        out(f"⚠ {tree.NEWER_NOTICE}")
     if args:
         r = _resolve(rows, args[0], out)
         if r is None:

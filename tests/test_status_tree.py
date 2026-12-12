@@ -77,6 +77,15 @@ class WithoutASectionTest(unittest.TestCase):
             self.assertFalse({"owner", "owner_from", "parent", "parent_id"} & set(s))
         self.assertNotIn("tree", after[1])
 
+    def test_a_tree_json_from_a_later_version_says_nothing_without_a_section(self):
+        w = World(self, running=3, toml=TOML + OWNERS)
+        before = (status_text(w), list_sessions(w))
+        w.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        (w.cfg.state_dir / "tree.json").write_text('{"version": 9, "sessions": {}}')
+        after = (status_text(w), list_sessions(w))
+        self.assertEqual(before[0][:-1], after[0][:-1])
+        self.assertNotIn("warning", after[1])
+
     def test_no_tree_json_is_created_by_showing_things(self):
         w = World(self, running=2, toml=TOML + TREE)
         status_text(w)
@@ -132,6 +141,16 @@ class ExplicitSectionTest(unittest.TestCase):
         text = "\n".join(status_text(w))
         self.assertIn("讀不到上下級設定", text)
         self.assertEqual((w.cfg.state_dir / "tree.json").read_text(), "{oops")
+
+    def test_a_tree_json_from_a_later_version_is_a_notice_in_status_and_list_sessions(self):
+        w = self.world()
+        w.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        (w.cfg.state_dir / "tree.json").write_text('{"version": 9, "sessions": {}}')
+        data = list_sessions(w)
+        self.assertIn("tree.json 是較新版本寫的", data["warning"])
+        self.assertIn("請升級 sampan", data["warning"])
+        self.assertEqual(len(data["sessions"]), 3)
+        self.assertIn("tree.json 是較新版本寫的", "\n".join(status_text(w)))
 
     def test_status_shows_one_more_column_only_with_a_section(self):
         w = self.world()

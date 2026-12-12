@@ -401,7 +401,8 @@ def _tree_trail(cfg):
 
 def _tree(cfg):
     """[tree], tree.json and the notify tables: nothing at all without a [tree] section and without a tree.json (then only a wrong [notify.*] is said).
-    With only a tree.json (new_session wrote it) it speaks only when something is wrong; with a section it also gives one info line. Reads only."""
+    Without a [tree] section (a tree.json that only new_session wrote) it says only what could not be read or is a loop, so such a machine's doctor
+    prints what 0.34.3 did; with a section it checks everything and gives one info line. Reads only."""
     from . import tree as tree_mod
     t = cfg.tree
     out = []
@@ -428,6 +429,10 @@ def _tree(cfg):
         out.append(Check("info", f"上下級：mode {t.mode}" + (f"，owner {t.owner}" if t.owner else "") + (f"，root {name(t.root)}" if t.root else "")
                          + f"，{n} 個 session 有設定（這版只有欄位與顯示）"))
         out += [Check("warn", p, "改 config.toml；這個鍵這版還沒有作用，用了預設值") for p in t.problems]
+        if t.unknown:
+            out.append(Check("warn", "[tree] 有這版不認得的鍵：" + "、".join(t.unknown), "拼錯了就改 config.toml；是較新版本的鍵就會被忽略"))
+        if tr.newer:
+            out.append(Check("warn", tree_mod.NEWER_NOTICE, "請升級 sampan"))
         if t.enabled:
             out.append(Check("info", "[tree] enabled = true：這版沒有總開關功能，不會有任何作用"))
     if t.explicit and t.root:
@@ -442,6 +447,8 @@ def _tree(cfg):
     looped = sorted(i for i in tr.entries if i in tr.parent_chain(i))
     if looped:
         out.append(Check("fail", "上下級設定有循環：" + "、".join(name(i) for i in looped), "改掉其中一個的上級：sampan tree parent <session> --none"))
+    if not t.explicit:
+        return out  # a tree.json without a [tree] section: only the broken file and a loop are worth a line
     gone = sorted(i for i, e in tr.entries.items() if not e.is_empty() and i not in by_id) if rows else []
     if gone:
         out.append(Check("warn", "tree.json 有登記表裡沒有的 session：" + "、".join(i[:8] for i in gone),
@@ -475,7 +482,9 @@ def _notify(cfg, now):
     over 7 days, or the argv changed since). A wrong shape is said by _tree. Reads only."""
     from . import notify as notify_mod
     out = []
-    passes = notify_mod.load(cfg.state_dir) if cfg.notify else {}
+    passes, problem = notify_mod.read_state(cfg.state_dir) if cfg.notify else ({}, "")
+    if problem:
+        out.append(Check("fail", notify_mod.broken_message(problem), "壞檔不會被覆寫；移走（或修好）state/notify.json 後，對每個 owner 重新 sampan notify test"))
     for owner, n in sorted(cfg.notify.items()):
         if n.problems or not n.command:
             continue

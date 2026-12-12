@@ -24,6 +24,9 @@ HISTORY_KEEP = 20
 HISTORY_PREFIX = "tree-"
 
 
+NEWER_NOTICE = "tree.json 是較新版本寫的，只讀、不能改，請升級 sampan"
+
+
 class TreeError(Exception):
     pass
 
@@ -237,6 +240,7 @@ class View:
             self.tree = load(cfg.state_dir)
         except TreeError as e:
             self.tree, self.error = Tree(), str(e)
+        self.newer = self.tree.newer
 
     def owner(self, id_):
         """(owner, source) of the registry row with this id, ("", "") when there is none."""

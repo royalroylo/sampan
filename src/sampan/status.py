@@ -288,6 +288,8 @@ def _tree_view(cfg, out):
     view = tree.view(cfg, rows)
     if view.error:
         out(f"⚠ 讀不到上下級設定：{view.error}")
+    elif view.newer:
+        out(f"⚠ {tree.NEWER_NOTICE}")
     return view
 
 

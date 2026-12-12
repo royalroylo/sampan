@@ -228,6 +228,24 @@ class OwnerTest(Base):
         self.assertIn("改成別的 owner 要身分驗證，這版不開放", self.text())
         self.assertFalse((self.state / "tree.json").exists())
 
+    def test_an_owner_that_would_split_a_parent_link_is_refused(self):
+        self.make("")  # single mode, nobody has an owner: they all count as one person
+        self.assertEqual(self.cmd("parent", "s1", "s2"), 0, self.text())
+        before = (self.state / "tree.json").read_text()
+        self.assertEqual(self.cmd("owner", "s1", "bob"), 2)  # the child: its parent would be another owner
+        self.assertIn("跨 owner", self.text())
+        self.assertEqual(self.cmd("owner", "s2", "bob"), 2)  # the parent: its child would be another owner
+        self.assertIn("跨 owner", self.text())
+        self.assertEqual((self.state / "tree.json").read_text(), before)
+        self.assertEqual(self.cmd("parent", "s1", none=True), 0, self.text())
+        self.assertEqual(self.cmd("owner", "s1", "bob"), 0, self.text())  # no link left
+
+    def test_a_link_to_the_root_does_not_stop_an_owner(self):
+        self.make("")
+        self.cfg = make_env(self.tmp, TOML + f'\n[tree]\nroot = "{S2}"\n')
+        self.assertEqual(self.cmd("parent", "s1", "s2"), 0, self.text())
+        self.assertEqual(self.cmd("owner", "s1", "bob"), 0, self.text())
+
     def test_the_same_owner_is_a_no_op(self):
         self.assertEqual(self.cmd("owner", "s1", "alice"), 0)
         self.assertFalse((self.state / "tree.json").exists())
@@ -302,6 +320,15 @@ class OnlyAPersonTest(Base):
     def test_the_confirm_off_setting_does_not_let_an_agent_through(self):
         self.make("\n[mcp]\nconfirm = false\n")
         self.assertEqual(self.cmd("parent", "s1", "s2", caller=Caller("s2", "alice", "claude", "%1", id=S2)), 2)
+
+    def test_show_says_when_tree_json_is_from_a_later_version_and_still_shows_it(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "tree.json").write_text(json.dumps({"version": 9, "sessions": {S1: {"owner": "alice", "parent": S2}}}))
+        self.assertEqual(self.cmd("show"), 0, self.text())
+        self.assertIn("⚠ tree.json 是較新版本寫的，只讀、不能改，請升級 sampan", self.msgs)
+        self.assertTrue(any("s1" in m for m in self.msgs))
+        self.assertEqual(self.cmd("parent", "s1", none=True), 2)  # a later version's file is never written
+        self.assertEqual(json.loads((self.state / "tree.json").read_text())["version"], 9)
 
     def test_show_and_root_need_neither_tty_nor_a_person(self):
         for action in ("show", "root"):
