@@ -1,6 +1,6 @@
 # Owner, parent, root and notifications
 
-New in 0.36. **This version has fields and display only: there is no master switch and an agent gains no new ability.** sampan does not stop, start, reattach or limit any session because of an owner or a parent. The fields are shown on screen and prepared for a later version. A machine that writes no `[tree]` and no `[notify]` prints exactly what 0.34.3 printed.
+New in 0.36. **This version has fields and display only: there is no master switch and an agent gains no new ability.** sampan does not stop, start, reattach or limit any session because of an owner or a parent. The fields are shown on screen and prepared for a later version. On a machine that writes no `[tree]` and no `[notify]`, `list_sessions`, `status`, the screen, a healthy `doctor` and the answer of a successful `new_session` are the same as in 0.34.3. The exceptions: the logout reminder (its last words no longer name a version), `--help` now lists `tree` and `notify`, and an error answer of `new_session` now says why the parent was not recorded.
 
 中文：[docs/tree.md](../tree.md)
 

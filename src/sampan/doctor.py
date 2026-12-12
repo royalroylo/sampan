@@ -485,6 +485,8 @@ def _notify(cfg, now):
     passes, problem = notify_mod.read_state(cfg.state_dir) if cfg.notify else ({}, "")
     if problem:
         out.append(Check("fail", notify_mod.broken_message(problem), "壞檔不會被覆寫；移走（或修好）state/notify.json 後，對每個 owner 重新 sampan notify test"))
+    elif cfg.notify and notify_mod.state_newer(cfg.state_dir):
+        out.append(Check("warn", notify_mod.NEWER_NOTICE, "請升級 sampan；在那之前 notify test 不會寫入"))
     for owner, n in sorted(cfg.notify.items()):
         if n.problems or not n.command:
             continue

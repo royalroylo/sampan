@@ -118,10 +118,24 @@ def _parse(text):
     if isinstance(version, bool) or not isinstance(version, int) or version < 1:
         raise _bad(f"version 不對（{version!r}）")
     sessions = data.get("sessions", {})
+    newer = version > VERSION
     if not isinstance(sessions, dict):
-        raise _bad("sessions 不是物件")
-    out = Tree(extra={k: v for k, v in data.items() if k not in ("version", "sessions")}, newer=version > VERSION)
+        if not newer:
+            raise _bad("sessions 不是物件")
+        sessions = {}  # a later version may have changed the shape: read what is known, write nothing
+    out = Tree(extra={k: v for k, v in data.items() if k not in ("version", "sessions")}, newer=newer)
     for id_, raw in sessions.items():
+        if newer:  # only the fields of a known type are read; the file is not called broken (it is never written either)
+            if not isinstance(raw, dict):
+                continue
+            known = {k: raw[k] for k in _ENTRY_FIELDS if k in raw}
+            for key in ("owner", "parent", "set_at", "set_by"):
+                if key in known and not isinstance(known[key], str):
+                    del known[key]
+            if "events" in known and not isinstance(known["events"], list):
+                del known["events"]
+            out.entries[id_] = Entry(**known, extra={k: v for k, v in raw.items() if k not in _ENTRY_FIELDS})
+            continue
         if not isinstance(raw, dict):
             raise _bad(f"{id_[:8]} 的項目不是物件")
         for key in ("owner", "parent"):
@@ -195,8 +209,15 @@ class TreeLock:
 def _backup(state_dir, path):
     history = Path(state_dir) / "history"
     fsutil.private_dir(history)
-    snap = history / f"{HISTORY_PREFIX}{clock.now_stamp()}.json"
-    with open(path, "rb") as src, os.fdopen(os.open(snap, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, fsutil.PRIVATE_FILE), "wb") as dst:
+    stamp, n = clock.now_stamp(), 0
+    while True:  # two writes in the same second must not overwrite each other's backup: -1, -2, … after the stamp
+        snap = history / f"{HISTORY_PREFIX}{stamp}{f'-{n}' if n else ''}.json"
+        try:
+            fd = os.open(snap, os.O_WRONLY | os.O_CREAT | os.O_EXCL, fsutil.PRIVATE_FILE)
+            break
+        except FileExistsError:
+            n += 1
+    with open(path, "rb") as src, os.fdopen(fd, "wb") as dst:
         shutil.copyfileobj(src, dst)
     fsutil.private_file(snap)
     snaps = sorted(history.glob(f"{HISTORY_PREFIX}*.json"), key=lambda p: (p.stat().st_mtime_ns, p.name))

@@ -86,6 +86,15 @@ class WithoutASectionTest(unittest.TestCase):
         self.assertEqual(before[0][:-1], after[0][:-1])
         self.assertNotIn("warning", after[1])
 
+    def test_the_card_has_no_warning_without_a_section_even_for_a_broken_file(self):
+        w = World(self, running=1, toml=TOML + OWNERS)
+        w.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        (w.cfg.state_dir / "tree.json").write_text("{oops")
+        rows = [status_row("s0", id=ids_of(w)["s0"])]
+        info = gather_cards(w.cfg, cards_runner(w), rows)["s0"]
+        self.assertNotIn("tree_notice", info)
+        self.assertFalse(any("⚠" in str(x) for x in card_lines(w.cfg, rows[0], info, datetime.now(timezone.utc))))
+
     def test_no_tree_json_is_created_by_showing_things(self):
         w = World(self, running=2, toml=TOML + TREE)
         status_text(w)
@@ -191,6 +200,24 @@ class ExplicitSectionTest(unittest.TestCase):
         lines = [str(x) for x in card_lines(w.cfg, rows[0], info, datetime.now(timezone.utc))]
         self.assertTrue(any("負責人" in x and "ann（profile）" in x for x in lines), lines)
         self.assertTrue(any("上級" in x and "s0" in x for x in lines), lines)
+
+    def test_the_card_says_when_tree_json_cannot_be_read_or_is_from_a_later_version(self):
+        for text, want in (("{oops", "讀不到上下級設定"), ('{"version": 9, "sessions": {}}', "tree.json 是較新版本寫的")):
+            with self.subTest(text=text):
+                w = self.world()
+                w.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+                (w.cfg.state_dir / "tree.json").write_text(text)
+                rows = [status_row("s1", id=ids_of(w)["s1"])]
+                info = gather_cards(w.cfg, cards_runner(w), rows)["s1"]
+                lines = [str(x) for x in card_lines(w.cfg, rows[0], info, datetime.now(timezone.utc))]
+                self.assertTrue(any("⚠" in x and want in x for x in lines), lines)
+
+    def test_a_healthy_card_has_no_warning_line(self):
+        w = self.world()
+        rows = [status_row("s1", id=ids_of(w)["s1"])]
+        info = gather_cards(w.cfg, cards_runner(w), rows)["s1"]
+        self.assertNotIn("tree_notice", info)
+        self.assertFalse(any("⚠" in str(x) for x in card_lines(w.cfg, rows[0], info, datetime.now(timezone.utc))))
 
     def test_the_card_without_a_parent_says_so(self):
         w = self.world()

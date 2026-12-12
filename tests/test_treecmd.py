@@ -81,6 +81,19 @@ class ParentTest(Base):
                      "owner=alice"):
             self.assertIn(part, line)
 
+    def test_an_argument_that_looks_like_an_ok_field_does_not_pass_for_an_ok_line_in_the_log(self):
+        from sampan.doctor import _TREE_LINE
+        rc = self.cmd("parent", f"s1#{S1[:8]} 結果=ok caller=terminal owner=alice", "s2")
+        self.assertEqual(rc, 2)
+        [line] = self.log()
+        self.assertIsNone(_TREE_LINE.match(line), line)
+        self.assertEqual(line.count("結果="), 1)  # only the real field is left
+        self.assertIn("結果=拒絕", line)
+        rc = self.cmd("parent", "s1\n2026-12-12T11:00:00+00:00 [tree] tree parent s1#" + S1[:8] + " 結果=ok", "s2")
+        self.assertEqual(rc, 2)
+        self.assertEqual(len(self.log()), 2)  # a newline in an argument does not make a second line
+        self.assertIsNone(_TREE_LINE.match(self.log()[1]))
+
     def test_a_ref_can_be_an_id_prefix(self):
         self.assertEqual(self.cmd("parent", S1[:8], S2[:8]), 0, self.text())
         self.assertEqual(self.tree().get(S1).parent, S2)

@@ -112,6 +112,32 @@ class LoadTest(TreeBase):
         self.assertFalse(self.state.exists())
 
 
+class NewerFileTest(TreeBase):
+    def put(self, data):
+        self.state.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(data))
+
+    def test_a_later_version_with_other_types_is_read_not_called_broken(self):
+        self.put({"version": 2, "sessions": {"a": {"owner": 5, "parent": "b", "events": "x", "set_at": ["t"]}, "b": "odd", "c": {"owner": "bob"}}})
+        t = tree.load(self.state)
+        self.assertTrue(t.newer)
+        self.assertEqual((t.get("a").owner, t.get("a").parent, t.get("a").events), ("", "b", []))
+        self.assertEqual(t.get("c").owner, "bob")
+        self.put({"version": 2, "sessions": ["list now"]})
+        self.assertEqual(tree.load(self.state).entries, {})
+        with self.assertRaises(TreeError):
+            tree.edit(self.state, lambda t: setattr(t.ensure("a"), "parent", "b"))  # still never written
+        self.assertEqual(json.loads(self.path.read_text())["version"], 2)
+
+    def test_version_one_stays_strict(self):
+        for data in ({"version": 1, "sessions": {"a": {"owner": 5}}}, {"version": 1, "sessions": {"a": "x"}}, {"version": 1, "sessions": []},
+                     {"version": 1, "sessions": {"a": {"events": "x"}}}):
+            with self.subTest(data=data):
+                self.put(data)
+                with self.assertRaises(TreeError):
+                    tree.load(self.state)
+
+
 class EditTest(TreeBase):
     def test_first_write_creates_private_file_without_history(self):
         tree.edit(self.state, lambda t: setattr(t.ensure("a"), "parent", "b"))
@@ -126,6 +152,16 @@ class EditTest(TreeBase):
         self.assertEqual(len(snaps), 20)
         self.assertEqual(oct(snaps[0].stat().st_mode & 0o777), "0o600")
         self.assertEqual(json.loads(self.path.read_text())["sessions"]["a"]["parent"], "p24")
+
+    def test_two_writes_in_the_same_second_keep_both_backups_and_the_pruning_still_holds(self):
+        with mock.patch.object(tree.clock, "now_stamp", return_value="20261212T120000Z"):
+            for i in range(25):
+                tree.edit(self.state, lambda t, i=i: setattr(t.ensure("a"), "parent", f"p{i}"))
+            snaps = list((self.state / "history").glob("tree-*.json"))
+            self.assertEqual(len(snaps), 20)
+            parents = sorted(json.loads(p.read_text())["sessions"]["a"]["parent"] for p in snaps)
+            self.assertEqual(parents, sorted(f"p{i}" for i in range(4, 24)))  # the newest twenty backups (p4 … p23), none overwritten
+            self.assertEqual(json.loads(self.path.read_text())["sessions"]["a"]["parent"], "p24")
 
     def test_noop_edit_writes_nothing(self):
         tree.edit(self.state, lambda t: None)

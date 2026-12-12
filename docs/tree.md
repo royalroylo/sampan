@@ -1,6 +1,6 @@
 # 上下級（owner／parent／root）與通知
 
-0.36 新增。**這版只有欄位與顯示，沒有總開關，agent 沒有任何新能力**：sampan 不會因為 owner 或 parent 停止、啟動、接回或限制任何 session。這些欄位是給畫面顯示、也是為之後的版本預備。沒寫 `[tree]`、`[notify]` 的機器，所有輸出和 0.34.3 逐字相同。
+0.36 新增。**這版只有欄位與顯示，沒有總開關，agent 沒有任何新能力**：sampan 不會因為 owner 或 parent 停止、啟動、接回或限制任何 session。這些欄位是給畫面顯示、也是為之後的版本預備。沒寫 `[tree]`、`[notify]` 的機器，`list_sessions`、`status`、畫面、健康時的 `doctor`，以及 `new_session` 成功時的回傳，都和 0.34.3 相同；例外是登出時的提醒文字（最後那句不再寫版號）、`--help` 多了 `tree`／`notify`，以及 `new_session` 回錯誤時會附上上級沒記下來的原因。
 
 English: [docs/en/tree.md](en/tree.md)
 

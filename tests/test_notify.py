@@ -404,11 +404,46 @@ class StateFileTest(Base):
         self.assertLess(time.monotonic() - t0, 5)
         self.assertFalse((self.state / "notify.json").exists())
 
+    def test_a_later_versions_file_is_not_written_and_says_to_upgrade(self):
+        n = self.make([self.script("exit 0\n")])
+        self.state.mkdir(parents=True, exist_ok=True)
+        text = json.dumps({"version": 2, "owners": {"bob": {"passed_at": "t", "command_hash": "h"}}})
+        (self.state / "notify.json").write_text(text)
+        with self.assertRaises(OSError) as cm:
+            notify.record_pass(self.state, "alice", n.command, NOW.isoformat(timespec="seconds"))
+        self.assertIn("請升級 sampan", str(cm.exception))
+        self.assertEqual((self.state / "notify.json").read_text(), text)
+        self.assertTrue(notify.state_newer(self.state))
+        self.assertEqual(notify.load(self.state), {"bob": {"passed_at": "t", "command_hash": "h"}})
+
+    def test_a_rewrite_keeps_unknown_keys_and_entries_without_passed_at(self):
+        n = self.make([self.script("exit 0\n")])
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "notify.json").write_text(json.dumps({"version": 1, "future": {"x": 1}, "owners": {"bob": {"note": "kept"}}}))
+        notify.record_pass(self.state, "alice", n.command, NOW.isoformat(timespec="seconds"))
+        data = json.loads((self.state / "notify.json").read_text())
+        self.assertEqual(data["future"], {"x": 1})
+        self.assertEqual(data["owners"]["bob"], {"note": "kept"})
+        self.assertIn("alice", data["owners"])
+        self.assertNotIn("bob", notify.load(self.state))  # still not a pass
+
+    def test_a_bad_version_is_a_broken_file(self):
+        self.make([self.script("exit 0\n")])
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "notify.json").write_text('{"version": "x", "owners": {}}')
+        self.assertIn("version", notify.read_state(self.state)[1])
+
     def test_the_wait_is_ten_seconds(self):
         self.assertEqual(notify.LOCK_WAIT_S, 10)
 
 
 class DoctorTest(Base):
+    def test_a_later_versions_notify_json_is_a_warn(self):
+        self.make([self.script("exit 0\n")])
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "notify.json").write_text('{"version": 2, "owners": {}}')
+        self.assertIn("較新版本", [c for c in self.checks() if c.level == "warn"][0].title)
+
     def test_a_broken_notify_json_is_a_fail_only_when_notify_is_configured(self):
         self.make([self.script("exit 0\n")])
         self.state.mkdir(parents=True, exist_ok=True)

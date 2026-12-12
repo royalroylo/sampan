@@ -7,6 +7,7 @@ is written after the lock is released: actionlog.append waits on its own lock wi
 """
 import json
 import os
+import re
 import sys
 
 from . import actionlog, clock, ids, tree
@@ -35,8 +36,17 @@ def _label(row):
     return f"{actionlog.who(row.tmux, row.id)}（{row.profile}）"
 
 
+_FIELD_MARK = re.compile(r"(結果|caller|tty|owner)=")
+
+
 def _clean(text):
     return " ".join(str(text).split())
+
+
+def _typed(text):
+    """What a person typed, for the log: one line, and no `結果=`, `caller=`, `tty=` or `owner=` left in it. doctor reads these lines back, so an
+    argument that says `結果=ok` must not look like the line's own result field."""
+    return _FIELD_MARK.sub(r"\1＝", _clean(text))
 
 
 def _log(cfg, line):
@@ -177,7 +187,7 @@ def cmd_tree(cfg, run, out, action, args, *, none=False, as_json=False, ask=inpu
     kind, tty, problem = _guard(cfg, run, pid, lookup, isatty or _default_isatty)
     context = f"caller={kind} tty={'有' if tty else '無'}"
     if problem:
-        _log(cfg, f"tree {action} {_clean(' '.join(args))} 結果=拒絕：不是本人在終端機 {context}")
+        _log(cfg, f"tree {action} {_typed(' '.join(args))} 結果=拒絕：不是本人在終端機 {context}")
         out(problem)
         return 2
     rows = _rows(cfg, out)
@@ -200,7 +210,7 @@ def _parent(cfg, out, rows, args, none, ask, now, context):
     child = _resolve(rows, args[0], out)
     parent = None if none else _resolve(rows, args[1], out) if child else None
     if child is None or (not none and parent is None):
-        _log(cfg, f"tree parent {_clean(' '.join(args))} 結果=拒絕：找不到 session {context}")
+        _log(cfg, f"tree parent {_typed(' '.join(args))} 結果=拒絕：找不到 session {context}")
         return 2
     parent_id = parent.id if parent else ""
     where = f"{_label(child)} → {_label(parent) if parent else '（無）'}"
@@ -247,15 +257,15 @@ def _parent(cfg, out, rows, args, none, ask, now, context):
 def _owner(cfg, out, rows, args, ask, now, context):
     row = _resolve(rows, args[0], out)
     if row is None:
-        _log(cfg, f"tree owner {_clean(args[0])} 結果=拒絕：找不到 session {context}")
+        _log(cfg, f"tree owner {_typed(args[0])} 結果=拒絕：找不到 session {context}")
         return 2
     owner = args[1]
     tr = _tree_or_refuse(cfg, out)
     if tr is None:
-        _log(cfg, f"tree owner {_label(row)} = {_clean(owner)} 結果=拒絕：tree.json 讀不出 {context}")
+        _log(cfg, f"tree owner {_label(row)} = {_typed(owner)} 結果=拒絕：tree.json 讀不出 {context}")
         return 2
     cur = effective_owner(cfg, tr, row)[0]
-    head, tail = f"tree owner {_label(row)} = {_clean(owner)}", f"{context} owner={cur}"
+    head, tail = f"tree owner {_label(row)} = {_typed(owner)}", f"{context} owner={cur}"
     verdict, msg = owner_verdict(cfg, rows, tr, row.id, owner)
     if verdict != OK:
         out(f"❌ {msg}" if verdict == REFUSE else f"✔ {msg}")

@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.36.0] - 2026-12-12
 
-Upgrading: machines only; the hub, the hub database (still version 3) and the wire protocol do not change, and older machines keep working in both directions. **Restart the sessions** (a running session's MCP server is the old one). Nothing changes on a machine that writes no `[tree]` and no `[notify]` section: every command, screen and tool answer is the same, character for character, as in 0.34.3. See [docs/en/tree.md](docs/en/tree.md).
+Upgrading: machines only; the hub, the hub database (still version 3) and the wire protocol do not change, and older machines keep working in both directions. **Restart the sessions** (a running session's MCP server is the old one). Nothing changes on a machine that writes no `[tree]` and no `[notify]` section: the answers of `list_sessions`, `status`, the screen and `doctor` (when healthy), and the answer of a successful `new_session`, are the same as in 0.34.3. Not covered by that: the logout reminder (its last words changed from a version number to "a later version"), `--help` that now lists `tree` and `notify`, and an error answer of `new_session` that now says why the parent was not recorded. See [docs/en/tree.md](docs/en/tree.md).
 
 ### Added
 - `state/tree.json` (mode 600, backed up to `history/` before each write): which session has which **owner** (the person it works for) and which **parent** (the session that started it, or answers for it). Keyed by the session's registry `id`, so renaming, `/clear` and `save` do not lose it. Only a person at a terminal writes it (and `new_session`, see below); a machine with no file behaves as before and a read never creates it.
@@ -20,7 +20,7 @@ Upgrading: machines only; the hub, the hub database (still version 3) and the wi
 
 ### No switch, no new power
 - There is **no master switch**. Nothing in 0.36.0 stops, starts, restores or limits a session because of an owner or a parent, and an agent gains no new ability: the fields are for display and for preparing a later version. `[limits]` keeps working exactly as before.
-- A machine without `[tree]` and `[notify]` prints the same text as 0.34.3 (checked by tests), whether or not `tree.json` has entries.
+- A machine without `[tree]` and `[notify]` gives the same `list_sessions`, `status`, screen and healthy `doctor` output as 0.34.3 (checked by tests), whether or not `tree.json` has entries; the exceptions are the three listed under Upgrading (logout reminder, `--help`, the reason in a `new_session` error).
 - Going back to 0.34.3 is safe: it never reads `tree.json`, `notify.json`, `[tree]` or `[notify]`. Upgrading again finds the data as it was.
 
 ### Known limits

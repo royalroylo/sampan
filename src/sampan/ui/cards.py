@@ -128,6 +128,8 @@ def gather_cards(cfg, run, rows):
         if view is not None and name in reg:
             owner, source = view.owner(reg[name].id)
             cards[name]["tree"] = {"owner": owner, "owner_from": source, "parent": view.parent(reg[name].id)[0]}
+            if view.error or view.newer:  # the owner and parent above are then only what the config says
+                cards[name]["tree_notice"] = f"讀不到上下級設定：{view.error}" if view.error else tree.NEWER_NOTICE
     return cards
 
 
@@ -189,6 +191,8 @@ def card_lines(cfg, row, info, now):
         t = info["tree"]
         lines.append(_label("負責人", f"{t['owner']}（{t['owner_from']}）" if t["owner"] else "-"))
         lines.append(_label("上級", t["parent"] or "-"))
+        if info.get("tree_notice"):
+            lines.append(_label("⚠", info["tree_notice"]))
     if row.sid:
         lines.append(_label("對話", row.sid[:8]))
     if row.last:

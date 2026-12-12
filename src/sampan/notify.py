@@ -161,22 +161,46 @@ def command_hash(argv):
     return hashlib.sha256(json.dumps(list(argv), ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def read_state(state_dir):
-    """({owner: {"passed_at", "command_hash"}}, problem). problem is "" when the file is missing or fine, else why it cannot be used (then the dict
-    is empty). Reads only."""
+NEWER_NOTICE = "notify.json 是較新版本寫的，只讀、不能改，請升級 sampan"
+
+
+def _read(state_dir):
+    """(owners as written, the other top-level keys, newer, problem). problem is "" when the file is missing or fine. A file of a later version is
+    read leniently (newer=True) and never written; a broken one has problem set and nothing else."""
     try:
         text = (Path(state_dir) / FILE).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return {}, ""
+        return {}, {}, False, ""
     except (OSError, UnicodeDecodeError) as e:
-        return {}, f"讀不出（{type(e).__name__}）"
+        return {}, {}, False, f"讀不出（{type(e).__name__}）"
     try:
-        owners = json.loads(text)["owners"]
-    except (ValueError, KeyError, TypeError):
-        return {}, "不是預期的格式"
+        data = json.loads(text)
+    except ValueError:
+        return {}, {}, False, "不是預期的格式"
+    if not isinstance(data, dict):
+        return {}, {}, False, "不是預期的格式"
+    version = data.get("version", 1)
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        return {}, {}, False, f"version 不對（{version!r}）"
+    newer = version > 1
+    owners = data.get("owners", {})
     if not isinstance(owners, dict):
-        return {}, "owners 不是物件"
-    return {o: r for o, r in owners.items() if isinstance(r, dict) and isinstance(r.get("passed_at"), str)}, ""
+        if not newer:
+            return {}, {}, False, "owners 不是物件"
+        owners = {}
+    return owners, {k: v for k, v in data.items() if k not in ("version", "owners")}, newer, ""
+
+
+def read_state(state_dir):
+    """({owner: {"passed_at", "command_hash"}}, problem). problem is "" when the file is missing or fine, else why it cannot be used (then the dict
+    is empty). A later version's file is read as far as it makes sense (see state_newer). Reads only."""
+    owners, _extra, _newer, problem = _read(state_dir)
+    return {o: r for o, r in owners.items() if isinstance(r, dict) and isinstance(r.get("passed_at"), str)}, problem
+
+
+def state_newer(state_dir):
+    """True when notify.json was written by a later version (it is read only here)."""
+    return _read(state_dir)[2]
 
 
 def load(state_dir):
@@ -189,8 +213,9 @@ def broken_message(problem):
 
 
 def record_pass(state_dir, owner, argv, at, lock_wait=LOCK_WAIT_S, sleep=time.sleep, monotonic=time.monotonic):
-    """Under notify.lock (waited for at most lock_wait seconds): read the file, set this owner's pass, write it back (0600, atomic).
-    A file that cannot be read is not replaced (it would drop the other owners' passes). Raises OSError."""
+    """Under notify.lock (waited for at most lock_wait seconds): read the file, set this owner's pass, write it back (0600, atomic). A file that cannot
+    be read, or that a later version wrote, is not replaced (it would drop the other owners' passes). Entries without a passed_at and top-level keys
+    this version does not know are written back as they were. Raises OSError."""
     state_dir = Path(state_dir)
     fsutil.private_dir(state_dir)
     with os.fdopen(os.open(state_dir / LOCK_FILE, os.O_WRONLY | os.O_CREAT, fsutil.PRIVATE_FILE), "w") as lk:
@@ -203,11 +228,14 @@ def record_pass(state_dir, owner, argv, at, lock_wait=LOCK_WAIT_S, sleep=time.sl
                 if monotonic() >= end:
                     raise OSError("notify.json 正被另一個指令寫入，稍後再試") from None
                 sleep(0.05)
-        owners, problem = read_state(state_dir)
+        owners, extra, newer, problem = _read(state_dir)
         if problem:
             raise OSError(broken_message(problem))
+        if newer:
+            raise OSError(NEWER_NOTICE)
         owners[owner] = {"passed_at": at, "command_hash": command_hash(argv)}
-        fsutil.atomic_write(state_dir / FILE, json.dumps({"version": 1, "owners": owners}, indent=1, ensure_ascii=False) + "\n",
+        body = {**extra, "version": 1, "owners": owners}
+        fsutil.atomic_write(state_dir / FILE, json.dumps(body, indent=1, ensure_ascii=False) + "\n",
                             mode=fsutil.PRIVATE_FILE, encoding="utf-8")
 
 
