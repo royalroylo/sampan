@@ -763,7 +763,7 @@ def logout(cfg, ui):
     from . import channel
     channel.forget_all(cfg)  # whoever signs in next joins their own sessions to channels themselves
     ui.out("✔ 已登出這台機器上的帳號。hub 上的機器登記不受影響；要停用請管理者撤銷。")
-    ui.out("⚠ 同一個人的其他機器可能也要重新登入（原因還在查，0.35 處理）。")
+    ui.out("⚠ 同一個人的其他機器可能也要重新登入（原因還在查，之後的版本處理）。")
     return 0
 
 

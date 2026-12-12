@@ -5,6 +5,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-12
+
+Upgrading: machines only; the hub, the hub database (still version 3) and the wire protocol do not change, and older machines keep working in both directions. **Restart the sessions** (a running session's MCP server is the old one). Nothing changes on a machine that writes no `[tree]` and no `[notify]` section: every command, screen and tool answer is the same, character for character, as in 0.34.3. See [docs/en/tree.md](docs/en/tree.md).
+
+### Added
+- `state/tree.json` (mode 600, backed up to `history/` before each write): which session has which **owner** (the person it works for) and which **parent** (the session that started it, or answers for it). Keyed by the session's registry `id`, so renaming, `/clear` and `save` do not lose it. Only a person at a terminal writes it (and `new_session`, see below); a machine with no file behaves as before and a read never creates it.
+- `[tree]` in `config.toml`: `mode` (`"single"`: one person's machine, every session without an owner of its own counts as the same owner; `"multi"`: several people, owners come from `[limits.owners]` or from `tree owner`), `owner` (the owner of sessions without one of their own, single mode) and `root` (the id of the top session). Other `[tree]` keys are read and kept for a later version and do nothing now; a wrong value falls back to the default and `sampan doctor` says so.
+- `sampan tree show [session] [--json]`, `sampan tree parent <session> <parent|--none>`, `sampan tree owner <session> <owner>`, `sampan tree root [session]`. `show` and `root` only read. `parent` and `owner` change `tree.json` only when a person runs them at a terminal and answers the question; an agent, a background job or an unreadable process table is refused. A parent must have the same owner as the child (or be the `[tree] root`), a session cannot be its own ancestor, and the root has no parent.
+- `new_session` records the calling session as the parent of the session it opened, when the caller is known, the new session is already registered (Claude at once, Codex when it has a conversation) and both have the same owner (or the caller is the root). The answer of `new_session` does not change; a failure to record it is ignored.
+- Owner and parent are shown only when a `[tree]` section is written: two columns in `sampan status`, two lines on the detail card, two fields in `list_sessions`, and a note in the limits report saying where the owner came from. Without `[tree]` the output is exactly as before.
+- `sampan doctor` checks `[tree]` and `tree.json` when either exists: values the config rejects, a `tree.json` that cannot be read, a root that is missing, retired or has a parent, loops, entries or parents whose session is no longer in the registry, a parent chain that does not reach the root, an explicit owner that differs from the profile's owner, `single` mode with several `[limits.owners]`, `multi` mode with sessions that have no owner, and settings in `tree.json` that no `actions.log` line accounts for (it catches only changes made the usual way, not forged ones).
+- `[notify.<owner>]` in `config.toml` (`command`, an argv list whose first element is an absolute path, no shell; `timeout_s`, 1 to 120, default 20), and `sampan notify test <owner>` / `sampan notify list`. `test` sends a random confirmation code through the command and passes only when the person types the same code at the terminal; the pass is kept in `state/notify.json` with a hash of the argv. `list` shows each owner's command and when it last passed (marked stale after 7 days). The script gets the message on stdin and a fixed environment (`PATH`, `HOME`, `LANG`, `SAMPAN_NOTIFY_OWNER`), runs in its own process group (killed at the timeout) and what it prints is never kept: only the exit code and the number of bytes appear. `doctor` reports the `[notify]` state.
+
+### No switch, no new power
+- There is **no master switch**. Nothing in 0.36.0 stops, starts, restores or limits a session because of an owner or a parent, and an agent gains no new ability: the fields are for display and for preparing a later version. `[limits]` keeps working exactly as before.
+- A machine without `[tree]` and `[notify]` prints the same text as 0.34.3 (checked by tests), whether or not `tree.json` has entries.
+- Going back to 0.34.3 is safe: it never reads `tree.json`, `notify.json`, `[tree]` or `[notify]`. Upgrading again finds the data as it was.
+
+### Known limits
+1. There is no master switch and an agent has no new power; the fields are only shown and kept for later.
+2. The guards are not a security boundary. An agent that can run Bash under the same system account can edit `tree.json` directly or run the person-only commands from inside tmux or launchd; `doctor` only catches settings changed the normal way, not forged ones; `actions.log` rotates, and failing to write to it does not stop the action. Running `sampan tree parent|owner` or `sampan notify test` inside Claude's `!` does not work: run them in a normal terminal.
+3. A terminal cannot tell which person on the machine is typing. Within one owner a setting accepts whoever is at the terminal until identity checks exist; a setting between two different owners is refused (except a parent that is the `[tree] root`).
+4. An explicit owner is only used for display in this version: the session limits and their floor still use the owner of the profile (`[limits.owners]`).
+5. `new_session` records a parent only when the new session is registered and has the same owner as the caller (or the caller is the root); when the caller cannot be identified it records nothing.
+6. `notify test` only proves that the channel can send and that somebody answers at the terminal; it does not prove who the recipient is. The notify script must treat stdin as data and never put it into a shell command. A pass stores a hash of the argv only, so a script file whose content changed is not noticed.
+7. Going back to an older version: it does not read `tree.json`, `notify.json`, `[tree]` or `[notify]` at all, so nothing breaks; coming back keeps the data. To clear an explicit owner, delete that session's entry from `tree.json` by hand (there is no command for it yet).
+
 ## [0.34.3] - 2026-12-12
 
 Upgrading: machines only; the hub, the hub database (still version 3) and the wire protocol do not change, and older machines keep working in both directions. **Restart the sessions** (a running session's MCP server is the old one), then `sampan connect restart` (or run `sampan doctor`, which now says when the connection service still runs the pre-upgrade program).
@@ -27,7 +54,7 @@ Upgrading: machines only; the hub, the hub database (still version 3) and the wi
 
 ### Known limits
 - A machine still waiting for approval that has no notice version kept locally (for example one logged out by 0.34.2 or earlier) still adds one `consent-mismatch` line to the hub's audit when it agrees.
-- Why a logout on one machine can make the same person's other machines sign in again is not investigated yet (0.35); `logout` only warns.
+- Why a logout on one machine can make the same person's other machines sign in again is not investigated yet (a later version will deal with it); `logout` only warns.
 - A signed-in machine that sends or pulls (not hello) and gets its first 401 has just recorded one more successful contact, so "last connected" can be one round later than the truth; from the second 401 on it is not updated.
 - `when_offline` cannot stop an agent from choosing to send mail by itself; it relies on the agent asking the user.
 - A 0.34.0 client shows the raw code for a local-channel message with no reply.

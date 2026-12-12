@@ -27,7 +27,7 @@ hub 是中繼站：每台機器主動連它（HTTPS 長輪詢），機器不用�
    - 第一次會顯示 hub 的使用須知，讀完輸入「同意」（或 `I agree`）才會登記。沒有旗標可以代為同意。
    - **沒有同意或不是在互動終端機**（0.34.3 起結束碼是 **3**，不是 2）：**帳號已經登入**（`login.toml` 已存），但這台機器還沒登記，常駐程式會停在等同意。要用就在終端機執行 `sampan connect consent`；不要用就 `sampan connect logout`。`sampan doctor` 也會把這種狀態列成失敗並指到 `sampan connect consent`。
    - **登出再登入同一個帳號**：登出時 sampan 在本機留下「這個帳號同意過哪一版須知」（`consent-kept.toml`，權限 600），同一個帳號（比對 hub 與帳號識別碼）再登入就不用重新輸入「同意」、hub 也不會記 `consent-mismatch`；換帳號、換 hub 或須知改版就照常要同意，留下的紀錄用完或不適用就刪掉。**限制**：還在等管理者核准、而且本機沒有須知版本紀錄的機器（例如 0.34.2 以前登出的），`sampan connect consent` 仍會讓稽核多一行 `consent-mismatch`，無害。
-   - **登出的提醒（0.34.3）**：`sampan connect logout` 會提醒「同一個人的其他機器可能也要重新登入」。這個現象的原因還在查（0.35 處理），先當作可能發生。
+   - **登出的提醒（0.34.3）**：`sampan connect logout` 會提醒「同一個人的其他機器可能也要重新登入」。這個現象的原因還在查（之後的版本處理），先當作可能發生。
    - 沒有瀏覽器的機器（WSL、SSH）：把畫面上的網址貼到任何一台機器的瀏覽器；之後可加 `--no-open`。
    - 最後印一行「hub：…　機器：…　機器驗證碼：…」。**把這一行用文字傳給管理者**；網域不是管理者告訴你的那個就不要繼續。
    - 須知改版：常駐程式停下來等你，執行 `sampan connect consent`。登入過期或被停用：`sampan connect login`。登出：`sampan connect logout`。
