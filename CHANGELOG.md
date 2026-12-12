@@ -5,6 +5,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.34.3] - 2026-12-12
+
+Upgrading: machines only; the hub, the hub database (still version 3) and the wire protocol do not change, and older machines keep working in both directions. **Restart the sessions** (a running session's MCP server is the old one), then `sampan connect restart` (or run `sampan doctor`, which now says when the connection service still runs the pre-upgrade program).
+
+### Added
+- `summary` on `send`, `send_batch`, `new_session` and `resend` (required; optional on the two channel tools; not needed with `raw`): one line, 300 characters at most, for whoever approves the call. Kept on the sender's dispatch, never sent; shown in `sampan dispatches show` and the watch screen, and in `dispatch_result` marked as the sending agent's own words.
+- `channel_send(when_offline="mail")`: a message to a person who looks offline is refused by default (`offline: …`) so the agent asks the user; only with the user's yes does it go as mail (kept at the hub 48 hours at most).
+- `sampan connect restart`; `sampan doctor` and `sampan update` say when the connection service still runs a program older than the installed one.
+- `sampan doctor`: how long Claude Code keeps conversation records (`cleanupPeriodDays`, per `projects/` folder, the shortest of profiles that share one); under 90 days (or unset, which is 30) it warns with 36500 as the advice. It only reports; a project or managed setting may override the value.
+- `sampan connect login` over a refused sign-in: `doctor` says "the hub refuses this machine's identity (401)" and what to do; a signed-in machine that has not agreed to the notice is a failure pointing at `sampan connect consent`.
+
+### Changed
+- A local-channel message the other session took and never answered is "delivered, no reply" (as for hub channels since 0.34.2), not a failure.
+- `sampan connect login` that ends without agreement exits **3** (was 2), keeping the sign-in; `sampan connect consent` too.
+- Logging out keeps which notice version the same account agreed to (`consent-kept.toml`, mode 600); signing in again as that account (same hub, same account id) asks for nothing and leaves no `consent-mismatch` in the hub's audit. `connect consent` on a machine the hub already recorded no longer sends an agreement.
+- `sampan connect login` says what to do without a browser (`--no-open`); `logout` warns that the same person's other machines may need to sign in again.
+- launchd install waits for the old service to go and retries bootstrap error 5 once; systemd installs run `daemon-reload`, `enable`, `restart`.
+- "No transcript found" (restore, send to a stopped session) says it may have been cleaned up by `cleanupPeriodDays` and what to do next (`sampan new <name>` in the same folder, or `sampan retire <name>`).
+- `scripts/hub-drill/person.sh --self-test` also runs the real `sampan connect login` on a terminal against the same hub (declined is exit 3, agreeing later connects, no `consent-mismatch`).
+
+### Known limits
+- A machine still waiting for approval that has no notice version kept locally (for example one logged out by 0.34.2 or earlier) still adds one `consent-mismatch` line to the hub's audit when it agrees.
+- Why a logout on one machine can make the same person's other machines sign in again is not investigated yet (0.35); `logout` only warns.
+- `when_offline` cannot stop an agent from choosing to send mail by itself; it relies on the agent asking the user.
+- A 0.34.0 client shows the raw code for a local-channel message with no reply.
+
 ## [0.34.2] - 2026-12-11
 
 Upgrading: only the machines that **send** channel messages need it, and only to change what is shown; the hub, the hub database (still version 3) and the wire protocol do not change, and older machines keep working in both directions. **Restart the sessions** (the MCP server of a running session is the old one). A message sent before the upgrade that ended without a reply keeps its old "failed: other" display.
@@ -93,9 +119,9 @@ Upgrading a hub host: stop the old hub, upgrade, start it. `hub serve` migrates 
 - Another owner's envelope id gets the same answer as a target that does not exist.
 
 ### Known limits (planned for 0.32.1)
-- `sampan connect login` that ends without consent (declined, or no terminal) exits 2 while the account stays signed in; the machine is not registered and the daemon waits (`sampan connect consent`, or `logout`).
-- A sign-in again after `logout`, and `sampan connect consent`, make the hub audit one `consent-mismatch` line (the client asks for the notice by sending an empty consent). It does not mean the notice was tampered with.
-- `doctor` and `status` do not say "hub answers 401: it may not support sign-in yet"; only `login` does.
+- `sampan connect login` that ends without consent (declined, or no terminal) exits 2 while the account stays signed in; the machine is not registered and the daemon waits (`sampan connect consent`, or `logout`). — **fixed in 0.34.3**: it exits 3 now.
+- A sign-in again after `logout`, and `sampan connect consent`, make the hub audit one `consent-mismatch` line (the client asks for the notice by sending an empty consent). It does not mean the notice was tampered with. — **mostly fixed in 0.34.3**: only a machine still waiting for approval with no notice version kept locally is left.
+- `doctor` and `status` do not say "hub answers 401: it may not support sign-in yet"; only `login` does. — **fixed in 0.34.3** for `doctor`.
 
 ## [0.31.3] - 2026-12-05
 
