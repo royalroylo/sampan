@@ -225,7 +225,7 @@ def cmd_status(cfg, run, out, *, now=None, platform=None):
     return 1 if any(c[0] == "fail" for c in checks) or any(c[0] == "warn" and c[1].startswith("沒有 ") for c in checks) else 0
 
 
-def cmd_service(cfg, run, out, action, *, print_only=False, yes=False, platform=None, stdin_tty=None):
+def cmd_service(cfg, run, out, action, *, print_only=False, yes=False, platform=None, stdin_tty=None, sleep=None):
     """sampan connect install / uninstall: the LaunchAgent (macOS) or the systemd user unit (Linux, WSL) that keeps
     `sampan connect --service` running. --print only shows what it would write and run."""
     import sys
@@ -266,7 +266,8 @@ def cmd_service(cfg, run, out, action, *, print_only=False, yes=False, platform=
             if not path.exists():
                 out(f"⚠ 還沒有 {what}（{path}）：服務會裝好，但在它們就緒之前 sampan connect 會馬上退出再重試")
         try:
-            ok, why = service.install(run, pl, cfg.state_dir)
+            import time
+            ok, why = service.install(run, pl, cfg.state_dir, sleep=sleep or time.sleep)
         except OSError as e:
             out(f"❌ 寫不出 {pl.path}：{e}")
             return 2
@@ -284,6 +285,38 @@ def cmd_service(cfg, run, out, action, *, print_only=False, yes=False, platform=
     if failed:
         out("⚠ 這些指令沒成功（服務可能原本就沒在跑）：" + "；".join(failed))
     out("✔ 已移除服務檔；憑證、owner key、remote.db 與日誌都沒動")
+    return 0
+
+
+def cmd_restart(cfg, run, out, *, platform=None, sleep=None):
+    """sampan connect restart: make the service run the program that is on disk now (after an update). A service that is
+    not installed, or whose file is not what this sampan writes, is not restarted: say what to do instead."""
+    import sys
+    import time
+
+    from . import service
+    from .doctor import current_sampan
+    platform = platform or sys.platform
+    platform = "darwin" if platform == "darwin" else "linux"
+    env = {k: os.environ[k] for k in ("SAMPAN_CONFIG", "SAMPAN_STATE_DIR") if k in os.environ}
+    pl = service.plan(platform, cfg.home, cfg.state_dir, current_sampan(), env=env)
+    if pl.kind == "systemd" and (problem := service.systemd_problem(run)):
+        out(f"連線服務沒有裝成 systemd 服務（{problem}）。")
+        out("手動重開：結束正在跑的 sampan connect（ps 找到它，kill 它的 pid），再重新跑 sampan connect。")
+        return 1
+    verdict, prog = service.check(platform, cfg.home, cfg.state_dir, current_sampan(), run, env=env)
+    if verdict == "missing":
+        out("連線服務還沒安裝：sampan connect install 裝成服務；只在前景跑的 sampan connect 要自己結束再重開。")
+        return 1
+    if verdict in ("wrong", "env", "unreadable"):
+        out(f"❌ 連線服務的檔案不是這個 sampan 會寫的，或讀不到（{prog or pl.path}）：確認是自己裝的，再跑 sampan connect install 重新安裝，不直接重開。")
+        return 2
+    ok, why = service.restart(run, pl, verdict, sleep=sleep or time.sleep, state_dir=cfg.state_dir)
+    if not ok:
+        out(f"❌ {why}")
+        return 2
+    actionlog.append(cfg, "hub", ["connect restart"])
+    out("✔ 連線服務已重開，會用現在安裝的版本（sampan connect status 看狀態）")
     return 0
 
 

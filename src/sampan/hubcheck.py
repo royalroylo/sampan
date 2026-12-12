@@ -164,6 +164,7 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
         out.append(("warn", "sampan connect 沒有在執行", "sampan connect install 裝成常駐服務，或前景執行 sampan connect"))
     else:
         out.append(("info", "sampan connect：還沒執行過（沒有 connect.lock）", ""))
+    verdict = None
     if platform == "darwin" or (platform.startswith("linux") and service.systemd_problem(run) is None):
         verdict, prog = service.check("darwin" if platform == "darwin" else "linux", cfg.home, state_dir, sampan_path, run, env=env, uid=uid)
         if verdict == "ok":
@@ -179,6 +180,15 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
                         f"目前：{prog}；確認是自己裝的，再 sampan connect install 覆蓋"))
     else:
         out.append(("info", "常駐服務：這台不能用 systemd 或不是支援的系統，無法判斷（前景執行 sampan connect）", ""))
+    if running is not False:  # a daemon that started before the installed program was written runs half old, half new code
+        try:
+            stale = service.stale_daemons(run, platform="darwin" if platform == "darwin" else "linux", sampan_path=sampan_path,
+                                          now=now, uid=uid, env=env, verdict=verdict)
+        except Exception:  # noqa: BLE001  one check that cannot look must not take the others down
+            stale = []
+        for pid, _started in stale:
+            out.append(("fail", f"連線服務（pid {pid}）還在跑升級前的程式",
+                        "sampan connect restart（沒有裝成服務的：結束那個行程再重開 sampan connect）"))
     # --- what the hub said
     state = _read_state(state_dir)
     machine_state = state.get("machine_state")

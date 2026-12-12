@@ -322,10 +322,35 @@ def _codex_stale(cfg):
     return codex_approval.needs_fix(text, cfg.mcp_confirm)
 
 
-def after_update_notices(run, cfg=None, *, installed_at=installed_at):
-    """Lines to print after a successful `sampan update`: the sessions to restart, then (with a config whose Codex
-    is enabled) a hint when Codex's sampan tables are out of date."""
+STALE_DAEMON_NOTICE = "連線服務還在跑升級前的程式，要重開才會用新版：sampan connect restart"
+
+
+def stale_daemon_notice(run, cfg, *, now=None, written_at=None):
+    """The line telling to restart the connect service, only when a daemon of this installation really started before the
+    installed program was written (none: no service, or already restarted). Errors in looking never reach the update."""
+    import sys
+
+    from . import service
+    from .doctor import current_sampan
+    platform = "darwin" if sys.platform == "darwin" else "linux"
+    env = {k: os.environ[k] for k in ("SAMPAN_CONFIG", "SAMPAN_STATE_DIR") if k in os.environ}
+    try:
+        verdict = None
+        if platform == "darwin" or service.systemd_problem(run) is None:
+            verdict, _ = service.check(platform, cfg.home, cfg.state_dir, current_sampan(), run, env=env)
+        found = service.stale_daemons(run, platform=platform, sampan_path=current_sampan(), now=now or datetime.now().astimezone(),
+                                      env=env, verdict=verdict, **({"written_at": written_at} if written_at is not None else {}))
+    except Exception:  # noqa: BLE001  a hint must not fail an update that has succeeded
+        return None
+    return STALE_DAEMON_NOTICE if found else None
+
+
+def after_update_notices(run, cfg=None, *, installed_at=installed_at, now=None, written_at=None):
+    """Lines to print after a successful `sampan update`: the sessions to restart, the connect service when it still runs
+    the old program, then (with a config whose Codex is enabled) a hint when Codex's sampan tables are out of date."""
     lines = restart_notice(running_0_16_servers(run, installed_at=installed_at))
+    if cfg is not None and (line := stale_daemon_notice(run, cfg, now=now, written_at=written_at)):
+        lines.append(line)
     if cfg is not None and cfg.codex.enabled and _codex_stale(cfg):
         lines.append(CODEX_STALE)
     return lines

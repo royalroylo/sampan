@@ -624,6 +624,34 @@ class RestartNoticeTest(unittest.TestCase):
         self.assertEqual(update.after_update_notices(self.runner({}), None, installed_at=self.INSTALLED_AT), [])
 
 
+class StaleDaemonNoticeTest(unittest.TestCase):
+    """After an update the restart hint for the connect service is printed only when a daemon really runs the old program."""
+
+    def setUp(self):
+        from tests.helpers import make_env
+        self.cfg = make_env(Path(tempfile.mkdtemp()))
+
+    def notices(self, found):
+        with mock.patch("sampan.service.stale_daemons", return_value=found), \
+                mock.patch("sampan.service.systemd_problem", return_value=None), \
+                mock.patch("sampan.service.check", return_value=("ok", None)), \
+                mock.patch("sampan.doctor.current_sampan", return_value="/u/.local/bin/sampan"):
+            return update.after_update_notices(FakeRunner(strict=True), self.cfg, installed_at=None)
+
+    def test_a_daemon_on_the_old_program_gets_the_one_line(self):
+        self.assertEqual(self.notices([(4242, 1.0)]), [update.STALE_DAEMON_NOTICE])
+        self.assertIn("sampan connect restart", update.STALE_DAEMON_NOTICE)
+
+    def test_no_stale_daemon_means_no_line_even_with_a_service_installed(self):
+        self.assertEqual(self.notices([]), [])
+
+    def test_a_failure_in_looking_never_reaches_the_update(self):
+        with mock.patch("sampan.service.stale_daemons", side_effect=RuntimeError("x")), \
+                mock.patch("sampan.service.systemd_problem", return_value=None), \
+                mock.patch("sampan.service.check", return_value=("ok", None)):
+            self.assertEqual(update.after_update_notices(FakeRunner(strict=True), self.cfg, installed_at=None), [])
+
+
 class PendingNoticeTest(unittest.TestCase):
     """The first 0.17 command after an upgrade from 0.16 (whose `sampan update` ran the old code) shows the notices
     once: the migration leaves NOTICE_MARKER, show_pending_notices prints and removes it."""

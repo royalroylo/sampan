@@ -64,9 +64,9 @@ def build_parser():
     rc.add_argument("--dry-run", action="store_true", help="只列出會校正與略過的，不按任何鍵")
     rc.add_argument("--yes", action="store_true", help="--all／--profile 時不問確認")
     cn = sub.add_parser("connect", help="這台機器連 hub，跟自己其他機器的 session 互傳訊息（常駐；也有 keygen、status）")
-    cn.add_argument("action", nargs="?", choices=("keygen", "keys", "status", "install", "uninstall", "configure", "login", "logout", "consent"),
+    cn.add_argument("action", nargs="?", choices=("keygen", "keys", "status", "install", "uninstall", "restart", "configure", "login", "logout", "consent"),
                     help="keygen：建立 owner key（--rotate：加下一把）；keys：列金鑰，keys use／retire <kid> 換簽章用的或移除舊的；"
-                         "status：看這台機器的 hub 狀態；install／uninstall：裝上或移除常駐服務；不給＝連 hub 常駐")
+                         "status：看這台機器的 hub 狀態；install／uninstall：裝上或移除常駐服務；restart：升級後讓常駐服務改用新版；不給＝連 hub 常駐")
     cn.add_argument("keys_args", nargs="*", help="keys：use <kid> 或 retire <kid>")
     cn.add_argument("--hub", help="configure／login：hub 的網址（管理者給的）")
     cn.add_argument("--issuer", help="configure／login：身分提供者的 issuer")
@@ -789,7 +789,7 @@ def _cmd_hub(cfg, run, args):
                     return 2
             acting = False
         else:
-            acting = (args.action in (None, "keygen", "install", "uninstall", "configure", "login", "logout", "consent") or (args.action == "keys" and bool(args.keys_args))) \
+            acting = (args.action in (None, "keygen", "install", "uninstall", "restart", "configure", "login", "logout", "consent") or (args.action == "keys" and bool(args.keys_args))) \
                 and not (args.action == "install" and args.print_only)
     else:
         acting = args.action in ("publish", "unpublish", "serve", "approve", "revoke") or (args.action == "install" and not args.print_only) \
@@ -826,6 +826,8 @@ def _cmd_hub(cfg, run, args):
                 return login.log_in(cfg, ui, hub=args.hub, issuer=args.issuer, client_id=args.client_id, scope=args.scope,
                                     yes=args.yes, browser=args.browser)
             return login.consent(cfg, ui) if args.action == "consent" else login.logout(cfg, ui)
+        if args.action == "restart":
+            return hubcmd.cmd_restart(cfg, run, out)
         if args.action in ("install", "uninstall"):
             return hubcmd.cmd_service(cfg, run, out, args.action, print_only=args.print_only, yes=args.yes)
         return hubcmd.cmd_connect(cfg, run, out, once=args.once)

@@ -4,8 +4,10 @@ import os
 import plistlib
 import stat
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -61,7 +63,7 @@ class PlanTest(unittest.TestCase):
         mac, lin = self.plan("darwin"), self.plan("linux")
         self.assertEqual(mac.install_cmds[-1], ["launchctl", "bootstrap", "gui/501", str(mac.path)])
         self.assertEqual(mac.install_cmds[0][:2], ["launchctl", "bootout"])
-        self.assertEqual(lin.install_cmds[-1], ["systemctl", "--user", "enable", "--now", service.UNIT])
+        self.assertEqual(lin.install_cmds[-2:], [["systemctl", "--user", "enable", service.UNIT], ["systemctl", "--user", "restart", service.UNIT]])
         self.assertTrue(any("登入" in n for n in mac.notes))
         self.assertTrue(any("enable-linger" in n for n in lin.notes))
 
@@ -85,33 +87,35 @@ class InstallTest(unittest.TestCase):
     def test_install_creates_private_logs_writes_the_file_then_runs_the_commands_in_order(self):
         pl = service.plan("darwin", self.home, self.state, SAMPAN, uid=501)
         run = FakeRunner(strict=True).on(["launchctl"], cp(0))
-        ok, why = service.install(run, pl, self.state)
+        ok, why = service.install(run, pl, self.state, sleep=lambda s: None)
         self.assertEqual((ok, why), (True, ""))
         for log in pl.logs:
             self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
         self.assertEqual(plistlib.loads(pl.path.read_bytes())["Label"], service.LABEL)
-        self.assertEqual([c["args"][1] for c in run.calls], ["bootout", "bootstrap"])
+        self.assertEqual([c["args"][1] for c in run.calls if c["args"][1] != "print"], ["bootout", "bootstrap"])
 
     def test_a_failing_bootout_is_harmless_but_a_failing_bootstrap_is_reported(self):
         pl = service.plan("darwin", self.home, self.state, SAMPAN, uid=501)
-        run = FakeRunner(strict=True).on(["launchctl", "bootout"], cp(3)).on(["launchctl", "bootstrap"], cp(5, "", "no such domain"))
-        ok, why = service.install(run, pl, self.state)
+        run = (FakeRunner(strict=True).on(["launchctl", "bootout"], cp(3)).on(["launchctl", "print"], cp(113))
+               .on(["launchctl", "bootstrap"], cp(1, "", "no such domain")))
+        ok, why = service.install(run, pl, self.state, sleep=lambda s: None)
         self.assertFalse(ok)
         self.assertIn("bootstrap", why)
         self.assertIn("no such domain", why)
+        self.assertEqual(len(run.called(["launchctl", "bootstrap"])), 1)  # an error that is not 5 is not tried again
 
     def test_installing_twice_is_the_same_as_once(self):
         pl = service.plan("linux", self.home, self.state, SAMPAN)
         run = FakeRunner(strict=True).on(["systemctl"], cp(0))
-        service.install(run, pl, self.state)
+        service.install(run, pl, self.state, sleep=lambda s: None)
         first = pl.path.read_text()
-        service.install(run, pl, self.state)
+        service.install(run, pl, self.state, sleep=lambda s: None)
         self.assertEqual(pl.path.read_text(), first)
 
     def test_uninstall_stops_and_removes_only_the_service_file(self):
         pl = service.plan("linux", self.home, self.state, SAMPAN)
         run = FakeRunner(strict=True).on(["systemctl"], cp(0))
-        service.install(run, pl, self.state)
+        service.install(run, pl, self.state, sleep=lambda s: None)
         keep = [self.state / "remote.db", self.state / "actions.log"]
         for p in keep:
             p.write_text("keep")
@@ -134,7 +138,7 @@ class InstallTest(unittest.TestCase):
         pl = service.plan("darwin", self.home, self.state, SAMPAN, uid=501, env=env)
         run = FakeRunner(strict=True).on(["launchctl"], cp(0))
         self.assertEqual(service.check("darwin", self.home, self.state, SAMPAN, run, uid=501, env=env), ("missing", None))
-        service.install(run, pl, self.state)
+        service.install(run, pl, self.state, sleep=lambda s: None)
         self.assertEqual(service.check("darwin", self.home, self.state, SAMPAN, run, uid=501, env=env)[0], "ok")
         self.assertEqual(service.check("darwin", self.home, self.state, "/other/sampan", run, uid=501, env=env)[0], "wrong")
         self.assertEqual(service.check("darwin", self.home, self.state, SAMPAN, run, uid=501, env={"SAMPAN_STATE_DIR": "/elsewhere"})[0], "env")
@@ -146,18 +150,189 @@ class InstallTest(unittest.TestCase):
     def test_a_systemd_unit_that_points_at_another_state_folder_is_not_ok(self):
         pl = service.plan("linux", self.home, self.state, SAMPAN, env={"SAMPAN_STATE_DIR": str(self.state)})
         run = FakeRunner(strict=True).on(["systemctl"], cp(0))
-        service.install(run, pl, self.state)
+        service.install(run, pl, self.state, sleep=lambda s: None)
         self.assertEqual(service.check("linux", self.home, self.state, SAMPAN, run, env={"SAMPAN_STATE_DIR": str(self.state)})[0], "ok")
         self.assertEqual(service.check("linux", self.home, self.state, SAMPAN, run, env={"SAMPAN_STATE_DIR": "/elsewhere"})[0], "env")
 
     def test_check_for_a_systemd_unit(self):
         pl = service.plan("linux", self.home, self.state, SAMPAN)
         run = FakeRunner(strict=True).on(["systemctl"], cp(0))
-        service.install(run, pl, self.state)
+        service.install(run, pl, self.state, sleep=lambda s: None)
         self.assertEqual(service.check("linux", self.home, self.state, SAMPAN, run)[0], "ok")
         self.assertEqual(service.check("linux", self.home, self.state, "/other/sampan", run)[0], "wrong")
         inactive = FakeRunner(strict=True).on(["systemctl", "--user", "is-active"], cp(3))
         self.assertEqual(service.check("linux", self.home, self.state, SAMPAN, inactive)[0], "not_running")
+
+
+class BootstrapTest(unittest.TestCase):
+    """launchd takes a moment to let go of a label: install waits for it, and a bootstrap that answers 5 is tried again."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.home, self.state = self.tmp / "home", self.tmp / "state"
+        self.home.mkdir()
+        self.pl = service.plan("darwin", self.home, self.state, SAMPAN, uid=501)
+        self.slept = []
+
+    def install(self, run):
+        return service.install(run, self.pl, self.state, sleep=self.slept.append)
+
+    def test_it_waits_until_the_label_is_gone_before_bootstrap(self):
+        prints = iter([cp(0), cp(0), cp(113)])  # still there, still there, gone
+        run = (FakeRunner(strict=True).on(["launchctl", "bootout"], cp(0)).on(["launchctl", "print"], lambda a: next(prints))
+               .on(["launchctl", "bootstrap"], cp(0)))
+        self.assertEqual(self.install(run), (True, ""))
+        self.assertEqual([c["args"][1] for c in run.calls], ["bootout", "print", "print", "print", "bootstrap"])
+        self.assertEqual(self.slept, [service.BOOTOUT_POLL_S] * 2)
+
+    def test_it_stops_waiting_after_ten_seconds(self):
+        run = (FakeRunner(strict=True).on(["launchctl", "bootout"], cp(0)).on(["launchctl", "print"], cp(0))
+               .on(["launchctl", "bootstrap"], cp(0)))
+        self.assertEqual(self.install(run), (True, ""))
+        self.assertEqual(sum(self.slept), service.BOOTOUT_WAIT_S)
+
+    def test_error_5_once_then_success_installs(self):
+        answers = iter([cp(5, "", "Bootstrap failed: 5: Input/output error"), cp(0)])
+        run = (FakeRunner(strict=True).on(["launchctl", "bootout"], cp(0)).on(["launchctl", "print"], cp(113))
+               .on(["launchctl", "bootstrap"], lambda a: next(answers)))
+        self.assertEqual(self.install(run), (True, ""))
+        self.assertEqual(len(run.called(["launchctl", "bootstrap"])), 2)
+        self.assertEqual(self.slept, [service.BOOTSTRAP_RETRY_S])
+
+    def test_error_5_twice_says_the_error_and_to_run_it_again_in_a_few_seconds(self):
+        run = (FakeRunner(strict=True).on(["launchctl", "bootout"], cp(0)).on(["launchctl", "print"], cp(113))
+               .on(["launchctl", "bootstrap"], cp(5, "", "Bootstrap failed: 5: Input/output error")))
+        ok, why = self.install(run)
+        self.assertFalse(ok)
+        self.assertIn("Bootstrap failed: 5", why)
+        self.assertIn("等幾秒再跑一次 sampan connect install", why)
+        self.assertEqual(len(run.called(["launchctl", "bootstrap"])), 2)  # one more try, not a loop
+
+
+class RestartTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.home, self.state = self.tmp / "home", self.tmp / "state"
+        self.home.mkdir()
+
+    def plan(self, platform):
+        return service.plan(platform, self.home, self.state, SAMPAN, uid=501)
+
+    def test_launchd_with_the_right_plist_loaded_is_kicked_not_bootstrapped(self):
+        run = FakeRunner(strict=True).on(["launchctl", "kickstart"], cp(0))
+        self.assertEqual(service.restart(run, self.plan("darwin"), "ok"), (True, ""))
+        self.assertEqual([c["args"] for c in run.calls], [["launchctl", "kickstart", "-k", f"gui/501/{service.LABEL}"]])
+
+    def test_launchd_with_the_right_plist_not_loaded_goes_through_bootout_and_bootstrap(self):
+        pl = self.plan("darwin")
+        run = (FakeRunner(strict=True).on(["launchctl", "bootout"], cp(0)).on(["launchctl", "print"], cp(113))
+               .on(["launchctl", "bootstrap"], cp(0)))
+        self.assertEqual(service.restart(run, pl, "not_running", sleep=lambda s: None, state_dir=self.state), (True, ""))
+        self.assertEqual([c["args"][1] for c in run.calls], ["bootout", "print", "bootstrap"])
+
+    def test_systemd_reloads_and_restarts(self):
+        run = FakeRunner(strict=True).on(["systemctl"], cp(0))
+        self.assertEqual(service.restart(run, self.plan("linux"), "ok"), (True, ""))
+        self.assertEqual([c["args"][2:] for c in run.calls], [["daemon-reload"], ["restart", service.UNIT]])
+
+    def test_a_failing_command_is_reported(self):
+        run = FakeRunner(strict=True).on(["launchctl", "kickstart"], cp(113, "", "Could not find service"))
+        ok, why = service.restart(run, self.plan("darwin"), "ok")
+        self.assertFalse(ok)
+        self.assertIn("Could not find service", why)
+
+    def test_a_file_that_is_not_what_this_sampan_writes_is_never_restarted(self):
+        for verdict in ("wrong", "env", "unreadable", "missing"):
+            run = FakeRunner(strict=True)
+            ok, why = service.restart(run, self.plan("darwin"), verdict)
+            self.assertFalse(ok, verdict)
+            self.assertEqual(run.calls, [], verdict)
+
+
+class DaemonTest(unittest.TestCase):
+    """A daemon that started before the installed program was written (an update replaced the package under it)."""
+    NOW = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+    WRITTEN = NOW.timestamp() - 3600  # the package was written an hour ago
+
+    def run_with(self, *, etime="02:00:00", ps="", pid_out=None, environ=None):
+        run = FakeRunner(strict=True)
+        run.on(["launchctl", "print"], cp(0, f"gui/501/x = {{\n\tpid = {pid_out}\n}}\n") if pid_out else cp(113))
+        run.on(["systemctl", "--user", "show"], cp(0, f"MainPID={pid_out or 0}\n"))
+        run.on(["ps", "-o", "etime="], cp(0, etime + "\n"))
+        run.on(["ps", "-U"], cp(0, ps))
+        run.on(["ps", "eww"], cp(0, environ if environ is not None else "HOME=/h PATH=/bin"))
+        return run
+
+    def stale(self, run, platform="darwin", verdict="ok", **kw):
+        return service.stale_daemons(run, platform=platform, sampan_path=SAMPAN, now=self.NOW, uid=501, verdict=verdict,
+                                     written_at=self.WRITTEN, **kw)
+
+    def test_the_service_managers_pid_is_the_one_looked_at(self):
+        old = self.stale(self.run_with(pid_out=4242, etime="02:00:00"))  # started two hours ago: before the package
+        self.assertEqual([p for p, _ in old], [4242])
+        self.assertEqual(self.stale(self.run_with(pid_out=4242, etime="00:30:00")), [])  # after it: current
+        self.assertEqual(self.stale(self.run_with(pid_out=4242, etime="00:58:59")), [])
+        self.assertEqual(self.stale(self.run_with(pid_out=4242, etime="01:00:01")), [])  # within the slack of the write
+
+    def test_a_long_running_daemon_age_with_days(self):
+        self.assertEqual([p for p, _ in self.stale(self.run_with(pid_out=7, etime="4-03:02:01"))], [7])
+
+    def test_systemd_uses_mainpid(self):
+        self.assertEqual([p for p, _ in self.stale(self.run_with(pid_out=99), platform="linux")], [99])
+        self.assertEqual(self.stale(self.run_with(pid_out=None), platform="linux", verdict="ok"), [])  # MainPID=0: nothing runs
+
+    def test_an_age_that_cannot_be_read_judges_nothing(self):
+        run = self.run_with(pid_out=4242)
+        run.on(["ps", "-o", "etime="], cp(1))
+        self.assertEqual(self.stale(run), [])
+        run.on(["ps", "-o", "etime="], cp(0, "garbage\n"))
+        self.assertEqual(self.stale(run), [])
+
+    def test_without_a_service_the_process_table_is_read_for_this_users_daemon_of_this_installation(self):
+        table = "\n".join([
+            f"  300 /usr/bin/python3 {SAMPAN} connect --service",       # the daemon of this installation
+            f"  301 /usr/bin/python3 {SAMPAN} --plain connect",         # a global flag before connect
+            f"  302 /usr/bin/python3 {SAMPAN} connect status",          # not a daemon
+            f"  303 /usr/bin/python3 {SAMPAN} hub serve --listen x",    # not a connect daemon
+            "  304 /usr/bin/python3 /dev/checkout/sampan connect",      # another installation
+            f"  305 vim {SAMPAN}"])
+        run = self.run_with(ps=table, etime="05:00:00", environ="HOME=/h PATH=/bin")
+        self.assertEqual(sorted(p for p, _ in self.stale(run, verdict="missing")), [300, 301])
+
+    def test_a_daemon_of_another_state_directory_is_not_judged(self):
+        run = self.run_with(ps=f"  300 python {SAMPAN} connect --service\n", etime="05:00:00",
+                            environ="HOME=/h SAMPAN_STATE_DIR=/elsewhere PATH=/bin")
+        self.assertEqual(self.stale(run, verdict="missing", env={"SAMPAN_STATE_DIR": "/mine"}), [])
+        self.assertEqual([p for p, _ in self.stale(run, verdict="missing", env={"SAMPAN_STATE_DIR": "/elsewhere"})], [300])
+
+    def test_a_daemon_whose_environment_cannot_be_read_is_not_judged(self):
+        run = self.run_with(ps=f"  300 python {SAMPAN} connect --service\n", etime="05:00:00")
+        run.on(["ps", "eww"], cp(1))
+        self.assertEqual(self.stale(run, verdict="missing"), [])
+
+    def test_the_process_table_query_is_for_this_user_only(self):
+        run = self.run_with()
+        self.stale(run, verdict="missing")
+        self.assertEqual(run.called(["ps", "-U", "501"])[0]["args"][:3], ["ps", "-U", "501"])
+        self.assertEqual(run.called(["ps", "-A"]), [])
+
+    def test_no_written_time_means_no_judgement(self):
+        self.assertEqual(service.stale_daemons(self.run_with(pid_out=1), platform="darwin", sampan_path=SAMPAN, now=self.NOW,
+                                               uid=501, verdict="ok", written_at=None), [])
+
+    def test_the_written_time_is_the_later_of_mtime_and_ctime(self):
+        st = mock.Mock(st_mtime=100.0, st_ctime=500.0)
+        with mock.patch("pathlib.Path.stat", return_value=st):
+            self.assertEqual(service.package_written_at(), 500.0)
+
+    def test_the_epoch_age_does_not_depend_on_the_local_timezone(self):
+        with mock.patch.dict(os.environ, {"TZ": "Pacific/Auckland"}):
+            time.tzset()
+            try:
+                self.assertEqual([p for p, _ in self.stale(self.run_with(pid_out=4242, etime="02:00:00"))], [4242])
+            finally:
+                os.environ.pop("TZ", None)
+                time.tzset()
 
 
 class CommandTest(unittest.TestCase):
@@ -171,7 +346,7 @@ class CommandTest(unittest.TestCase):
 
     def run_cmd(self, action, run=None, **kw):
         self.out.clear()
-        return hubcmd.cmd_service(self.cfg, run or FakeRunner(strict=True), self.out.append, action, platform="darwin", **kw)
+        return hubcmd.cmd_service(self.cfg, run or FakeRunner(strict=True), self.out.append, action, platform="darwin", sleep=lambda s: None, **kw)
 
     def test_print_shows_the_file_and_the_commands_and_touches_nothing(self):
         run = FakeRunner(strict=True)  # strict: any command at all would raise
@@ -202,6 +377,56 @@ class CommandTest(unittest.TestCase):
         run = FakeRunner(strict=True).on(["launchctl"], cp(0))
         self.assertEqual(self.run_cmd("uninstall", run, yes=True), 0)
         self.assertIn("沒有安裝過", "\n".join(self.out))
+
+    def installed(self):
+        """The plist this sampan writes, in place (as install leaves it)."""
+        pl = service.plan("darwin", self.cfg.home, self.cfg.state_dir, SAMPAN)
+        pl.path.parent.mkdir(parents=True, exist_ok=True)
+        pl.path.write_text(pl.text)
+        return pl
+
+    def restart(self, run, **kw):
+        self.out.clear()
+        return hubcmd.cmd_restart(self.cfg, run, self.out.append, platform="darwin", sleep=lambda s: None, **kw)
+
+    def test_restart_kicks_a_loaded_service(self):
+        self.installed()
+        run = FakeRunner(strict=True).on(["launchctl", "print"], cp(0)).on(["launchctl", "kickstart"], cp(0))
+        self.assertEqual(self.restart(run), 0)
+        self.assertEqual(len(run.called(["launchctl", "kickstart", "-k"])), 1)
+        self.assertIn("已重開", "\n".join(self.out))
+        self.assertIn("connect restart", (self.cfg.state_dir / "actions.log").read_text())
+
+    def test_restart_of_a_plist_that_is_right_but_not_loaded_bootstraps_it(self):
+        self.installed()
+        run = (FakeRunner(strict=True).on(["launchctl", "print"], cp(113)).on(["launchctl", "bootout"], cp(0))
+               .on(["launchctl", "bootstrap"], cp(0)))
+        self.assertEqual(self.restart(run), 0)
+        self.assertEqual(run.called(["launchctl", "kickstart"]), [])
+        self.assertEqual(len(run.called(["launchctl", "bootstrap"])), 1)
+
+    def test_restart_of_a_plist_that_is_not_ours_asks_for_a_reinstall_and_runs_nothing(self):
+        pl = self.installed()
+        pl.path.write_text(pl.text.replace(SAMPAN, "/other/sampan"))
+        run = FakeRunner(strict=True)
+        self.assertEqual(self.restart(run), 2)
+        self.assertIn("sampan connect install", "\n".join(self.out))
+        self.assertEqual(run.calls, [])
+
+    def test_restart_without_a_service_says_what_to_do_by_hand(self):
+        run = FakeRunner(strict=True)
+        self.assertEqual(self.restart(run), 1)
+        self.assertIn("sampan connect install", "\n".join(self.out))
+        self.assertEqual(run.calls, [])
+
+    def test_restart_on_a_linux_box_without_systemd_prints_the_manual_steps(self):
+        run = FakeRunner(strict=True)
+        with mock.patch("sampan.service.systemd_problem", return_value="沒有在跑 systemd"):
+            out = []
+            rc = hubcmd.cmd_restart(self.cfg, run, out.append, platform="linux")
+        self.assertEqual(rc, 1)
+        self.assertIn("手動重開", "\n".join(out))
+        self.assertEqual(run.calls, [])
 
     def test_print_on_linux_does_not_ask_systemctl_and_install_still_does(self):
         for print_only, asked in ((True, 0), (False, 1)):
@@ -301,6 +526,16 @@ class CliGuardTest(unittest.TestCase):
                                      "--audience", "hub", "--jwks-url", "https://idp.example.com/certs"], agent)
         self.assertEqual(rc, 0)
         self.assertFalse((self.cfg.home / "Library").exists())
+
+    def test_an_agent_cannot_restart_the_service(self):
+        agent = Caller("a", "alice", "claude", "%1")
+        with mock.patch("sampan.hubcmd.cmd_restart", return_value=0) as restart:
+            rc, text, _ = self.run_cli(["connect", "restart"], agent)
+            self.assertEqual(rc, 2)
+            self.assertIn(AGENT_REFUSED, text)
+            self.assertEqual(restart.call_count, 0)
+            rc, _text, _ = self.run_cli(["connect", "restart"], TERMINAL)
+            self.assertEqual((rc, restart.call_count), (0, 1))
 
     def run_service(self, lookup):
         buf = io.StringIO()

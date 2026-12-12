@@ -8,10 +8,13 @@ not as a security boundary: the unit it would write has nothing in it worth stea
 """
 import os
 import plistlib
+import re
 import shlex
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import procs
 from .fsutil import PRIVATE_FILE, atomic_write, private_dir
 from .launchd import ENV_KEYS, default_path_env
 
@@ -20,6 +23,10 @@ UNIT = "sampan-connect.service"
 HUB_LABEL = "io.github.royalroylo.sampan-hub"
 LOG_NAMES = ("connect.out.log", "connect.err.log")
 THROTTLE = 30  # seconds between two starts: a daemon that dies at once (a bad credentials file) does not spin
+BOOTOUT_WAIT_S, BOOTOUT_POLL_S = 10, 0.5  # launchd takes a moment to let go of a label: bootstrap right after bootout can fail with 5
+BOOTSTRAP_BUSY = 5  # launchctl's exit code for "Bootstrap failed: 5: Input/output error" (the label is still being removed)
+BOOTSTRAP_RETRY_S = 2
+STALE_SLACK_S = 2  # ps gives the age in whole seconds
 
 
 def program(sampan_path):
@@ -83,7 +90,8 @@ def plan(platform, home, state_dir, sampan_path, *, uid=None, env=None):
                     ["LaunchAgent 只在你登入之後執行；重開機後要先登入一次。"])
     path = home / ".config" / "systemd" / "user" / UNIT
     return Plan("systemd", path, unit_text(sampan_path, state_dir, default_path_env(home), env), logs,
-                [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", UNIT]], set(),
+                [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", UNIT],
+                 ["systemctl", "--user", "restart", UNIT]], set(),  # restart: a service that already runs loads the new program too
                 [["systemctl", "--user", "disable", "--now", UNIT], ["systemctl", "--user", "daemon-reload"]],
                 ["登出後要繼續跑，需要 loginctl enable-linger <你的使用者名稱>（sampan 不替你做）。"])
 
@@ -109,15 +117,37 @@ def prepare_logs(logs, state_dir):
         os.chmod(path, PRIVATE_FILE)
 
 
-def install(run, pl, state_dir):
-    """Write the file and start it. (True, "") or (False, why). Raises OSError when a file cannot be written."""
+def _failure(argv, r):
+    first = ((r.stderr or r.stdout or "").strip().splitlines() or [str(r.returncode)])[0]
+    return f"{' '.join(argv)} 失敗（{first}）"
+
+
+def _label_gone(run, pl):
+    """launchctl print of the label fails once the job is unloaded."""
+    return run(["launchctl", "print", f"{pl.install_cmds[1][2]}/{LABEL}"]).returncode != 0
+
+
+def install(run, pl, state_dir, *, sleep=time.sleep):
+    """Write the file and start it. (True, "") or (False, why). Raises OSError when a file cannot be written.
+    launchd: after bootout, wait (at most BOOTOUT_WAIT_S) until the label is gone, and when bootstrap still answers 5
+    wait a moment and try once more; a second failure says to run it again in a few seconds."""
     prepare_logs(pl.logs, state_dir)
     pl.path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(pl.path, pl.text, mode=0o644)
     for i, argv in enumerate(pl.install_cmds):
         r = run(argv)
+        if pl.kind == "launchd" and i == 0:
+            waited = 0.0
+            while waited < BOOTOUT_WAIT_S and not _label_gone(run, pl):
+                sleep(BOOTOUT_POLL_S)
+                waited += BOOTOUT_POLL_S
+        if pl.kind == "launchd" and i == 1 and r.returncode == BOOTSTRAP_BUSY:
+            sleep(BOOTSTRAP_RETRY_S)
+            r = run(argv)
+            if r.returncode != 0:
+                return False, _failure(argv, r) + "；launchd 可能還在卸載舊的，等幾秒再跑一次 sampan connect install"
         if r.returncode != 0 and i not in pl.ignore:
-            return False, f"{' '.join(argv)} 失敗（{(r.stderr or r.stdout or '').strip().splitlines()[0] if (r.stderr or r.stdout) else r.returncode}）"
+            return False, _failure(argv, r)
     return True, ""
 
 
@@ -190,3 +220,95 @@ def hub_plist_text(sampan_path, state_dir, user, listen, extra_args):
         "StandardOutPath": str(Path(state_dir) / "hub.out.log"),
         "StandardErrorPath": str(Path(state_dir) / "hub.err.log"),
     }, sort_keys=False).decode()
+
+
+# ---------- restart, and a daemon older than the installed program ----------
+
+def restart(run, pl, verdict, *, sleep=time.sleep, state_dir=None):
+    """Load the program on disk into the service: (True, "") or (False, why). verdict: service.check's.
+    systemd: daemon-reload and restart. launchd: a loaded job with the right plist is kicked (kickstart -k: it needs no
+    bootstrap, so no error 5); a plist that is right but not loaded goes through bootout and bootstrap (install). A unit or
+    plist that is not what this sampan writes (wrong, env, unreadable) or missing is never restarted: install it again."""
+    if verdict in ("missing", "unreadable", "wrong", "env"):
+        return False, ("連線服務還沒安裝" if verdict == "missing" else "連線服務的檔案不是這個 sampan 會寫的或讀不到")
+    if pl.kind == "systemd":
+        for argv in (["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "restart", UNIT]):
+            r = run(argv)
+            if r.returncode != 0:
+                return False, _failure(argv, r)
+        return True, ""
+    if verdict == "not_running":  # right plist, not loaded: what install does
+        return install(run, pl, state_dir or pl.path.parent, sleep=sleep)
+    target = f"{pl.install_cmds[1][2]}/{LABEL}"
+    r = run(["launchctl", "kickstart", "-k", target])
+    return (True, "") if r.returncode == 0 else (False, _failure(["launchctl", "kickstart", "-k", target], r))
+
+
+def daemon_pid(platform, run, uid=None):
+    """The pid the service manager says runs the service, or None (not loaded, not running, the manager cannot say)."""
+    if platform == "darwin":
+        r = run(["launchctl", "print", f"gui/{os.getuid() if uid is None else uid}/{LABEL}"])
+        m = re.search(r"^\s*pid\s*=\s*(\d+)\s*$", r.stdout or "", re.M) if r.returncode == 0 else None
+        return int(m.group(1)) if m else None
+    r = run(["systemctl", "--user", "show", "-p", "MainPID", UNIT])
+    m = re.search(r"^MainPID=(\d+)$", r.stdout or "", re.M) if r.returncode == 0 else None
+    return int(m.group(1)) if m and int(m.group(1)) > 0 else None
+
+
+def package_written_at():
+    """When the installed package was last written: the later of mtime and ctime of its __init__.py (a tool installer
+    can link a cached file in place, keeping an old mtime); None if unreadable."""
+    try:
+        st = Path(__file__).with_name("__init__.py").stat()
+    except OSError:
+        return None
+    return max(st.st_mtime, st.st_ctime)
+
+
+def _is_daemon(args, sampan_path):
+    """Whether a command line is `<sampan_path> [global flags] connect [--service]`: the daemon of this installation,
+    not `sampan connect status`, `sampan hub serve` or a daemon of another installation."""
+    tokens = args.split()
+    try:
+        want = os.path.realpath(str(sampan_path))
+        i = next(k for k, t in enumerate(tokens) if os.path.realpath(t) == want)
+    except (StopIteration, OSError):
+        return False
+    rest = tokens[i + 1:]
+    while rest and rest[0].startswith("-"):
+        rest = rest[1:]
+    return bool(rest) and rest[0] == "connect" and all(t == "--service" for t in rest[1:])
+
+
+def stale_daemons(run, *, platform, sampan_path, now, uid=None, env=None, verdict=None, written_at=package_written_at):
+    """[(pid, started)] of the connect daemons of this installation that started before the installed program was written
+    (epoch seconds; they load modules lazily from a package that was replaced under them). With the service installed and
+    loaded, the service manager's pid is the one looked at; otherwise (no service, WSL without systemd) the process
+    table, only this user's processes with this installation's program and this state directory. A start time that
+    cannot be read judges nothing. now: an aware datetime."""
+    at = written_at() if callable(written_at) else written_at
+    if at is None:
+        return []
+    uid = os.getuid() if uid is None else uid
+    pids = []
+    if verdict not in (None, "missing", "unreadable"):
+        if (pid := daemon_pid(platform, run, uid)) is not None:
+            pids = [pid]
+    if not pids:
+        r = run(["ps", "-U", str(uid), "-o", "pid=,args="])
+        for line in (r.stdout or "").splitlines() if r.returncode == 0 else ():
+            first, _, args = line.strip().partition(" ")
+            if first.isdigit() and _is_daemon(args, sampan_path):
+                pids.append(int(first))
+        keys = ("SAMPAN_CONFIG", "SAMPAN_STATE_DIR")
+        pids = [p for p in pids
+                if (got := procs.proc_env(run, p)) is not None and {k: got.get(k) for k in keys} == {k: (env or {}).get(k) for k in keys}]
+    out = []
+    for pid in pids:
+        age = procs.elapsed_s(pid, run)
+        if age is None:
+            continue
+        started = now.timestamp() - age
+        if started < at - STALE_SLACK_S:
+            out.append((pid, started))
+    return out

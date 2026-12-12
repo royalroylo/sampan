@@ -56,6 +56,17 @@ def start_time(pid, run=runner.run):
         return None
 
 
+def elapsed_s(pid, run=runner.run):
+    """How long pid has been running, in seconds (ps etime: [[dd-]hh:]mm:ss), or None when it is gone or ps cannot say.
+    An age, not a date: nothing to parse in a local timezone, so a clock change cannot make it wrong."""
+    r = run(["ps", "-o", "etime=", "-p", str(pid)])
+    m = re.fullmatch(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)", (r.stdout or "").strip()) if r.returncode == 0 else None
+    if m is None:
+        return None
+    days, hours, minutes, seconds = (int(x or 0) for x in m.groups())
+    return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+
+
 def claude_pids(procs):
     return {p.pid for p in procs.values() if p.comm == "claude" and not p.zombie}
 

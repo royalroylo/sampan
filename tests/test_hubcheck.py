@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from sampan import doctor, hubcheck, remote, service
 from sampan.connect import write_key
@@ -26,6 +27,9 @@ def levels(checks):
 class ClientTest(unittest.TestCase):
     def setUp(self):
         no_systemd(self)  # the same answer on every host
+        stale = mock.patch("sampan.service.stale_daemons", return_value=[])  # the daemon's age has its own tests
+        self.stale = stale.start()
+        self.addCleanup(stale.stop)
         self.cfg = make_env(Path(tempfile.mkdtemp()))
         self.state = Path(self.cfg.state_dir)
         self.state.mkdir(parents=True, exist_ok=True)
@@ -95,6 +99,30 @@ class ClientTest(unittest.TestCase):
         out = hubcheck.backup_checks(FakeRunner(strict=True), synced, "linux")
         self.assertTrue(any("同步" in c[1] for c in out if c[0] == "warn"))
 
+    def test_a_daemon_older_than_the_installed_program_fails_with_the_command(self):
+        self.stale.return_value = [(4242, 1.0)]
+        lock = self.state / "connect.lock"
+        lock.write_text("")
+        with mock.patch("sampan.hubcheck._running", return_value=True):
+            fails = [(t, h) for lvl, t, h in self.checks() if lvl == "fail" and "升級前" in t]
+        self.assertEqual(len(fails), 1)
+        self.assertIn("升級前的程式", fails[0][0])
+        self.assertIn("pid 4242", fails[0][0])
+        self.assertIn("sampan connect restart", fails[0][1])
+
+    def test_a_current_daemon_and_no_daemon_add_nothing(self):
+        self.stale.return_value = []
+        with mock.patch("sampan.hubcheck._running", return_value=True):
+            self.assertFalse(any("升級前" in t for _l, t, _h in self.checks()))
+        self.stale.return_value = [(1, 1.0)]
+        with mock.patch("sampan.hubcheck._running", return_value=False):  # connect.lock says nothing runs: a pid that is no daemon
+            self.assertFalse(any("升級前" in t for _l, t, _h in self.checks()))
+
+    def test_a_check_that_cannot_look_does_not_break_the_others(self):
+        self.stale.side_effect = RuntimeError("ps exploded")
+        with mock.patch("sampan.hubcheck._running", return_value=True):
+            self.assertTrue(any(t.startswith("hub 的憑證") for _l, t, _h in self.checks()))
+
     def test_the_daemon_running_or_not(self):
         lock = self.state / "connect.lock"
         self.assertTrue(any("還沒執行過" in t for t in titles(self.checks(), "info")))
@@ -112,7 +140,7 @@ class ClientTest(unittest.TestCase):
         self.assertTrue(any("沒有安裝" in t for t in titles(self.checks(run, platform="darwin"), "info")))
         env = {}
         pl = service.plan("darwin", self.cfg.home, self.state, SAMPAN, env=env)
-        service.install(run, pl, self.state)
+        service.install(run, pl, self.state, sleep=lambda s: None)
         self.assertIn("常駐服務已安裝並在執行", titles(self.checks(run, platform="darwin", env=env), "ok"))
         pl.path.write_text(pl.path.read_text().replace(SAMPAN, "/tmp/evil"))
         self.assertTrue(any("不是這個 sampan 會寫的" in t for t in titles(self.checks(run, platform="darwin", env=env), "warn")))
