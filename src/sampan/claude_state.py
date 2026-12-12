@@ -103,12 +103,15 @@ def transcript_owners(profiles, path):
     return [p.name for p in profiles if Path(os.path.realpath(p.projects_dir)) in real.parents]
 
 
+NO_TRANSCRIPT = "找不到逐字稿"
+
+
 def transcript_problem(profiles, profile, session_id):
     """Why session_id cannot be resumed as a conversation of profile (None = its transcript is in that profile)."""
     profiles = list(profiles)
     path = find_transcript(profiles, session_id, prefer=profile)
     if path is None:
-        return f"找不到逐字稿 {session_id[:8]}，不改開新對話"
+        return f"{NO_TRANSCRIPT} {session_id[:8]}，不改開新對話"
     owners = transcript_owners(profiles, path)
     if profile not in owners:
         return f"逐字稿在 profile {owners[0] if owners else path.parent}，不是 {profile}"

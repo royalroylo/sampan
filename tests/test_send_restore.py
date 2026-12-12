@@ -271,11 +271,14 @@ class RestoreLimitTest(RestoreBase):
 
 class RestoreFailureTest(RestoreBase):
     def test_a_launch_that_cannot_be_done_fails_every_dispatch_of_that_target_with_the_reason(self):
-        self.start.return_value = "找不到逐字稿 aaaaaaaa，不改開新對話"
+        from sampan import restore
+        self.start.return_value = "找不到逐字稿 aaaaaaaa，不改開新對話" + restore.TRANSCRIPT_GONE_HINT  # what restore's blocker says
         a, b = self.restore_submit(notify=True), self.restore_submit()
         d = self.advance(tmux_runner(), a.id)  # the sender is told at once: its pane gets the notice
         self.assertEqual(d.state, "failed")
-        self.assertEqual(d.reason, "接回失敗：找不到逐字稿 aaaaaaaa，不改開新對話")
+        self.assertEqual(d.reason, "接回失敗：找不到逐字稿 aaaaaaaa，不改開新對話" + restore.TRANSCRIPT_GONE_HINT)
+        self.assertIn("cleanupPeriodDays", d.reason)
+        self.assertIn("sampan retire", d.reason)
         self.assertEqual(self.stored(b.id).state, "failed")
         self.assertTrue(self.stored(a.id).notified)
 

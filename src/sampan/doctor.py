@@ -280,6 +280,54 @@ def _stale(cfg, run):
                   "不影響 save（只讀活著且在 pane 底下的 pid），可手動刪除：" + ", ".join(str(f) for f in stale[:5]))]
 
 
+RETENTION_OK_DAYS = 90  # a transcript kept at least this long is fine; shorter (or Claude Code's default of 30) is a warning
+RETENTION_DEFAULT_DAYS = 30  # Claude Code deletes transcripts of sessions inactive this long when cleanupPeriodDays is not set
+RETENTION_WISH = 36500
+# Claude Code's settings reference (checked 2026-12-12): default 30, a whole number of days, minimum 1; "Setting 0 fails
+# validation"; allowed in user, project, local and managed settings, the highest level that sets it wins
+RETENTION_ZERO = "0 不是有效值（Claude Code 的最小值是 1，0 會讓設定檔驗證失敗）；建議改成 " + str(RETENTION_WISH) + "。"
+RETENTION_CAVEAT = "專案層或受管設定可能覆蓋這個值（這裡只看這個 profile 的 settings.json）。"
+
+
+def _cleanup_days(profile):
+    """(days, set) of cleanupPeriodDays in the profile's settings.json: set False and the default when the file is missing,
+    not JSON, has no such key or holds something that is not a whole number of days (0 or more)."""
+    try:
+        data = json.loads((Path(profile.config_dir) / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return RETENTION_DEFAULT_DAYS, False
+    value = data.get("cleanupPeriodDays") if isinstance(data, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return RETENTION_DEFAULT_DAYS, False
+    return value, True
+
+
+def _transcript_retention(cfg):
+    """How long Claude Code keeps conversation transcripts (settings.json cleanupPeriodDays) for each projects/ folder:
+    profiles that share one (a symlink) count together, and the shortest of them is what deletes everyone's. Only says;
+    never edits a settings file. Codex profiles are not Claude Code: skipped."""
+    groups = {}
+    for p in _present(cfg):
+        if p.agent != "claude" or p.disabled:
+            continue
+        groups.setdefault(os.path.realpath(p.projects_dir), []).append((p.name, *_cleanup_days(p)))
+    out = []
+    for members in groups.values():
+        name, days, is_set = min(members, key=lambda m: m[1])
+        names = "、".join(m[0] for m in members)
+        shared = f"（{names} 共用同一個 projects/，最短的 {name} 會刪掉大家的紀錄）" if len(members) > 1 else ""
+        label = f"profile {name}" if len(members) == 1 else f"profile {names}"
+        if is_set and days == 0:
+            out.append(Check("warn", f"{label} 的 cleanupPeriodDays 是 0{shared}", RETENTION_ZERO + RETENTION_CAVEAT))
+        elif days < RETENTION_OK_DAYS:
+            how = f"{days} 天" if is_set else f"{RETENTION_DEFAULT_DAYS} 天（沒設，是預設值）"
+            out.append(Check("warn", f"{label} 的對話紀錄只保存 {how}{shared}",
+                             f"被刪掉的 session 接不回來；建議在 settings.json 設 \"cleanupPeriodDays\": {RETENTION_WISH}。" + RETENTION_CAVEAT))
+        else:
+            out.append(Check("ok", f"{label} 的對話紀錄保存 {days} 天"))
+    return out
+
+
 def _action_log(cfg):
     path = actionlog.log_path(cfg)
     ts = parse_iso(actionlog.last_stamp(cfg))
@@ -739,6 +787,7 @@ def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, whi
             + _lifecycle(cfg, run, rows_fn)
             + _limits(cfg, run)
             + _dispatch_store(cfg, run, now, rows_fn, alive, start_of)
+            + _transcript_retention(cfg)
             + _hub(cfg, run, now, platform, sampan_path)
             + (_launchd(cfg, run, sampan_path) + _save_log(cfg, now) if platform == "darwin" else
                [Check("info", "這台不是 macOS，沒有自動存檔排程（需要時自己跑 sampan save，或用 cron／systemd timer）")]))

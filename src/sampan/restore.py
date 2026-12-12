@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import actionlog, codex_daemon, limits, steps
-from .claude_state import transcript_problem
+from .claude_state import NO_TRANSCRIPT, transcript_problem
 from .codex_state import _is_codex, codex_pid_in_pane, find_rollout
 from .observe import agent_sessions, live_by_pane
 from .procs import codex_resume_id, descendant_claude, list_procs
@@ -99,7 +99,8 @@ def _blocker(cfg, row, live, alive):
         return None
     if row.profile not in cfg.profiles:
         return f"profile {row.profile} 不在設定檔"
-    return transcript_problem(cfg.profiles.values(), row.profile, row.session_id)
+    why = transcript_problem(cfg.profiles.values(), row.profile, row.session_id)
+    return why + TRANSCRIPT_GONE_HINT if why and why.startswith(NO_TRANSCRIPT) else why
 
 
 def _seen(row):
@@ -173,6 +174,8 @@ def _show(out, cands):
             out(f"         ↷ 跳過：{c.skip}")
 
 
+TRANSCRIPT_GONE_HINT = ("。可能已被 Claude Code 依 cleanupPeriodDays 清掉（預設 30 天；sampan doctor 可檢查設定）。"
+                        "接不回來的話：在同一個資料夾用 sampan new <名稱> 開新對話，或 sampan retire <名稱>")
 NO_TERMINAL = "沒有終端機可以確認；指定名稱（sampan restore <名稱…>）或用 sampan restart <名稱…>"
 RESTORE_PROMPT = "Enter（或 y）接回勾選的 [x]；輸入編號改選（例如 1 3）；q 取消："
 

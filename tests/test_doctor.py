@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from sampan import codex_approval, launchd
+from sampan import codex_approval, doctor, launchd
 from sampan.doctor import current_sampan, run_checks
 from sampan.hook import install_hook
 from sampan.status import State
@@ -899,3 +899,79 @@ class LifecycleChecksTest(unittest.TestCase):
         def boom(cfg, run):
             raise RuntimeError("x")
         self.assertEqual(_lifecycle(self.cfg, None, boom), [])
+
+
+class RetentionDoctorTest(unittest.TestCase):
+    """doctor: how long Claude Code keeps conversation transcripts (cleanupPeriodDays), per projects/ folder."""
+
+    def setUp(self):
+        self.cfg = make_env(Path(tempfile.mkdtemp()))
+        self.profiles = {p.name: p for p in self.cfg.profiles.values() if p.agent == "claude"}
+
+    def settings(self, name, value="absent", raw=None):
+        path = Path(self.profiles[name].config_dir) / "settings.json"
+        if raw is not None:
+            path.write_text(raw)
+        elif value != "absent":
+            path.write_text(json.dumps({"cleanupPeriodDays": value}))
+        elif path.exists():
+            path.unlink()
+
+    def checks(self):
+        return [c for c in doctor._transcript_retention(self.cfg)]
+
+    def test_each_case(self):
+        names = sorted(self.profiles)
+        self.assertGreaterEqual(len(names), 2)
+        a = names[0]
+        for value, level, needle in ((29, "warn", "29 天"), (89, "warn", "89 天"), (90, "ok", "90 天"), (36500, "ok", "36500 天"),
+                                     ("absent", "warn", "30 天（沒設")):
+            for n in names:  # separate projects/ folders: give the others a long one
+                self.settings(n, 36500)
+            self.settings(a, value)
+            mine = [c for c in self.checks() if f"profile {a}" in c.title]
+            self.assertEqual([c.level for c in mine], [level], (value, mine))
+            self.assertIn(needle, mine[0].title)
+            if level == "warn":
+                self.assertIn("36500", mine[0].detail)
+                self.assertIn("專案層或受管設定可能覆蓋", mine[0].detail)
+
+    def test_zero_is_said_to_be_invalid_with_the_minimum(self):
+        a = sorted(self.profiles)[0]
+        self.settings(a, 0)
+        [c] = [c for c in self.checks() if f"profile {a}" in c.title]
+        self.assertEqual(c.level, "warn")
+        self.assertIn("0 不是有效值", c.detail)
+        self.assertIn("最小值是 1", c.detail)
+
+    def test_a_shared_projects_folder_is_one_group_and_the_shortest_profile_is_named(self):
+        names = sorted(self.profiles)
+        a, b = names[0], names[1]
+        shared = Path(self.profiles[a].config_dir) / "projects"
+        other = Path(self.profiles[b].config_dir) / "projects"
+        if other.exists() or other.is_symlink():
+            other.rmdir() if not other.is_symlink() else other.unlink()
+        other.symlink_to(shared)
+        self.settings(a, 36500)
+        self.settings(b, 10)
+        rows = [c for c in self.checks() if "共用" in c.title]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].level, "warn")
+        self.assertIn(f"最短的 {b}", rows[0].title)
+        self.assertIn("10 天", rows[0].title)
+
+    def test_broken_json_and_odd_values_count_as_not_set(self):
+        a = sorted(self.profiles)[0]
+        for raw in ("{not json", "[]", '{"cleanupPeriodDays": "100"}', '{"cleanupPeriodDays": true}', '{"cleanupPeriodDays": -5}'):
+            self.settings(a, raw=raw)
+            [c] = [c for c in self.checks() if f"profile {a}" in c.title]
+            self.assertEqual(c.level, "warn", raw)
+            self.assertIn("30 天（沒設", c.title)
+
+    def test_codex_and_disabled_profiles_are_skipped_and_nothing_is_written(self):
+        a = sorted(self.profiles)[0]
+        self.settings(a, 10)
+        before = (Path(self.profiles[a].config_dir) / "settings.json").read_text()
+        self.checks()
+        self.assertEqual((Path(self.profiles[a].config_dir) / "settings.json").read_text(), before)  # only says
+        self.assertFalse(any(p.agent == "codex" for p in self.cfg.profiles.values() if f"profile {p.name}" in " ".join(c.title for c in self.checks())))

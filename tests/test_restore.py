@@ -879,7 +879,10 @@ class StartOneTest(Base):
                        Row("gone", "claude", "alice", B, str(self.cwd)),
                        Row("old", "claude", "alice", A, str(self.cwd), state="retired")])
         r = self.runner()
-        self.assertIn("找不到逐字稿", self.start(r, "gone"))
+        gone = self.start(r, "gone")
+        self.assertIn("找不到逐字稿", gone)
+        for needle in ("cleanupPeriodDays", "預設 30 天", "sampan doctor", "sampan new <名稱>", "sampan retire <名稱>"):
+            self.assertIn(needle, gone)  # what may have happened and what to do next
         self.assertIn("sampan activate old", self.start(r, "old"))
         self.assertIn("登記表沒有", self.start(r, "nope"))
         self.assertEqual(r.called(["tmux", "-u", "new-session"]), [])
