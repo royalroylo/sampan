@@ -98,6 +98,9 @@ def file_problem(path):
     return None
 
 
+REFUSED_401 = "refused_401_since"  # remote.db state: since when the hub answers 401 to this machine (reachable, but refusing)
+
+
 class Connector:
     STATES = ("unknown", "pending", "active", "revoked", "unsupported", "person-pending", "consent-required", "login-required",
               "config-mismatch", "key-lost")
@@ -143,6 +146,16 @@ class Connector:
             self._last_ok_written = now
         if self.store.get("down_since"):
             self.store.put("down_since", "")
+        if self.store.get(REFUSED_401):
+            self.store.put(REFUSED_401, "")
+
+    def _refused_401(self):
+        """The hub answered and refused who this machine is (401): it is reachable (no down_since), but nothing counts as a
+        good pass (no last_ok). The first refusal's time is kept until a pass gets through."""
+        if self.store.get("down_since"):
+            self.store.put("down_since", "")
+        if not self.store.get(REFUSED_401):
+            self.store.put(REFUSED_401, hp.iso(self.clock()))
 
     def _down(self):
         if not self.store.get("down_since"):
@@ -453,7 +466,7 @@ class Connector:
             try:
                 self.hello()
             except hp.ProtoError as e:
-                self._ok()
+                self._refused_401() if e.code == "unauthorized" else self._ok()
                 out["state"], out["error"] = self.state, e.message
                 return out
             except TransportError as e:
@@ -478,10 +491,14 @@ class Connector:
             self._down()
             out["error"] = f"hub 連不上：{e}"
         except hp.ProtoError as e:
-            self._ok()
+            if e.code != "unauthorized":
+                self._ok()
+            elif self.commit and self.commit():
+                self._ok()  # a signed-in machine the hub no longer knows: a legitimate new hello is next, it says why (a 401 there is recorded)
+                self._last_hello = None
+            else:
+                self._refused_401()  # credentials.toml: there is no new hello to explain it, this is the hub's refusal
             self._refused_as(e.code)
-            if e.code == "unauthorized" and self.commit and self.commit():
-                self._last_hello = None  # a signed-in machine the hub no longer knows: say hello again, it says why
             out["error"] = e.message
         return out
 

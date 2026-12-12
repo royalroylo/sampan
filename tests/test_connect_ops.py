@@ -57,6 +57,71 @@ class RecordsTest(unittest.TestCase):
         self.assertEqual(a.store.get("down_since", ""), "")
         self.assertTrue(a.store.get("last_ok"))
 
+    def test_a_401_to_hello_is_not_a_good_pass_and_is_dated_from_the_first_one(self):
+        hub, clock, a, _ = two_nodes()
+        a.conn.tick()
+        good = a.store.get("last_ok")
+        self.assertTrue(good)
+        clock.advance(minutes=5)
+        a.transport.refuse("hello")
+        a.conn._last_hello = None
+        a.conn.tick()
+        first = a.store.get("refused_401_since")
+        self.assertEqual(first, hp.iso(clock()))
+        self.assertEqual(a.store.get("last_ok"), good)  # not moved by a refusal of who we are
+        clock.advance(minutes=3)
+        a.conn._last_hello = None
+        a.conn.tick()
+        self.assertEqual(a.store.get("refused_401_since"), first)  # the start, not the latest
+        self.assertEqual(a.store.get("last_ok"), good)
+
+    def test_a_401_clears_down_since_the_hub_is_reachable(self):
+        hub, clock, a, _ = two_nodes()
+        a.transport.fail("hello", 1)
+        a.conn.tick()
+        self.assertTrue(a.store.get("down_since"))
+        a.transport.refuse("hello")
+        a.conn._last_hello = None
+        a.conn.tick()
+        self.assertEqual(a.store.get("down_since"), "")
+        self.assertTrue(a.store.get("refused_401_since"))
+
+    def test_a_pass_that_gets_through_clears_the_401(self):
+        hub, clock, a, _ = two_nodes()
+        a.transport.refuse("hello", n=1)
+        a.conn.tick()
+        self.assertTrue(a.store.get("refused_401_since"))
+        clock.advance(minutes=1)
+        a.conn.tick()
+        self.assertEqual(a.store.get("refused_401_since"), "")
+        self.assertEqual(a.store.get("last_ok"), hp.iso(clock()))
+
+    def test_other_refusals_still_count_as_reaching_the_hub(self):
+        hub, clock, a, _ = two_nodes()
+        a.transport.refuse("hello", "revoked", n=1)
+        a.conn.tick()
+        self.assertEqual(a.store.get("refused_401_since", ""), "")
+        self.assertTrue(a.store.get("last_ok"))
+
+    def test_a_401_after_hello_for_a_signed_in_machine_is_the_legitimate_rehello_and_writes_nothing(self):
+        hub, clock, a, _ = two_nodes()
+        a.conn.commit = lambda: "c" * 8  # signed in: the hub may have forgotten the machine
+        a.conn.tick()
+        a.transport.refuse("poll", n=1)
+        a.conn.tick()
+        self.assertEqual(a.store.get("refused_401_since", ""), "")
+        self.assertIsNone(a.conn._last_hello)  # the next pass says hello again
+
+    def test_a_401_after_hello_for_a_credentials_toml_machine_is_the_hubs_refusal(self):
+        hub, clock, a, _ = two_nodes()
+        a.conn.tick()
+        good = a.store.get("last_ok")
+        clock.advance(seconds=20)  # no new hello is due: the 401 comes on the pull
+        a.transport.refuse("poll", n=1)
+        a.conn.tick()
+        self.assertEqual(a.store.get("refused_401_since"), hp.iso(clock()))
+        self.assertEqual(a.store.get("last_ok"), good)
+
     def test_the_clock_difference_from_the_hub_is_kept_and_sent(self):
         hub, clock, a, _ = two_nodes()
         a.conn.clock = lambda: clock() + timedelta(minutes=7)  # this machine runs 7 minutes ahead

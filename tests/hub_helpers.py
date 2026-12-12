@@ -60,16 +60,24 @@ class LocalTransport:
     def __init__(self, hub, who):
         from sampan.connect import TransportError
         self.hub, self.who, self.TransportError = hub, who, TransportError
-        self.faults, self.lost, self.extra_poll, self.calls = {}, {}, [], []
+        self.faults, self.lost, self.extra_poll, self.calls, self.refusals = {}, {}, [], [], {}
 
     def fail(self, call, n=1):
         self.faults[call] = n
+
+    def refuse(self, call, code="unauthorized", n=1000):
+        """The next n calls of that kind are answered by the hub with a refusal (a ProtoError with this code), e.g. a 401."""
+        self.refusals[call] = (code, n)
 
     def lose_reply(self, call, n=1):
         self.lost[call] = n
 
     def _go(self, call, fn):
         self.calls.append(call)
+        if self.refusals.get(call, ("", 0))[1] > 0:
+            code, n = self.refusals[call]
+            self.refusals[call] = (code, n - 1)
+            raise hp.ProtoError(code)
         if self.faults.get(call, 0) > 0:
             self.faults[call] -= 1
             raise self.TransportError(f"{call}: connection refused")

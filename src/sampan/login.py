@@ -29,6 +29,7 @@ from .hubhttp import TOKEN_MARGIN, HttpTransport, check_url, request_json
 from .update import current_version
 
 IDP_FILE, LOGIN_FILE, SECRET_FILE, LOCK_FILE = "idp.toml", "login.toml", "machine.secret", "login.lock"
+KEPT_FILE = "consent-kept.toml"  # what a logout keeps of the agreement, for the same account signing in again (not a sign-in)
 SECRET_BYTES = 32
 DEFAULT_SCOPE = "openid"
 MUST_AGREE = ("hub_url", "issuer", "client_id")  # idp.toml and login.toml may not differ in these
@@ -58,6 +59,10 @@ class Ui:
 
 class LoginError(Exception):
     """Why a step cannot go on; the message is for the person (never holds a secret)."""
+
+
+class ConsentDeclined(LoginError):
+    """The person did not agree to the usage notice, or there was no terminal to ask on: signed in, but not connecting."""
 
 
 class Halt(TransportError):
@@ -111,6 +116,7 @@ def _write_private(path, data):
 
 
 def _toml(values):
+    # every value is written as a string, so a flag is "1" or None (not written): False would come back as the text "False"
     # a JSON string is a TOML basic string (control characters are refused before anything gets here)
     # json leaves U+007F as it is, and TOML does not allow it in a string: escaped here
     return "".join(f"{k} = {json.dumps(str(v), ensure_ascii=False).replace(chr(127), chr(92) + 'u007f')}\n"
@@ -390,7 +396,7 @@ def device_flow(ui, endpoints, client_id, scope, *, browser=None):
     opened = (browser if browser is not None else can_open(ui)) and _open(ui, full or page)
     if opened:
         ui.out(f"已在瀏覽器開啟 {hp.printable(full or page)}；請確認網域是你認得的，頁面上的驗證碼是 {code}")
-        ui.out("（沒有開起來的話，把上面的網址自己貼到瀏覽器。）")
+        ui.out("（如果沒有開起來，或這台沒有瀏覽器（WSL、SSH）：把網址貼到任何一台的瀏覽器；下次可加 --no-open。）")
     else:
         ui.out(f"登入網域：{hp.printable(hp.origin(page))}        ← 請確認這個網域是你認得的")
         ui.out(f"網址：  {hp.printable(page)}")
@@ -417,18 +423,65 @@ def device_flow(ui, endpoints, client_id, scope, *, browser=None):
     raise LoginError("驗證碼過期了（expired_token）：重新執行")
 
 
-def _label(answer):
-    """What the identity provider calls the account, for the person to look at (not verified, never used for anything)."""
+def _claims(answer):
+    """The unverified claims of the id token, then the access token (what this machine only shows and compares locally)."""
     for key in ("id_token", "access_token"):
         try:
             part = str(answer.get(key) or "").split(".")[1]
             claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-            for name in ("preferred_username", "email", "name"):
-                if isinstance(claims.get(name), str):
-                    return hp.printable(claims[name])[:64]
         except (ValueError, IndexError, AttributeError):
             continue
+        if isinstance(claims, dict):
+            yield claims
+
+
+def _label(answer):
+    """What the identity provider calls the account, for the person to look at (not verified, never used for anything)."""
+    for claims in _claims(answer):
+        for name in ("preferred_username", "email", "name"):
+            if isinstance(claims.get(name), str):
+                return hp.printable(claims[name])[:64]
     return ""
+
+
+def _sub(answer):
+    """The account's subject as the token says it (not verified): kept only to tell, on this machine, whether the next sign-in
+    is the same account. "" when there is none or it is not plain text."""
+    for claims in _claims(answer):
+        sub = claims.get("sub")
+        if isinstance(sub, str) and 0 < len(sub) <= 256 and hp.unsafe_char(sub) is None:
+            return sub
+    return ""
+
+
+def same_account(kept, hub_url, sub, label):
+    """Whether `kept` (login.toml or consent-kept.toml of before) is the account that signs in now: the same hub, and the
+    same subject when both have one, else the same non-empty account label. An agreement is never carried to another one
+    (the machine's verification code is computed from it)."""
+    if not kept or not kept.get("hub_url") or hp.origin(kept["hub_url"]) != hp.origin(hub_url):
+        return False
+    if kept.get("sub") and sub:
+        return kept["sub"] == sub
+    return bool(label) and kept.get("account_label") == label
+
+
+def _kept_notice(cfg, previous, hub_url, sub, label):
+    """The notice (id, agreed-at) a sign-in may start with: the one of the sign-in it replaces, or the one a logout kept, but
+    only of the same account. A kept file that is not (or is used up) is removed."""
+    kept_path = _path(cfg, KEPT_FILE)
+    try:
+        kept = _read(kept_path)
+    except LoginError:
+        kept = None
+    found = None
+    for source in (previous, kept):
+        if source and source.get("notice") and same_account(source, hub_url, sub, label):
+            found = source
+            break
+    if kept is not None or kept_path.exists():
+        with contextlib.suppress(FileNotFoundError):  # used, or of another account or hub: either way it is not kept any more
+            os.unlink(kept_path)
+    return (found["notice"], found.get("consented_at")) if found else (None, None)
 
 
 # ---------- the daemon's tokens and transport ----------
@@ -531,13 +584,12 @@ def _agree(cfg, ui, link, refusal):
     if text is None:
         raise LoginError("hub 給的使用須知含無法安全顯示的字元（或不見了）：沒有顯示、沒有送出同意，請通知管理者")
     if not ui.tty:
-        raise LoginError(f"要在互動的終端機閱讀並同意使用須知。{CONSENT_HINT}")
+        raise ConsentDeclined(f"要在互動的終端機閱讀並同意使用須知。{CONSENT_HINT}")
     ui.out("")
     for line in text.split("\n"):
         ui.out(line)
     if ui.ask("要同意請輸入：同意（I agree）> ") not in AGREE_WORDS:
-        raise LoginError(f"沒有同意，沒有送出任何東西。帳號已登入但這台機器不會連線（常駐程式停在等同意）。"
-                         f"{CONSENT_HINT}；不要用的話 sampan connect logout")
+        raise ConsentDeclined(f"沒有同意，沒有送出任何東西。這台機器不會連線。{CONSENT_HINT}；不要用的話 sampan connect logout")
     shown = hp.notice_id(text)
     answer = _hello(link, cfg, ui, consent=shown)
     # consented_at changes even when the text did not (a new version label): the daemon watches for it and carries on
@@ -545,34 +597,40 @@ def _agree(cfg, ui, link, refusal):
         current = read_login(cfg)
         if current is None:
             raise LoginError("登入剛被登出，沒有記下同意：重新 sampan connect login")
-        _write_private(_path(cfg, LOGIN_FILE), _toml({**current, "notice": shown,
+        _write_private(_path(cfg, LOGIN_FILE), _toml({**current, "notice": shown, "consent_pending": None,
                                                      "consented_at": hp.iso(ui.clock()) + f" {uuid.uuid4().hex[:8]}"}))
     return answer
 
 
 def register(cfg, ui, *, ask_notice=False):
-    """Say hello as this machine, agreeing to the notice when the hub asks, or when this sign-in never showed one (the
-    verification code covers the notice this machine showed). Prints what the person has to do next."""
+    """Say hello as this machine, agreeing to the notice when the hub asks. Prints what the person has to do next.
+    The first hello never carries an agreement: a machine the hub does not know (or a person who has not agreed to this
+    version) is answered consent-required with the notice, which leaves no audit entry; a hello that carries an agreement the
+    hub does not recognise is recorded there as a consent-mismatch."""
     link = transport(cfg, clock=ui.clock, version=ui.version)
     try:
-        answer, need = None, ask_notice
-        if not need:
-            try:
-                answer = _hello(link, cfg, ui)
-                need = not (read_login(cfg) or {}).get("notice")  # a sign-in that never showed a notice: show it now
-            except hp.ProtoError as e:
-                if e.code not in ("consent-required", "consent-mismatch"):
-                    raise
-                answer, need = _agree(cfg, ui, link, e), False
-        if need:
-            try:
-                # an agreement to no notice at all: the hub answers with the current one
-                answer = _hello(link, cfg, ui, consent="")
-                ui.out("⚠ hub 沒有給使用須知：管理者那邊的驗證碼會對不上，請告訴他")
-            except hp.ProtoError as e:
-                if e.code not in ("consent-required", "consent-mismatch"):
-                    raise
-                answer = _agree(cfg, ui, link, e)
+        try:
+            answer = _hello(link, cfg, ui)
+        except hp.ProtoError as e:
+            if e.code not in ("consent-required", "consent-mismatch"):
+                raise
+            answer = _agree(cfg, ui, link, e)
+        else:
+            if (read_login(cfg) or {}).get("notice"):
+                if ask_notice:
+                    ui.out("已經同意過目前的使用須知。")
+            elif answer.get("state") == "active":
+                ui.out("hub 已記錄你同意過目前的使用須知；這台機器不需要再同意。")
+            else:
+                # waiting for approval and no notice version kept here: the verification code covers the notice this machine
+                # showed, so the current one has to be asked for. This is the one case left that the hub records as a mismatch
+                try:
+                    answer = _hello(link, cfg, ui, consent="")
+                    ui.out("⚠ hub 沒有給使用須知：管理者那邊的驗證碼會對不上，請告訴他")
+                except hp.ProtoError as e:
+                    if e.code not in ("consent-required", "consent-mismatch"):
+                        raise
+                    answer = _agree(cfg, ui, link, e)
     except hp.ProtoError as e:
         if e.code == "machine-key-lost":
             raise LoginError(KEY_LOST_HINT) from None
@@ -619,16 +677,26 @@ def log_in(cfg, ui, *, hub=None, issuer=None, client_id=None, scope=None, yes=Fa
             raise LoginError("身分提供者沒有給 refresh token：請管理者檢查 device client 的設定")
         now = ui.clock()
         expires = _seconds(answer.get("refresh_expires_in"))
-        label = _label(answer)
+        label, sub = _label(answer), _sub(answer)
         previous = read_login(cfg) or {}
+        notice, consented_at = _kept_notice(cfg, previous, idp["hub_url"], sub, label)
         write_login(cfg, {
             "hub_url": idp["hub_url"], "issuer": idp["issuer"], "client_id": idp["client_id"], "scope": idp.get("scope"),
             "token_endpoint": endpoints["token_endpoint"], "revocation_endpoint": endpoints.get("revocation_endpoint"),
             "refresh_token": answer["refresh_token"], "login_id": uuid.uuid4().hex, "logged_in_at": hp.iso(now),
-            "refresh_expires": hp.iso(now + timedelta(seconds=int(expires))) if expires else None, "account_label": label,
-            "notice": previous.get("notice")})
+            "refresh_expires": hp.iso(now + timedelta(seconds=int(expires))) if expires else None, "account_label": label, "sub": sub or None,
+            "notice": notice, "consented_at": consented_at})
         ui.out(f"已登入為：{label or '（身分提供者沒有給名稱）'}")
-        register(cfg, ui)
+        try:
+            register(cfg, ui)
+        except ConsentDeclined:
+            with _locked(cfg):
+                current = read_login(cfg)
+                if current is not None:
+                    _write_private(_path(cfg, LOGIN_FILE), _toml({**current, "consent_pending": "1"}))
+            ui.out("⚠ 帳號已登入，但這台機器還沒同意使用須知，所以不會連線。")
+            ui.out("要連線：在互動的終端機跑 sampan connect consent；不要了：sampan connect logout")
+            return 3
         return 0
     except KeyboardInterrupt:
         ui.out("已中斷")
@@ -645,13 +713,14 @@ def consent(cfg, ui):
             raise LoginError("還沒登入：sampan connect login")
         if (why := problem(cfg)):
             raise LoginError(why)
-        if not ui.tty:
-            raise LoginError("要在互動的終端機閱讀並同意使用須知（沒有可以代為同意的旗標）")
-        register(cfg, ui, ask_notice=True)
+        register(cfg, ui, ask_notice=True)  # asks the hub first: only a notice that has to be read needs a terminal
         return 0
     except KeyboardInterrupt:
         ui.out("已中斷")
         return 130
+    except ConsentDeclined as e:
+        ui.out(f"❌ {hp.printable(e)}")
+        return 3
     except (LoginError, TransportError, ValueError) as e:
         ui.out(f"❌ {hp.printable(e)}")
         return 2
@@ -678,11 +747,14 @@ def logout(cfg, ui):
                     ui.out(f"⚠ 身分提供者沒有接受撤銷（HTTP {status}）")
             except (TransportError, ValueError):
                 ui.out("⚠ 連不上身分提供者，沒有撤銷 token（它會自己過期）")
+        if data.get("notice"):  # the agreement, for this same account signing in again (and nobody else)
+            _write_private(_path(cfg, KEPT_FILE), _toml({k: data.get(k) for k in ("hub_url", "sub", "account_label", "notice", "consented_at")}))
         with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
     from . import channel
     channel.forget_all(cfg)  # whoever signs in next joins their own sessions to channels themselves
     ui.out("✔ 已登出這台機器上的帳號。hub 上的機器登記不受影響；要停用請管理者撤銷。")
+    ui.out("⚠ 同一個人的其他機器可能也要重新登入（原因還在查，0.35 處理）。")
     return 0
 
 

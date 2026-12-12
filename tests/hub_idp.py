@@ -84,7 +84,8 @@ class FakeIdp:
         self.n += 1
         refresh = f"refresh-secret-{self.n}"
         self.refresh_tokens.add(refresh)
-        claims = base64.urlsafe_b64encode(json.dumps({"preferred_username": "alice"}).encode()).decode().rstrip("=")
+        name = self.sub.removeprefix("sub-")  # the account is whoever `sub` says: "sub-alice" is alice, "sub-bob" is bob
+        claims = base64.urlsafe_b64encode(json.dumps({"sub": self.sub, "preferred_username": name}).encode()).decode().rstrip("=")
         return {"access_token": self.access(), "refresh_token": refresh, "expires_in": 300, "refresh_expires_in": 86400,
                 "id_token": f"e30.{claims}.sig"}
 

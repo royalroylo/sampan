@@ -123,6 +123,35 @@ class ClientTest(unittest.TestCase):
         with mock.patch("sampan.hubcheck._running", return_value=True):
             self.assertTrue(any(t.startswith("hub 的憑證") for _l, t, _h in self.checks()))
 
+    def test_a_401_is_info_for_two_minutes_then_one_failing_line_with_no_last_good_line(self):
+        self.put(machine_state="active", last_ok=(NOW - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        for age, level in ((timedelta(seconds=90), "info"), (timedelta(minutes=2), "fail"), (timedelta(hours=3), "fail")):
+            self.put(refused_401_since=(NOW - age).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            rows = [(lvl, t, h) for lvl, t, h in self.checks() if "401" in t]
+            self.assertEqual([r[0] for r in rows], [level], age)
+            self.assertIn("sampan connect login", rows[0][2])
+            self.assertIn("hub 版本", rows[0][2])
+            self.assertFalse(any("上次成功連上" in t or "分鐘連不上" in t for _l, t, _h in self.checks()), age)
+
+    def test_signed_in_without_agreeing_fails_while_nothing_runs_and_says_how_to_go_on(self):
+        (self.hub / "login.toml").write_text('consent_pending = "1"\n')
+        os.chmod(self.hub / "login.toml", 0o600)
+        with mock.patch("sampan.login.logged_in", return_value=True), mock.patch("sampan.login.problem", return_value=None), \
+                mock.patch("sampan.hubcheck._running", return_value=False):
+            rows = [(lvl, t, h) for lvl, t, h in self.checks() if "還沒同意使用須知" in t]
+        self.assertEqual([(r[0], r[2]) for r in rows], [("fail", "sampan connect consent")])
+        for running in (True,):  # a daemon that runs says it itself (consent-required): no second line
+            with mock.patch("sampan.login.logged_in", return_value=True), mock.patch("sampan.login.problem", return_value=None), \
+                    mock.patch("sampan.hubcheck._running", return_value=running):
+                self.assertFalse(any("還沒同意使用須知" in t for _l, t, _h in self.checks()))
+
+    def test_unreachable_wins_over_an_old_401(self):
+        self.put(machine_state="active", refused_401_since=(NOW - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 down_since=(NOW - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        titles_ = [t for _l, t, _h in self.checks()]
+        self.assertTrue(any("連不上" in t for t in titles_))
+        self.assertFalse(any("401" in t for t in titles_))
+
     def test_the_daemon_running_or_not(self):
         lock = self.state / "connect.lock"
         self.assertTrue(any("還沒執行過" in t for t in titles(self.checks(), "info")))

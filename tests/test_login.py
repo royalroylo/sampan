@@ -219,9 +219,10 @@ class NoticeTest(Case):
     def test_only_the_exact_words_agree(self):
         for answer in ("yes", "同意 ", "i agree", ""):
             rc, ui = self.log_in(Ui([answer]))
-            self.assertEqual(rc, 2, repr(answer))
+            self.assertEqual(rc, 3, repr(answer))  # signed in, but this machine has not agreed: not an error of the sign-in
             self.assertEqual(self.hub.people(), [])
             self.assertIn("connect consent", ui.text)
+            self.assertEqual(self.read("login.toml").get("consent_pending"), "1")
         self.assertEqual(login.consent(self.cfg, Ui(["I agree"])), 0)
         self.assertEqual(len(self.hub.people()), 1)
         self.assertEqual(self.read("login.toml")["notice"], self.hub.current_notice()["notice_id"])
@@ -229,8 +230,9 @@ class NoticeTest(Case):
     def test_needs_a_terminal(self):
         self.configure()
         ui = Ui(tty=False)
-        self.assertEqual(login.log_in(self.cfg, ui), 2)
+        self.assertEqual(login.log_in(self.cfg, ui), 3)
         self.assertEqual((self.hub.people(), ui.asked), ([], []))
+        self.assertIn("互動的終端機", ui.text)
 
     def test_a_notice_that_a_terminal_would_change_is_not_shown(self):
         for bad in ("a\x1b[2Jb", "a\\b", "a\tb", "x" * 9000):
@@ -497,8 +499,14 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertTrue(self.source()())
         self.assertNotEqual(self.read("login.toml")["refresh_token"], old)
 
+    def new_version(self, label="v2"):
+        path = Path(tempfile.mkdtemp()) / f"{label}.txt"
+        path.write_text(f"{label} words\n")
+        self.hub.set_notice(str(path), label)
+
     def test_ctrl_c_at_the_consent_prompt_records_nothing(self):
         self.log_in()
+        self.new_version()  # a notice that has to be read: only then is there a prompt
         ui = Ui()
         ui.ask = mock.Mock(side_effect=KeyboardInterrupt)
         before = self.read("login.toml")
@@ -593,10 +601,12 @@ class DaemonTest(NoticeTest.__bases__[0]):
 
     def test_declining_the_notice_says_the_sign_in_stays_and_what_to_do(self):
         login.logout(self.cfg, Ui())
+        self.new_version()  # what the logout kept is of the old version: the notice has to be read again
         rc, ui = self.log_in(Ui(["no"]))
-        self.assertEqual(rc, 2)
+        self.assertEqual(rc, 3)
         self.assertTrue((self.dir / "login.toml").exists())
         self.assertIn("已登入", ui.text)
+        self.assertIn("connect consent", ui.text)
         self.assertIn("connect logout", ui.text)
 
 

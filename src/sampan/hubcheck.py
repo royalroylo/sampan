@@ -20,6 +20,7 @@ from .connect import file_problem
 
 DOWN_WARN = timedelta(minutes=10)  # "the hub has been out of reach for N minutes": a warning from here
 DOWN_FAIL = timedelta(minutes=60)  # and an error from here
+REFUSED_FAIL = timedelta(minutes=2)  # the hub answers 401 for this long (two hellos): an error; shorter is a hub restarting
 SKEW_WARN = hp.SKEW_WARN
 SKEW_FAIL = hp.SKEW_REJECT
 STUCK_AFTER = timedelta(hours=1)  # an envelope still waiting after this long
@@ -192,6 +193,13 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
     # --- what the hub said
     state = _read_state(state_dir)
     machine_state = state.get("machine_state")
+    if signed_in and running is not True and machine_state != "consent-required":
+        try:
+            declined = bool((login.read_login(cfg) or {}).get("consent_pending"))
+        except login.LoginError:
+            declined = False
+        if declined:  # signed in, but the notice was not agreed to: nothing is running to say so
+            out.append(("fail", "帳號已登入，但這台還沒同意使用須知", "sampan connect consent"))
     if machine_state == "person-pending":
         out.append(("warn", "帳號還在等管理者核准", _code_hint(cfg)))
     elif machine_state == "consent-required":
@@ -221,6 +229,11 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
         level = "fail" if now - down >= DOWN_FAIL else "warn" if now - down >= DOWN_WARN else "info"
         out.append((level, f"hub 已 {minutes} 分鐘連不上",
                     "訊息會留在待送（outbox）重試；先看網路、Tunnel／代理與 hub 主機（docs/hub.md 的「掛掉了怎麼辦」）"))
+    elif (refused := hp.parse_time(state.get("refused_401_since")) if state.get("refused_401_since") else None) is not None:
+        # one line for both: the hub is reached, but it does not take this machine (last_ok stopped moving, so no "last good" line)
+        level = "fail" if now - refused >= REFUSED_FAIL else "info"
+        out.append((level, f"hub 拒絕這台的身分（401），從 {refused.astimezone().strftime('%H:%M')} 起",
+                    "sampan connect login；若剛升級 hub，請管理者確認 hub 版本支援登入"))
     elif last_ok is not None:
         out.append(("ok", f"上次成功連上 hub：{hp.iso(last_ok)}", ""))
     elif machine_state is None and not out_has_fail(out):
