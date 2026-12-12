@@ -72,7 +72,45 @@ self_test() {
     audit=$(hub_admin audit)
     expect_in "稽核有同意記錄" "$audit" "consent-accepted"
     expect_in "稽核有撤銷人" "$audit" "person-revoked"
+    real_client
     finish
+}
+
+real_client() {  # the real `sampan connect login` on a terminal, against the same hub (a checkout's tests/hub_idp.FakeIdp)
+    step "真的 client：不同意使用須知（exit 3）、之後同意並核准、稽核沒有 consent-mismatch"
+    if ! "$PY" -P -s "$DRILL_DIR/fakeidp.py" --check 2>/dev/null; then
+        say "  （略過：找不到 tests/hub_idp，只有 checkout 才有）"; return
+    fi
+    "$PY" -P -s "$DRILL_DIR/fakeidp.py" "$tmp/fakeidp.ports" sub-carol & pids="$pids $!"; idp2=$!
+    wait_for 60 "假的身分提供者" "$idp2" test -s "$tmp/fakeidp.ports" || { bad "身分提供者沒有起來"; return; }
+    carol_port=$(sed -n 's/^sub-carol //p' "$tmp/fakeidp.ports")
+    mkdir -p "$tmp/carol/hub" "$tmp/carol/state"; chmod 700 "$tmp/carol" "$tmp/carol/hub" "$tmp/carol/state"
+    printf 'version = 1\n\n[profiles.drill]\nconfig_dir = "%s/carol/claude"\ndefault = true\n\n[codex]\nenabled = false\n\n[mcp]\nconfirm = false\n' \
+        "$tmp" > "$tmp/carol/config.toml"
+    mach carol "$SAMPAN" machine --name carol-laptop >/dev/null
+    carol_login() {  # carol_login <what to type at the notice>; each login waits for the provider's 5 s poll
+        mach carol "$PY" -P -s "$DRILL_DIR/ptyrun.py" "$tmp/carol/login.log" --on 'y/N' y --on 'I agree）>' "$1" -- \
+            "$SAMPAN" connect login --hub "http://127.0.0.1:$hub_port" --issuer "http://127.0.0.1:$carol_port" \
+            --client-id sampan-device --no-open
+    }
+    carol_login no; rc=$?
+    [ "$rc" = 3 ] && ok "不同意：exit 3" || { bad "不同意應該是 exit 3，實際 $rc"; tail -n 12 "$tmp/carol/login.log" >&2; }
+    expect_in "不同意：登入留著、說明下一步" "$(cat "$tmp/carol/login.log")" "sampan connect consent"
+    mismatch=$(hub_admin audit --event consent-mismatch)
+    [ -z "$mismatch" ] && ok "不同意後稽核沒有 consent-mismatch" || bad "不同意後稽核有 consent-mismatch"
+    carol_login 同意; rc=$?
+    [ "$rc" = 0 ] && ok "之後同意：登入完成" || bad "之後同意應該是 exit 0，實際 $rc"
+    set -- $(hub_admin people --json | "$PY" -I -c 'import json,sys; p=[x for x in json.load(sys.stdin) if x["state"]=="pending"][0]; print("#%d %s"%(p["ref"],p["pcode"]))')
+    pref=$1; pcode=$2
+    mref=$(hub_admin machines --json | "$PY" -I -c 'import json,sys; print("#%d"%[m["ref"] for m in json.load(sys.stdin) if m["name"]=="carol-laptop"][0])')
+    mcode=$(grep -oE '[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}' "$tmp/carol/login.log" | tail -n 1)
+    hub_admin people approve "$pref" --code "$pcode" --handle carol --and-first-machine "$mref" --machine-code "$mcode" >/dev/null \
+        && ok "管理者核准 carol 和她的機器" || bad "核准失敗"
+    expect_in "核准後機器是 active" "$(hub_admin machines)" "carol-laptop　active"
+    out=$(mach carol "$SAMPAN" connect consent 2>&1)
+    expect_in "核准後 connect consent：已經同意過，不再送" "$out" "已經同意過"
+    mismatch=$(hub_admin audit --event consent-mismatch)
+    [ -z "$mismatch" ] && ok "整段下來稽核沒有 consent-mismatch" || bad "稽核有 consent-mismatch"
 }
 
 case "${1:-}" in

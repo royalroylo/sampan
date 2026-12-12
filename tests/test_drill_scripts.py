@@ -51,7 +51,7 @@ class DrillTest(unittest.TestCase):
         self.check("rotate.sh", ["desktop 丟掉它：unknown-kid", "退役後 laptop → desktop 仍通", "兩台都只剩 k2"])
 
     def test_the_person_drill_passes_and_leaves_nothing_behind(self):
-        self.check("person.sh", ["alice 看不到 bob", "bob 不受影響"])
+        self.check("person.sh", ["alice 看不到 bob", "bob 不受影響", "不同意：exit 3", "核准後機器是 active", "整段下來稽核沒有 consent-mismatch"])
 
     def test_both_drills_also_pass_with_the_hub_on_a_unix_socket(self):
         for name in ("revoke.sh", "rotate.sh"):
