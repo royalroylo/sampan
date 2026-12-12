@@ -222,3 +222,38 @@ def edit(state_dir, fn, *, wait=TREE_LOCK_WAIT_S):
         except OSError as e:
             raise TreeError(f"tree.json 寫不進去（{e}），沒有改") from e
     return tree
+
+
+class View:
+    """What the displays (list_sessions, status, the info card) show of the tree. Only for a config with a [tree] section: view() is None otherwise, and
+    then nothing about owners or parents is shown at all (a tree.json that new_session wrote does not change what a machine shows). Reads only.
+    A tree.json that cannot be read shows as empty plus `error`."""
+
+    def __init__(self, cfg, rows):
+        self.cfg = cfg
+        self.by_id = {r.id: r for r in rows if r.id}
+        self.error = ""
+        try:
+            self.tree = load(cfg.state_dir)
+        except TreeError as e:
+            self.tree, self.error = Tree(), str(e)
+
+    def owner(self, id_):
+        """(owner, source) of the registry row with this id, ("", "") when there is none."""
+        row = self.by_id.get(id_)
+        return effective_owner(self.cfg, self.tree, row) if row is not None else ("", "")
+
+    def parent(self, id_):
+        """(name, id) of the parent; the name is "" when the parent is not in the registry."""
+        pid = self.tree.get(id_).parent
+        row = self.by_id.get(pid)
+        return (row.tmux if row is not None else ""), pid
+
+    def root_name(self):
+        row = self.by_id.get(self.cfg.tree.root)
+        return row.tmux if row is not None else ""
+
+
+def view(cfg, rows):
+    """A View when the config has a [tree] section, else None."""
+    return View(cfg, rows) if cfg.tree.explicit else None

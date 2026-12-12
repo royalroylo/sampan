@@ -254,16 +254,18 @@ def cmd_status(cfg, run, out):
         out(f"⚠ {warning}")
     with_model = any(r.model for r in rows)  # the column only shows once somebody uses it: old output stays as it was
     with_registry = any(r.registry == "retired" for r in rows)  # likewise: no retired row, no 登記 column
-    widths = [38, 6, 12] + ([18] if with_model else []) + [8, 8] + ([10] if with_registry else []) + [16, 7, 11]
+    view = _tree_view(cfg, out)  # only with a [tree] section: one more column, and the footer says where each owner comes from
+    widths = [38, 6, 12] + ([18] if with_model else []) + ([16] if view else []) + [8, 8] + ([10] if with_registry else []) + [16, 7, 11]
 
     def line(*cells):
         return " ".join(ljust(c, w) for c, w in zip(cells, widths)) + " " + cells[-1]
 
-    out(line("名稱", "agent", "profile", *(["模型"] if with_model else []), "id", "對話",
+    out(line("名稱", "agent", "profile", *(["模型"] if with_model else []), *(["owner／上級"] if view else []), "id", "對話",
              *(["登記"] if with_registry else []), "狀態", "活動", "最後活動", "context"))
     for r in rows:
         reg = ("retired ⚠" if r.live == "running" else "retired") if r.registry == "retired" else (r.registry or "-")
-        out(line(r.name, r.agent, r.profile, *([r.model or "-"] if with_model else []), r.id[:8] or "-", r.sid[:8],
+        out(line(r.name, r.agent, r.profile, *([r.model or "-"] if with_model else []),
+                 *([f"{view.owner(r.id)[0] or '-'}／{view.parent(r.id)[0] or '-'}"] if view else []), r.id[:8] or "-", r.sid[:8],
                  *([reg] if with_registry else []),
                  r.run_display if with_registry else r.display, r.agent_status, _fmt_time(r.last),
                  _fmt_tokens(r.tokens, r.context_window)))
@@ -272,6 +274,21 @@ def cmd_status(cfg, run, out):
             out(f"⚠ retired 但還在執行：{r.name}（sampan stop {r.name} 下線；sampan activate {r.name} 還原）")
     _footer(cfg, run, out)
     return 1 if warning else 0
+
+
+def _tree_view(cfg, out):
+    """tree.View for a config with a [tree] section (None without one: status then prints what it always printed). A tree.json that cannot be read is said."""
+    if not getattr(getattr(cfg, "tree", None), "explicit", False):  # (a test passes no config at all)
+        return None
+    from . import tree
+    try:
+        rows = load_rows(cfg.registry_path, codex_profile=cfg.codex.profile)
+    except RegistryError:
+        rows = []
+    view = tree.view(cfg, rows)
+    if view.error:
+        out(f"⚠ 讀不到上下級設定：{view.error}")
+    return view
 
 
 def _footer(cfg, run, out):
@@ -284,3 +301,5 @@ def _footer(cfg, run, out):
         return
     if rep.show:
         out(rep.footer())
+        if rep.tree_marks and any(rep.by_owner):
+            out(limits.TREE_OWNER_NOTE)

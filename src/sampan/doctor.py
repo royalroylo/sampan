@@ -376,6 +376,123 @@ def _limits(cfg, run):
     return [Check(level, title, detail) for level, title, detail in limits.doctor_lines(cfg, run)]
 
 
+TRAIL_WINDOW = timedelta(minutes=5)  # a tree.json setting and the ok line in actions.log for it are written within this of each other
+_TREE_LINE = re.compile(r"^(\S+) \[tree\] tree (?:parent|owner|new_session) \S*?#([0-9a-f]{8})\b.* 結果=ok(?: |$)")
+
+
+def _tree_trail(cfg):
+    """(oldest time in the action log or None, [(time, short id)] of its ok `tree …` lines): actions.log and its one older copy."""
+    oldest, found = None, []
+    for path in (actionlog.log_path(cfg).with_name(actionlog.LOG_NAME + ".1"), actionlog.log_path(cfg)):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            when = parse_iso(line.split(" ", 1)[0])  # an aware datetime in both spellings (+08:00 and +00:00): never compared as text
+            if when is None:
+                continue
+            oldest = when if oldest is None or when < oldest else oldest
+            m = _TREE_LINE.match(line)
+            if m:
+                found.append((when, m.group(2)))
+    return oldest, found
+
+
+def _tree(cfg):
+    """[tree], tree.json and the notify tables: nothing at all without a [tree] section and without a tree.json (then only a wrong [notify.*] is said).
+    With only a tree.json (new_session wrote it) it speaks only when something is wrong; with a section it also gives one info line. Reads only."""
+    from . import tree as tree_mod
+    t = cfg.tree
+    out = []
+    for n in cfg.notify.values():
+        for p in n.problems:
+            out.append(Check("fail", p, "sampan notify test 不會用這個設定；改好 config.toml"))
+    has_file = (cfg.state_dir / tree_mod.FILE).exists()
+    if not t.explicit and not has_file:
+        return out
+    try:
+        rows = load_rows(cfg.registry_path, codex_profile=cfg.codex.profile)
+    except RegistryError:
+        rows = []  # the registry is reported elsewhere; what needs it is skipped
+    by_id = {r.id: r for r in rows if r.id}
+
+    def name(i):
+        return by_id[i].tmux if i in by_id else i[:8]
+    try:
+        tr = tree_mod.load(cfg.state_dir)
+    except tree_mod.TreeError as e:
+        return out + [Check("fail", str(e), "上下級設定讀不出：list／status 會當成沒有設定；改之前請先備份")]
+    if t.explicit:
+        n = sum(1 for e in tr.entries.values() if not e.is_empty())
+        out.append(Check("info", f"上下級：mode {t.mode}" + (f"，owner {t.owner}" if t.owner else "") + (f"，root {name(t.root)}" if t.root else "")
+                         + f"，{n} 個 session 有設定（這版只有欄位與顯示）"))
+        out += [Check("warn", p, "改 config.toml；這個鍵這版還沒有作用，用了預設值") for p in t.problems]
+        if t.enabled:
+            out.append(Check("info", "[tree] enabled = true：這版沒有總開關功能，不會有任何作用"))
+    if t.explicit and t.root:
+        root = by_id.get(t.root)
+        if rows and root is None:
+            out.append(Check("fail", f"[tree] root 指的 id（{t.root[:8]}）登記表裡沒有", "sampan tree root <session> 看要寫什麼"))
+        elif root is not None and root.state == "retired":
+            out.append(Check("fail", f"[tree] root {root.tmux} 已是 retired", "換一個 root，或 sampan activate"))
+        elif root is not None and tr.get(t.root).parent:
+            out.append(Check("fail", f"[tree] root {root.tmux} 有上級（{name(tr.get(t.root).parent)}），root 不能有上級",
+                             f"sampan tree parent {root.tmux} --none"))
+    looped = sorted(i for i in tr.entries if i in tr.parent_chain(i))
+    if looped:
+        out.append(Check("fail", "上下級設定有循環：" + "、".join(name(i) for i in looped), "改掉其中一個的上級：sampan tree parent <session> --none"))
+    gone = sorted(i for i, e in tr.entries.items() if not e.is_empty() and i not in by_id) if rows else []
+    if gone:
+        out.append(Check("warn", "tree.json 有登記表裡沒有的 session：" + "、".join(i[:8] for i in gone),
+                         "session 已被 forget 或改過 id；這版不會自動清，要清就手動編輯 tree.json（先備份）"))
+    dangling = sorted({e.parent for e in tr.entries.values() if e.parent and e.parent not in by_id}) if rows else []
+    if dangling:
+        out.append(Check("warn", "有上級指向登記表裡沒有的 session：" + "、".join(i[:8] for i in dangling),
+                         "sampan tree parent <session> --none 清掉，或換一個上級"))
+    if t.explicit and t.root and t.root in by_id and not looped:
+        lost = sorted(name(i) for i, e in tr.entries.items() if e.parent and i in by_id and (tr.parent_chain(i) or [""])[-1] != t.root)
+        if lost:
+            out.append(Check("warn", "上級鏈走不到 root：" + "、".join(lost), "sampan tree parent <session> <上級> 接上去"))
+    differ = sorted(f"{name(i)}（{e.owner}，profile 是 {cfg.limits.owner_of(by_id[i].profile)}）" for i, e in tr.entries.items()
+                    if e.owner and i in by_id and cfg.limits.owner_of(by_id[i].profile) not in ("", e.owner))
+    if differ:
+        out.append(Check("warn", "明確 owner 和 profile 推出的不同：" + "、".join(differ),
+                         "明確 owner 這版只用於顯示，上限仍用 profile 的 owner（[limits.owners]）"))
+    if t.explicit and t.mode == "single" and len(cfg.limits.owners) >= 2:
+        out.append(Check("warn", f"[tree] mode 是 single，但 [limits.owners] 有 {len(cfg.limits.owners)} 個 owner：單人模式下全部算同一個 owner",
+                         "是兩個人共用的機器就設 mode = \"multi\""))
+    if t.explicit and t.mode == "multi":
+        empty = sorted(r.tmux for r in rows if r.id and r.state != "retired" and not tree_mod.effective_owner(cfg, tr, r)[0])
+        if empty:
+            out.append(Check("warn", "multi 模式下這些 session 沒有 owner：" + "、".join(empty), "先設 [limits.owners] 或 [tree] owner"))
+    out += _tree_trail_checks(cfg, tr, by_id, name)
+    return out
+
+
+def _tree_trail_checks(cfg, tr, by_id, name):
+    """A setting in tree.json that no ok line in actions.log accounts for was probably edited by hand. It catches a change made the usual way
+    (spec 3.6), not a forged one: the log can be written by anybody with the same account."""
+    marked = {i: parse_iso(e.set_at) for i, e in tr.entries.items() if e.set_at and e.set_by and not e.is_empty()}
+    marked = {i: w for i, w in marked.items() if w is not None}
+    if not marked:
+        return []
+    oldest, found = _tree_trail(cfg)
+    if oldest is None:
+        return [Check("info", "沒有操作紀錄可以比對 tree.json 的設定", "actions.log 不存在或讀不到")]
+    unmatched = sorted(i for i, w in marked.items()
+                       if not any(short == i[:8] and abs(when - w) <= TRAIL_WINDOW for when, short in found))
+    stale = [i for i in unmatched if marked[i] < oldest - TRAIL_WINDOW]  # older than anything the log still holds: rotated away, not missing
+    out = []
+    if stale:
+        out.append(Check("info", "操作紀錄已輪替，無法比對這些設定：" + "、".join(name(i) for i in stale), "actions.log 只留最近的一段"))
+    bad = [name(i) for i in unmatched if i not in stale]
+    if bad:
+        out.append(Check("warn", "tree.json 的這項設定沒有對應的操作紀錄（可能被直接改過檔）：" + "、".join(bad),
+                         "只抓得到照正常路徑改錯的；actions.log 裡要有同一個 session、結果=ok、前後 5 分鐘內的 tree 行"))
+    return out
+
+
 def _lifecycle(cfg, run, rows_fn):
     """Sessions in a state nobody should leave them in: retired but still running (`retire --no-stop`, an older sampan, or
     started by hand), and active ones that are stopped on a profile that cannot start them (disabled, or gone from the
@@ -786,6 +903,7 @@ def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, whi
             + _profile_mismatch(cfg, run, rows_fn)
             + _lifecycle(cfg, run, rows_fn)
             + _limits(cfg, run)
+            + _tree(cfg)
             + _dispatch_store(cfg, run, now, rows_fn, alive, start_of)
             + _transcript_retention(cfg)
             + _hub(cfg, run, now, platform, sampan_path)

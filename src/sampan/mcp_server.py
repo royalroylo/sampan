@@ -34,6 +34,7 @@ from . import (
     send,
     send_restore,
     session_run,
+    tree,
     treecmd,
 )
 from . import hubproto as hp
@@ -636,6 +637,9 @@ class Server:
         except folders.FoldersError as e:
             where = {}
             warnings.append(f"讀不到資料夾設定，folder 全部當成最上層：{e}")
+        view = tree.view(self.cfg, reg.values())  # None without a [tree] section: the answer is then the one it always was
+        if view is not None and view.error:
+            warnings.append(f"讀不到上下級設定：{view.error}")
         mach = machine.load_or_create(self.cfg.path)
         out = {"machine": {"id": mach.id, "name": mach.name},
                "sessions": [{"name": r.name, "id": r.id, "machine": mach.id, "agent": r.agent, "profile": r.profile, "cwd": reg[r.name].cwd if r.name in reg else "",
@@ -643,6 +647,12 @@ class Server:
                              "state": r.state.value, "registry": r.registry, "live": r.live, "activity": r.agent_status,
                              "last": r.last.astimezone(timezone.utc).isoformat(timespec="seconds") if r.last else None}
                             for r in rows]}
+        if view is not None:
+            for entry, r in zip(out["sessions"], rows):
+                owner, source = view.owner(r.id)
+                parent, parent_id = view.parent(r.id)
+                entry.update(owner=owner, owner_from=source, parent=parent, parent_id=parent_id)
+            out["tree"] = {"mode": self.cfg.tree.mode, "root": view.root_name(), "enabled": False}  # enabled: there is no switch in this version
         try:
             out["limits"] = limits.report(self.cfg, self.run).as_json()
         except Exception as e:  # noqa: BLE001  the count and the memory are extra: the list stands without them

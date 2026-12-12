@@ -1,5 +1,5 @@
 """Info card: per-row data (gather_cards), card contents (card_lines, restore_card, adopt_card, preview_header) and the style decisions. Pure data, never touches curses."""
-from .. import claude_state, codex_state
+from .. import claude_state, codex_state, tree
 from .. import folders as F
 from ..adopt import GUESSED, _ago, _short
 from ..registry import RegistryError, load_rows
@@ -117,6 +117,7 @@ def gather_cards(cfg, run, rows):
     panes = Tmux(run).panes() or []  # unreadable: treated as no panes, the info card merely lacks the tmux line; state and keys are handled by status_rows' "cannot tell" ("無法判斷")
     r = run([*TMUX, "list-windows", "-a", "-F", "#{session_name}"])
     windows = r.stdout.split("\n") if r.returncode == 0 else []
+    view = tree.view(cfg, reg.values())  # a config with a [tree] section only: then the card says owner and parent
     cards = {}
     for row in rows:
         name = row.name
@@ -124,6 +125,9 @@ def gather_cards(cfg, run, rows):
         cwd = reg[name].cwd if name in reg else (mine[0].path if mine else "")
         cards[name] = {"cwd": cwd, "windows": windows.count(name), "panes": len(mine),
                        "quote": _quote_of(cfg, row.agent, row.profile, row.sid)}
+        if view is not None and name in reg:
+            owner, source = view.owner(reg[name].id)
+            cards[name]["tree"] = {"owner": owner, "owner_from": source, "parent": view.parent(reg[name].id)[0]}
     return cards
 
 
@@ -181,6 +185,10 @@ def card_lines(cfg, row, info, now):
         lines.append(_label("模型", row.model))
     if info.get("cwd"):
         lines.append(_label("目錄", _short(cfg, info["cwd"])))
+    if info.get("tree"):
+        t = info["tree"]
+        lines.append(_label("負責人", f"{t['owner']}（{t['owner_from']}）" if t["owner"] else "-"))
+        lines.append(_label("上級", t["parent"] or "-"))
     if row.sid:
         lines.append(_label("對話", row.sid[:8]))
     if row.last:

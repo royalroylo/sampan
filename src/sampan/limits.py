@@ -542,6 +542,9 @@ def let_go(cfg, names):
 
 # --- what the other interfaces show ----------------------------------------------------------------------------------
 
+TREE_OWNER_NOTE = "owner 以 profile 推出（[limits.owners]）計入上限；tree 的明確 owner 只用於顯示"
+
+
 @dataclass
 class Report:
     running: int
@@ -557,6 +560,7 @@ class Report:
     show: bool  # False only when there is neither a count limit nor a pressure guard: `status` prints nothing then
     explicit: bool
     count: Count | None = None
+    tree_marks: bool = False  # the config has a [tree] section: each owner is shown with where it comes from (the count always uses the profile's owner)
 
     @property
     def total(self):
@@ -582,6 +586,11 @@ class Report:
                           "load5": sn.load5, "cores": sn.cores, "at": sn.at},
         }
 
+    def _owner_text(self, owner, n):
+        if not owner:
+            return f"其他 {n}"
+        return f"{owner} {n}（profile）" if self.tree_marks else f"{owner} {n}"
+
     def footer(self):
         """The one line `status` ends with."""
         sn = self.snap
@@ -593,7 +602,7 @@ class Report:
             head = f"執行中 {self.number()}／上限 {self.limit}{tail}"
         parts = [head]
         if len([o for o in self.by_owner if o]) > 0:
-            parts.append("／".join(f"{o or '其他'} {n}" for o, n in sorted(self.by_owner.items())))
+            parts.append("／".join(self._owner_text(o, n) for o, n in sorted(self.by_owner.items())))
         parts.append(f"tmux 外 {self.outside}")
         mem = {"green": "綠", "yellow": "黃", "red": "紅", "unknown": "?"}[self.memory]
         detail = []
@@ -631,7 +640,7 @@ def report(cfg, run, *, procs=None, panes=None, rows=None, snap=None, now=None, 
     show = not (lim.max_sessions == 0 and not lim.pressure_guard)
     starting = cnt.total - running.total
     return Report(running.total, starting, maxn, over, lim.count_mode, cnt.by_owner, cnt.outside, cl.memory, cl, snap,
-                  show, lim.explicit, cnt)
+                  show, lim.explicit, cnt, cfg.tree.explicit)
 
 
 def doctor_lines(cfg, run):
@@ -674,7 +683,9 @@ def cmd_limits(cfg, run, out, *, calibrate=False):
                if lim.max_sessions == "auto" and sn.ram else f"{lim.max_sessions}")
         out(f"數量上限：{r.limit}（{how}）；超過時：{'擋' if lim.count_mode == 'block' else '只警告'}")
     out(f"執行中 {r.number()}（tmux 外 {r.outside}）"
-        + ("；" + "、".join(f"{o or '其他'} {n}" for o, n in sorted(r.by_owner.items())) if r.by_owner else ""))
+        + ("；" + "、".join(r._owner_text(o, n) for o, n in sorted(r.by_owner.items())) if r.by_owner else ""))
+    if r.tree_marks and any(r.by_owner):
+        out(TREE_OWNER_NOTE)
     if lim.owners:
         out("擁有者：" + "；".join(f"{n}＝{'、'.join(p)}" for n, p in lim.owners) + f"；紅燈時每人保底 {lim.reserve_per_owner}")
     else:
