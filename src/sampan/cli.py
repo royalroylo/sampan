@@ -235,6 +235,10 @@ def build_parser():
     tr.add_argument("args", nargs="*", help=argparse.SUPPRESS)
     tr.add_argument("--none", action="store_true", help="parent：清掉上級")
     tr.add_argument("--json", action="store_true", help="show：給機器讀的 JSON")
+    nt = sub.add_parser("notify", usage="sampan notify test <owner> | list",
+                        help="通知設定：test 送一個確認碼、要你在終端機輸入才算通過（只有你自己在一般終端機能跑）；list 看各 owner 的 [notify] 指令與最後通過時間")
+    nt.add_argument("action", choices=["test", "list"])
+    nt.add_argument("args", nargs="*", help=argparse.SUPPRESS)
     mc = sub.add_parser("mcp", help="MCP server：讓 agent 用工具傳訊息給其他 session").add_subparsers(dest="action", required=True)
     mc.add_parser("serve", help="stdio MCP server（由 Claude Code／Codex 啟動，不是給人直接跑的）")
     for verb, help_ in (("install", "把 sampan MCP 裝進各啟用的 Claude profile 與 Codex"), ("uninstall", "從各 profile 與 Codex 移除 sampan MCP")):
@@ -1091,6 +1095,9 @@ def _dispatch(cfg, args):
     if cmd == "tree":
         from .treecmd import cmd_tree
         return cmd_tree(cfg, run, out, args.action, list(args.args), none=args.none, as_json=args.json, ask=input)
+    if cmd == "notify":
+        from .notify import cmd_notify
+        return cmd_notify(cfg, run, out, args.action, list(args.args))
     if cmd == "folder":
         from .folder_cmd import cmd_folder
         return cmd_folder(cfg, out, args.action, list(args.args), merge=args.merge)

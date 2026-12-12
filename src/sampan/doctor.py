@@ -470,6 +470,31 @@ def _tree(cfg):
     return out
 
 
+def _notify(cfg, now):
+    """One line per [notify.<owner>] that is well formed: command[0] exists and can run (fail), when `notify test` last passed (info; warn when it is
+    over 7 days, or the argv changed since). A wrong shape is said by _tree. Reads only."""
+    from . import notify as notify_mod
+    out = []
+    passes = notify_mod.load(cfg.state_dir) if cfg.notify else {}
+    for owner, n in sorted(cfg.notify.items()):
+        if n.problems or not n.command:
+            continue
+        head = n.command[0]
+        if not (os.path.isfile(head) and os.access(head, os.X_OK)):
+            out.append(Check("fail", f"[notify.{owner}] 的指令 {head} 不存在或不能執行", "改 config.toml 的 command，或把腳本放回去、chmod +x"))
+            continue
+        rec = passes.get(owner)
+        if not rec:
+            out.append(Check("info", f"[notify.{owner}] 還沒有通過 notify test", f"sampan notify test {owner}"))
+        elif not notify_mod.is_current(rec, n):
+            out.append(Check("warn", f"[notify.{owner}] 的指令改過，之前的 notify test 通過不算（最後通過 {notify_mod.when(rec)}）", f"sampan notify test {owner}"))
+        elif notify_mod.stale(rec, now):
+            out.append(Check("warn", f"[notify.{owner}] 最後通過 notify test 是 {notify_mod.when(rec)}，超過 {notify_mod.STALE_DAYS} 天", f"sampan notify test {owner}"))
+        else:
+            out.append(Check("info", f"[notify.{owner}] 最後通過 notify test：{notify_mod.when(rec)}"))
+    return out
+
+
 def _tree_trail_checks(cfg, tr, by_id, name):
     """A setting in tree.json that no ok line in actions.log accounts for was probably edited by hand. It catches a change made the usual way
     (spec 3.6), not a forged one: the log can be written by anybody with the same account."""
@@ -904,6 +929,7 @@ def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, whi
             + _lifecycle(cfg, run, rows_fn)
             + _limits(cfg, run)
             + _tree(cfg)
+            + _notify(cfg, now)
             + _dispatch_store(cfg, run, now, rows_fn, alive, start_of)
             + _transcript_retention(cfg)
             + _hub(cfg, run, now, platform, sampan_path)
