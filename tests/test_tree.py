@@ -324,7 +324,7 @@ class PureTest(TreeBase):
 
 class CallSiteTest(unittest.TestCase):
     # The writers of tree.json (plan 0.36, spec 3.1). Update this set, and the spec's list of writers, when one is added.
-    EXPECTED = set()  # stage 1: nobody in src calls tree.edit yet
+    EXPECTED = {"treecmd.py"}  # `tree parent|owner` and the parent new_session records are both written by treecmd (new_session calls treecmd.record_new_session)
 
     def test_only_the_known_writers_call_edit(self):
         found = set()

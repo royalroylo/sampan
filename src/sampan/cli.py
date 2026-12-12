@@ -229,6 +229,12 @@ def build_parser():
     fd.add_argument("action", choices=["list", "add", "rename", "rm", "move"])
     fd.add_argument("args", nargs="*", help=argparse.SUPPRESS)
     fd.add_argument("--merge", action="store_true", help="同名的資料夾已存在時合併進去")
+    tr = sub.add_parser("tree", usage="sampan tree show [session] [--json] | parent <session> <parent|--none> | owner <session> <owner> | root [session]",
+                        help="上下級：show 看、parent 設上級、owner 設負責人、root 看 [tree] root（只有你自己在一般終端機能改；這版只有欄位與顯示，沒有總開關）")
+    tr.add_argument("action", choices=["show", "parent", "owner", "root"])
+    tr.add_argument("args", nargs="*", help=argparse.SUPPRESS)
+    tr.add_argument("--none", action="store_true", help="parent：清掉上級")
+    tr.add_argument("--json", action="store_true", help="show：給機器讀的 JSON")
     mc = sub.add_parser("mcp", help="MCP server：讓 agent 用工具傳訊息給其他 session").add_subparsers(dest="action", required=True)
     mc.add_parser("serve", help="stdio MCP server（由 Claude Code／Codex 啟動，不是給人直接跑的）")
     for verb, help_ in (("install", "把 sampan MCP 裝進各啟用的 Claude profile 與 Codex"), ("uninstall", "從各 profile 與 Codex 移除 sampan MCP")):
@@ -1082,6 +1088,9 @@ def _dispatch(cfg, args):
                 return cmd_resend(cfg, run, out, args.id)
             return cmd_cancel(cfg, out, args.id)
         return cmd_dispatches(cfg, out, all_=args.all, by_target=args.by_target)
+    if cmd == "tree":
+        from .treecmd import cmd_tree
+        return cmd_tree(cfg, run, out, args.action, list(args.args), none=args.none, as_json=args.json, ask=input)
     if cmd == "folder":
         from .folder_cmd import cmd_folder
         return cmd_folder(cfg, out, args.action, list(args.args), merge=args.merge)

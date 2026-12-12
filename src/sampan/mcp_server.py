@@ -34,6 +34,7 @@ from . import (
     send,
     send_restore,
     session_run,
+    treecmd,
 )
 from . import hubproto as hp
 from .procs import list_procs
@@ -257,6 +258,14 @@ def _log(msg):
 
 class ToolError(Exception):
     """A refusal returned to the agent as an isError tool result (not a JSON-RPC error)."""
+
+
+TREE_FAILED = "上級關係沒記下來："
+
+
+def _with_tree(err, unrecorded):
+    """The ToolError, with why the parent could not be written when it could not (nothing is added when it was written or not tried)."""
+    return ToolError(f"{err} {TREE_FAILED}{unrecorded}") if unrecorded else err
 
 
 def mcp_caller(caller):
@@ -921,6 +930,10 @@ class Server:
             before = {d.id for d in dispatch.load(self.cfg.state_dir)}
         except dispatch.DispatchError as e:
             raise ToolError(str(e)) from e
+        try:
+            known = {r.id for r in load_rows(self.cfg.registry_path, codex_profile=self.cfg.codex.profile) if r.id}
+        except RegistryError:
+            known = None  # no way to tell which row is new: no parent is written
         lines, stuck = [], []
 
         def stop(_name, _agent, p):  # nobody to ask from here: never a key, the user goes in
@@ -932,12 +945,13 @@ class Server:
                                  caller=caller, sleep=self.sleep, folder=folder, on_prompt=stop, model=model,
                                  trust=self.cfg.mcp_confirm and self.client_name == CLAUDE_CODE)  # checks everything again before creating
         said = "\n".join(str(x).removeprefix("❌ ") for x in lines).strip()
+        unrecorded = self._record_parent(name, known)  # before any ToolError below: the session exists whatever the answer is
         new = [d for d in dispatch.load(self.cfg.state_dir) if d.id not in before and d.to_name == name]
         if not new or rc not in (0, 1):
-            raise ToolError(said or f"開不了 session {name}")
+            raise _with_tree(ToolError(said or f"開不了 session {name}"), unrecorded)
         d = new[-1]
         if d.state == "failed":
-            raise ToolError(d.reason or said)
+            raise _with_tree(ToolError(d.reason or said), unrecorded)
         self._keep_summary([d.id], summary)  # written after cmd_new made the dispatch: only the display waits for it
         self.mine.add(d.id)
         later = f"請使用者進去處理：tmux attach -t {name}。開場訊息（派工 {d.id}）處理完才會開始，之後用 dispatch_result 看"
@@ -949,13 +963,42 @@ class Server:
                 what = f"信任資料夾的提示，路徑被畫面寬度截斷（{p.trust_path}），無法確認是 {cwd}"
             else:
                 what = f"信任 {p.trust_path} 的提示" if p.trust_path else (p.question or "認不出的選單")
-            raise ToolError(f"{name} 已開啟{done}，但停在 {agent} 的提示（{what}），這個提示 sampan 不替使用者回答。{later}")
+            raise _with_tree(ToolError(f"{name} 已開啟{done}，但停在 {agent} 的提示（{what}），這個提示 sampan 不替使用者回答。{later}"), unrecorded)
         if rc == 1 and agent == "claude":  # no session file in time and no prompt sampan recognises: not a success
-            raise ToolError(f"{name} 已開啟{done}，但 Claude 沒有啟動完成（可能停在登入、主題或其他 sampan 認不出的畫面）。{later}")
+            raise _with_tree(ToolError(f"{name} 已開啟{done}，但 Claude 沒有啟動完成（可能停在登入、主題或其他 sampan 認不出的畫面）。{later}"), unrecorded)
         out = {"dispatch": d.id}
+        if self.cfg.tree.explicit and unrecorded:  # without a [tree] section the answer is the one 0.34.3 gave
+            said = f"{said}\n{TREE_FAILED}{unrecorded}".strip()
         if said:
             out["note"] = said
         return out
+
+    def _record_parent(self, name, known):
+        """Write the caller as the parent of the session new_session just opened (treecmd.record_new_session). `known`: the registry ids before cmd_new.
+        The caller is looked up again here with no fallback to an earlier answer (a stale identity must not get to write a relation). Returns the
+        reason when a write was tried and failed, else "". Never raises."""
+        try:
+            if known is None:
+                return ""
+            rows = load_rows(self.cfg.registry_path, codex_profile=self.cfg.codex.profile)
+            new = next((r for r in rows if r.tmux == name and r.id and r.id not in known), None)
+            if new is None:  # not registered yet (Codex before its first conversation), or cmd_new failed
+                return ""
+            skip, caller_id, kind = "", "", "session"
+            try:
+                if self.resolve is None:
+                    raise CallerUnsure("沒有呼叫者查詢")
+                caller = mcp_caller(self.resolve())
+                caller_id, kind = caller.id, send.caller_kind(caller)
+                if not caller_id:
+                    skip = "呼叫者不是已登記的 session"
+            except CallerUnsure as e:
+                skip, kind = f"認不出呼叫者：{e.args[0] if e.args else e}", "unsure"
+            status, reason = treecmd.record_new_session(self.cfg, new.id, caller_id, skip=skip, kind=kind)
+            return reason if status == "fail" else ""
+        except Exception as e:  # noqa: BLE001  opening a session never fails because of this
+            _log(f"上級關係沒記下來：{e!r}")
+            return ""
 
     def tool_dispatch_result(self, args):
         did = _arg_str(args, "id")
