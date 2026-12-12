@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 Upgrading: machines only; the hub, the hub database (still version 3) and the wire protocol do not change, and older machines keep working in both directions. **Restart the sessions** (a running session's MCP server is the old one), then `sampan connect restart` (or run `sampan doctor`, which now says when the connection service still runs the pre-upgrade program).
 
 ### Added
-- `summary` on `send`, `send_batch`, `new_session` and `resend` (required; optional on the two channel tools; not needed with `raw`): a short text, 300 characters at most (line breaks are allowed, other control characters are refused), for whoever approves the call. Kept on the sender's dispatch, never sent; shown in `sampan dispatches show` and the watch screen, and in `dispatch_result` marked as the sending agent's own words.
+- `summary` on `send`, `send_batch`, `new_session` and `resend` (required; optional on the two channel tools; not needed with `raw`): a short text, 300 characters at most (line breaks and tabs are allowed; carriage returns including CRLF, U+2028 and bidirectional marks, like other control characters, are refused), for whoever approves the call. Kept on the sender's dispatch, never sent; shown in `sampan dispatches show` and the watch screen, and in `dispatch_result` marked as the sending agent's own words.
 - `channel_send(when_offline="mail")`: a message to a person who looks offline is refused by default (`offline: …`) so the agent asks the user; only with the user's yes does it go as mail (kept at the hub 48 hours at most).
 - `sampan connect restart`; `sampan doctor` and `sampan update` say when the connection service still runs a program older than the installed one.
 - `sampan doctor`: how long Claude Code keeps conversation records (`cleanupPeriodDays`, per `projects/` folder, the shortest of profiles that share one); under 90 days (or unset, which is 30) it warns with 36500 as the advice. It only reports; a project or managed setting may override the value.
@@ -28,7 +28,7 @@ Upgrading: machines only; the hub, the hub database (still version 3) and the wi
 ### Known limits
 - A machine still waiting for approval that has no notice version kept locally (for example one logged out by 0.34.2 or earlier) still adds one `consent-mismatch` line to the hub's audit when it agrees.
 - Why a logout on one machine can make the same person's other machines sign in again is not investigated yet (0.35); `logout` only warns.
-- A machine that sends or pulls (not hello) and gets its first 401 has just recorded one more successful contact, so "last connected" can be one round later than the truth; from the second 401 on it is not updated.
+- A signed-in machine that sends or pulls (not hello) and gets its first 401 has just recorded one more successful contact, so "last connected" can be one round later than the truth; from the second 401 on it is not updated.
 - `when_offline` cannot stop an agent from choosing to send mail by itself; it relies on the agent asking the user.
 - A 0.34.0 client shows the raw code for a local-channel message with no reply.
 
