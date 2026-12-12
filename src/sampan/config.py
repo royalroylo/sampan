@@ -2,7 +2,7 @@ import math
 import os
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .detach_key import KEY_RE
@@ -127,6 +127,53 @@ class Limits:
         return ""
 
 
+TREE_KEYS = ("enabled", "mode", "owner", "root", "owner_priority", "y10_checked", "soft_ctx", "hard_ctx", "idle_min",
+             "regrace_min", "cooldown_min", "root_rate", "parent_rate", "floor_per_owner", "never_stop", "codex_restore",
+             "rc_checked", "cross_owner_stop")
+NOTIFY_KEYS = ("command", "timeout_s")
+NOTIFY_TIMEOUT_DEFAULT = 20
+OWNER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_PATTERN_RE = re.compile(r"^[^\s\x00-\x1f]+$")
+
+
+@dataclass(frozen=True)
+class TreeCfg:
+    """[tree]: parent / owner settings (tree.py). Absent section = these defaults. 0.36 only stores and shows them: nothing here switches a feature on.
+    mode, owner and root are checked strictly (a wrong value is a ConfigError); the others fall back to their default and say why in `problems`."""
+    enabled: bool = False
+    mode: str = "single"  # "single" (one person: every session has the same owner) or "multi"
+    owner: str = ""  # single mode: the owner every session without its own setting has
+    root: str = ""  # Row.id of the root session
+    owner_priority: tuple = ()
+    y10_checked: bool = False
+    soft_ctx: int = 250000
+    hard_ctx: int = 400000
+    idle_min: int = 30
+    regrace_min: int = 30
+    cooldown_min: int = 30
+    root_rate: int = 12
+    parent_rate: int = 6
+    floor_per_owner: int = 3
+    never_stop: tuple = ()
+    codex_restore: bool = False
+    rc_checked: bool = False
+    cross_owner_stop: bool = False
+    explicit: bool = False  # a [tree] section was written
+    unknown: tuple = ()  # keys of [tree] this sampan does not know (ignored)
+    problems: tuple = ()  # loose keys that had a wrong value and fell back to the default
+
+
+@dataclass(frozen=True)
+class NotifyCfg:
+    """[notify.<owner>]: the command that reaches one owner. A wrong shape never raises: it goes into `problems`
+    (the doctor says so, `notify test` refuses)."""
+    owner: str
+    command: tuple = ()  # argv, command[0] an absolute path; () when missing or wrong
+    timeout_s: int = NOTIFY_TIMEOUT_DEFAULT
+    unknown: tuple = ()
+    problems: tuple = ()
+
+
 @dataclass(frozen=True)
 class Config:
     version: int
@@ -147,6 +194,8 @@ class Config:
     limits: Limits = Limits()
     resource_bar: bool = True  # [ui] resource_bar: the memory / load / count line at the bottom right of the main list
     heal_subagent: bool = HEAL_SUBAGENT_DEFAULT  # [save] heal_subagent: `sampan save` puts a Codex conversation registered as a review subagent back on its parent
+    tree: TreeCfg = TreeCfg()
+    notify: dict = field(default_factory=dict)  # {owner: NotifyCfg}
 
     @property
     def codex_profiles(self):
@@ -339,6 +388,8 @@ def load_config(path, *, home=None, state_dir=None):
         limits=limits,
         resource_bar=resource_bar,
         heal_subagent=heal_subagent,
+        tree=_load_tree(data.get("tree"), table),
+        notify=_load_notify(data.get("notify"), table),
     )
 
 
@@ -400,3 +451,85 @@ def _load_limits(raw, table):
         per_session_gb=num("per_session_gb", float, 0.5, 0.01), min_auto=num("min_auto", int, 4, 1),
         red_floor=num("red_floor", int, 4), reserve_per_owner=num("reserve_per_owner", int, 3),
         protect=tuple(protect), owners=tuple(owners), explicit=True, unknown=unknown)
+
+
+def _load_tree(raw, table):
+    if raw is None:
+        return TreeCfg()
+    raw = dict(table(raw, "[tree]"))
+    unknown = tuple(k for k in raw if k not in TREE_KEYS)
+    problems = []
+    mode = raw.get("mode", "single")
+    if mode not in ("single", "multi"):
+        raise ConfigError(f"[tree] mode 要是 \"single\" 或 \"multi\"，目前是 {mode!r}")
+    owner = raw.get("owner", "")
+    if not isinstance(owner, str) or (owner and not OWNER_NAME_RE.match(owner)):
+        raise ConfigError(f"[tree] owner 要是名稱（英數、_、-，1 到 32 字）或空字串，目前是 {owner!r}")
+    root = raw.get("root", "")
+    if not isinstance(root, str):
+        raise ConfigError(f"[tree] root 要是字串（session 的 id），目前是 {root!r}")
+
+    def boolean(key):
+        v = raw.get(key, False)
+        if isinstance(v, bool):
+            return v
+        problems.append(f"[tree] {key} 要是 true 或 false，目前是 {v!r}，用預設 false")
+        return False
+
+    def integer(key, default, minimum):
+        v = raw.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, int) or v < minimum:
+            problems.append(f"[tree] {key} 要是{'正' if minimum else '非負'}整數，目前是 {v!r}，用預設 {default}")
+            return default
+        return v
+
+    def names(key, pattern_ok):
+        v = raw.get(key, [])
+        bad = (not isinstance(v, list) or not all(isinstance(x, str) and x for x in v) or len(set(v)) != len(v)
+               or not all((_PATTERN_RE if pattern_ok else OWNER_NAME_RE).match(x) for x in v))
+        if bad:
+            problems.append(f"[tree] {key} 要是不重複的字串清單，目前是 {v!r}，用預設（空）")
+            return ()
+        return tuple(v)
+
+    soft, hard = integer("soft_ctx", 250000, 1), integer("hard_ctx", 400000, 1)
+    if soft > hard:
+        problems.append(f"[tree] soft_ctx（{soft}）不能大於 hard_ctx（{hard}），兩個都用預設")
+        soft, hard = 250000, 400000
+    return TreeCfg(
+        enabled=boolean("enabled"), mode=mode, owner=owner, root=root, owner_priority=names("owner_priority", False),
+        y10_checked=boolean("y10_checked"), soft_ctx=soft, hard_ctx=hard, idle_min=integer("idle_min", 30, 0),
+        regrace_min=integer("regrace_min", 30, 0), cooldown_min=integer("cooldown_min", 30, 0),
+        root_rate=integer("root_rate", 12, 1), parent_rate=integer("parent_rate", 6, 1),
+        floor_per_owner=integer("floor_per_owner", 3, 0), never_stop=names("never_stop", True),
+        codex_restore=boolean("codex_restore"), rc_checked=boolean("rc_checked"),
+        cross_owner_stop=boolean("cross_owner_stop"), explicit=True, unknown=unknown, problems=tuple(problems))
+
+
+def _load_notify(raw, table):
+    """{owner: NotifyCfg}. Never raises: a wrong shape is a problem on the entry (a non-table [notify] itself is one on owner "")."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        return {"": NotifyCfg("", problems=(f"[notify] 要是 table（每個 owner 一個 [notify.<owner>]），目前是 {raw!r}",))}
+    out = {}
+    for owner, body in raw.items():
+        problems = []
+        if not OWNER_NAME_RE.match(owner):
+            problems.append(f"[notify.{owner}] owner 名稱要是英數、_、-，1 到 32 字")
+        if not isinstance(body, dict):
+            out[owner] = NotifyCfg(owner, problems=(*problems, f"[notify.{owner}] 要是 table，目前是 {body!r}"))
+            continue
+        command = body.get("command")
+        if (not isinstance(command, list) or not command or not all(isinstance(x, str) and x for x in command)):
+            problems.append(f"[notify.{owner}] command 要是非空字串清單（argv），目前是 {command!r}")
+            command = ()
+        elif not command[0].startswith("/"):
+            problems.append(f"[notify.{owner}] command 的第一個元素要是絕對路徑，目前是 {command[0]!r}")
+            command = ()
+        timeout = body.get("timeout_s", NOTIFY_TIMEOUT_DEFAULT)
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 120:
+            problems.append(f"[notify.{owner}] timeout_s 要是 1 到 120 的整數，目前是 {timeout!r}，用預設 {NOTIFY_TIMEOUT_DEFAULT}")
+            timeout = NOTIFY_TIMEOUT_DEFAULT
+        out[owner] = NotifyCfg(owner, tuple(command), timeout, tuple(k for k in body if k not in NOTIFY_KEYS), tuple(problems))
+    return out

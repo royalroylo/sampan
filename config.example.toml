@@ -14,6 +14,16 @@ recent_days = 7          # sampan restore 只接回最近幾天有動過的 sess
 [mcp]
 # confirm = true             # sampan mcp serve 的 send／new_session／cancel_dispatch 每次都跳表單問你；false 不問、直接做
 
+# 上下級欄位與通知（0.36：只有欄位與顯示，沒有總開關，agent 沒有新能力；沒寫這兩段時一切照舊）
+# [tree]
+# mode = "single"            # "single"＝一個人用，沒有設 owner 的 session 都算同一人；"multi"＝多人，要設 [limits.owners] 或 owner
+# owner = "alice"            # single 模式下，沒有個別設定的 session 的 owner
+# root = ""                  # 最上層 session 的 id（sampan tree root 會印出建議值）
+#
+# [notify.alice]
+# command = ["/path/to/notify-script", "--to", "alice"]   # argv 清單，不經 shell；第一個元素要是絕對路徑；訊息從 stdin 進
+# timeout_s = 20                                           # 1 到 120
+
 [codex]
 enabled = true
 home = "~/.codex"        # 沒寫時用環境變數 CODEX_HOME，再沒有就是 ~/.codex
