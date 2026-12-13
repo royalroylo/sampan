@@ -326,6 +326,8 @@ def gate_stop(w, caller_id, target_id, ignore=()):
     st = w.status.get(target_id)
     if st is None or st.state is not State.RUNNING:
         return deny(f"{target.tmux} 現在沒有在跑")
+    if target.agent == "codex":
+        return deny("0.37 不開放停 Codex session（判斷不出它的輸入框有沒有字）")
     if st.agent_status in ("busy", "working", "shell"):
         return deny(f"{target.tmux} 忙碌中（{st.agent_status}），不停", TRANSIENT)
     if st.agent_status != "idle":

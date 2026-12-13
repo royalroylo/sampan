@@ -1,0 +1,322 @@
+"""stop_child: the record, the helper that does the stop, the MCP tool (0.37 stage 7)."""
+import json
+import os
+import tempfile
+import unittest
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+from unittest import mock
+
+from sampan import clock, dispatch, send, tree, treegate, treeop
+from sampan.registry import Row, write_rows
+from sampan.send import Caller
+from sampan.status import State
+from tests import test_mcp_server as mcp
+from tests.fakes import FakeRunner, cp
+from tests.helpers import TOML, make_env, status_row
+from tests.test_treegate import LONG_AGO, NOW, S1, S2, S3, S4, SINGLE, Base as GateBase, rows
+
+
+class RecordTest(GateBase):
+    def setUp(self):
+        super().setUp()
+        write_rows(self.cfg.registry_path, rows(), "t", self.cfg.history_dir)
+        self.lead, self.w1 = rows()[0], rows()[1]
+
+    def make_op(self):
+        return treeop.create(self.cfg, self.lead, self.w1, "stop", NOW)
+
+    def test_the_record_is_a_sent_dispatch_marked_as_an_op(self):
+        d = self.make_op()
+        got = dispatch.load(self.cfg.state_dir)[0]
+        self.assertEqual((got.state, got.from_id, got.to_id, got.notify, got.extra[treeop.TREE_OP]), ("sent", S1, S2, True, "stop"))
+        self.assertTrue(treeop.is_tree_op(got))
+        self.assertEqual(got.id, d.id)
+
+    def test_it_is_not_mail_for_the_target_and_cannot_be_resent(self):
+        d = self.make_op()
+        self.assertFalse(send.needs_settling(d, S2))
+        self.assertIn("重新呼叫", send.resend_refusal(d))
+        self.assertIn("停止 w1", send.notice_text(replace(d, state="done")))
+        self.assertIn("失敗", send.notice_text(replace(d, state="failed", reason="x")))
+
+    def test_it_can_be_cancelled_until_committed(self):
+        d = self.make_op()
+        self.assertIsNone(send.cancel_refusal(d))
+        d.extra[treeop.STATE] = "committed"
+        self.assertIn("不能取消", send.cancel_refusal(d))
+
+    def advance(self, did, now, helper_alive=True):
+        with mock.patch.object(treeop, "helper_alive", lambda run, h: helper_alive):
+            return send.advance(self.cfg, FakeRunner(strict=True), did, sleep=lambda s: None, status_fn=lambda c, r, snapshot_fn=None: [],
+                                now=now)
+
+    def test_a_record_without_a_helper_is_given_a_grace_period(self):
+        d = self.make_op()
+        self.assertEqual(self.advance(d.id, NOW + timedelta(seconds=treeop.GRACE_S - 1)).state, "sent")
+        late = self.advance(d.id, NOW + timedelta(seconds=treeop.GRACE_S + 1))
+        self.assertEqual(late.state, "failed")
+        self.assertIn("沒有啟動", late.reason)
+
+    def test_a_dead_helper_fails_the_record_and_a_live_one_does_not(self):
+        d = self.make_op()
+        treeop._set_helper(self.cfg, d.id, 4242, "start")
+        self.assertEqual(self.advance(d.id, NOW + timedelta(minutes=5), helper_alive=True).state, "sent")
+        dead = self.advance(d.id, NOW + timedelta(minutes=5), helper_alive=False)
+        self.assertEqual(dead.state, "failed")
+        self.assertIn("結果不明", dead.reason)
+
+    def test_helper_alive_compares_the_start_time(self):
+        run = FakeRunner().on(["ps", "-o", "lstart="], cp(out="Sun Dec 13 12:00:00 2026\n"))
+        self.assertTrue(treeop.helper_alive(run, {"pid": 5, "start": "2026-12-13T12:00:00"}))
+        self.assertFalse(treeop.helper_alive(run, {"pid": 5, "start": "2026-12-13T11:00:00"}))  # a reused pid
+        self.assertFalse(treeop.helper_alive(run, None))
+        self.assertFalse(treeop.helper_alive(FakeRunner().on(["ps", "-o", "lstart="], cp(rc=1)), {"pid": 5, "start": "x"}))
+
+    def test_spawn_records_the_pid_at_once_and_a_failed_start_says_so(self):
+        d = self.make_op()
+        proc = mock.Mock(pid=777)
+        run = FakeRunner().on(["ps", "-o", "lstart="], cp(out="Sun Dec 13 12:00:00 2026\n"))
+        calls = []
+        pid = treeop.spawn_helper(self.cfg, run, d.id, popen=lambda *a, **k: calls.append((a, k)) or proc)
+        self.assertEqual(pid, 777)
+        (argv,), kw = calls[0]
+        self.assertEqual(argv[-3:], ["tree-op", "run", d.id])
+        self.assertTrue(kw["start_new_session"])
+        self.assertNotIn("CLAUDECODE", kw["env"])
+        self.assertEqual(kw["env"]["SAMPAN_STATE_DIR"], str(self.cfg.state_dir))
+        self.assertEqual(dispatch.load(self.cfg.state_dir)[0].extra[treeop.HELPER]["pid"], 777)
+
+        def boom(*a, **k):
+            raise OSError("no")
+        self.assertIsNone(treeop.spawn_helper(self.cfg, run, d.id, popen=boom))
+
+
+class HelperTest(GateBase):
+    def setUp(self):
+        super().setUp()
+        write_rows(self.cfg.registry_path, rows(), "t", self.cfg.history_dir)
+        self.d = treeop.create(self.cfg, rows()[0], rows()[1], "stop", NOW)
+        self.msgs, self.stops, self.empty = [], [], True
+
+    def stop_fn(self, ok=True, why="忙碌中", timed=False):
+        def wrapper(cfg, run, out, **kw):
+            self.stops.append((kw["names"], kw["timeout"], tree.stopping_of(tree.load_runtime(cfg.state_dir), S2, NOW) is not None))
+            if ok:
+                kw["stopped"].extend(kw["names"])
+                return
+            kw["why"][kw["names"][0]] = why
+            if timed:
+                kw["timed"].extend(kw["names"])
+        return wrapper
+
+    def world_fn(self, **over):
+        return lambda cfg, run, now, items=None: self.world(items=items or (), **over)
+
+    def runner(self):
+        return FakeRunner(strict=True).on(["ps", "-o", "lstart="], cp(out="Sun Dec 13 12:00:00 2026\n"))
+
+    def go(self, **kw):
+        defaults = dict(world_fn=self.world_fn(), empty_fn=lambda cfg, run, st: self.empty, stop_fn=self.stop_fn(), now_fn=lambda: NOW)
+        defaults.update(kw)
+        return treeop.run_stop(self.cfg, self.runner(), self.d.id, self.msgs.append, sleep=lambda s: None, **defaults)
+
+    def record(self):
+        return next(x for x in dispatch.load(self.cfg.state_dir) if x.id == self.d.id)
+
+    def runtime(self):
+        return tree.load_runtime(self.cfg.state_dir)
+
+    def test_a_stop_that_works_records_who_stopped_it_and_finishes(self):
+        with mock.patch.object(treegate, "stop_record", lambda cfg, row, by: {"by": by, "session_id": row.session_id}):
+            self.assertEqual(self.go(), 0, self.msgs)
+        d = self.record()
+        self.assertEqual((d.state, d.extra[treeop.STATE]), ("done", "committed"))
+        self.assertIn("已停止 w1", d.reply)
+        rt = self.runtime()
+        self.assertEqual(rt.targets[S2]["stopped_by"]["by"], f"agent:{S1}")
+        self.assertNotIn("stopping", rt.targets[S2])
+        self.assertEqual(len(rt.events_of("target", S2, "stop")), 1)
+        self.assertEqual(self.stops[0][0], ["w1"])
+        self.assertTrue(self.stops[0][2])  # the mark was on while the stop ran
+
+    def test_the_calls_own_record_does_not_block_its_own_rule_7(self):
+        self.assertEqual(self.go(world_fn=lambda cfg, run, now, items=None: self.world(items=items)), 0)
+
+    def test_a_rule_that_stopped_holding_refuses_and_sends_nothing(self):
+        self.assertEqual(self.go(world_fn=self.world_fn(st={S2: {"agent_status": "busy"}})), 2)
+        self.assertEqual(self.stops, [])
+        d = self.record()
+        self.assertEqual(d.state, "failed")
+        self.assertIn("忙碌", d.reason)
+        self.assertFalse(self.runtime().targets.get(S2, {}).get("stopping"))
+        self.assertNotIn(treeop.STATE, d.extra)  # not committed
+
+    def test_an_input_box_with_text_is_not_wiped(self):
+        self.empty = False
+        self.assertEqual(self.go(), 2)
+        self.assertEqual(self.stops, [])
+        self.assertIn("輸入框", self.record().reason)
+
+    def test_a_cancelled_record_is_left_alone(self):
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            send._finish(items[0], "cancelled", NOW, "已取消")
+        self.assertEqual(self.go(), 2)
+        self.assertEqual(self.stops, [])
+        self.assertEqual(self.record().state, "cancelled")
+
+    def test_only_a_fresh_unclaimed_stop_record_is_run(self):
+        self.assertEqual(self.go(now_fn=lambda: NOW + timedelta(seconds=treeop.START_S + 5)), 2)
+        self.assertIn("太舊", "\n".join(self.msgs))
+        self.assertEqual(self.stops, [])
+        self.assertEqual(treeop.run_stop(self.cfg, self.runner(), "zzzz", self.msgs.append, now_fn=lambda: NOW), 2)
+
+    def test_a_record_that_is_not_a_stop_is_not_run(self):
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            items[0].extra = {}
+        self.assertEqual(self.go(), 2)
+        self.assertEqual(self.stops, [])
+
+    def test_a_second_helper_cannot_claim_it(self):
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.go(), 2)  # already done
+        d2 = treeop.create(self.cfg, rows()[0], rows()[1], "stop", NOW)
+        treeop._set_helper(self.cfg, d2.id, os.getppid(), "x")
+        with mock.patch.object(treeop, "helper_alive", lambda run, h: True):
+            self.d = d2
+            self.assertEqual(self.go(), 2)
+        self.assertIn("別的 helper", "\n".join(self.msgs))
+
+    def test_a_stop_that_did_not_happen_fails_the_record_and_clears_the_mark(self):
+        self.assertEqual(self.go(stop_fn=self.stop_fn(ok=False, why="忙碌中")), 2)
+        d = self.record()
+        self.assertEqual(d.state, "failed")
+        self.assertIn("忙碌中", d.reason)
+        self.assertNotIn("stopping", self.runtime().targets.get(S2, {}))
+        self.assertNotIn("stopped_by", self.runtime().targets.get(S2, {}))
+
+    def test_a_timeout_says_the_exit_may_still_be_in_the_input_box(self):
+        self.assertEqual(self.go(stop_fn=self.stop_fn(ok=False, why="90 秒內沒結束", timed=True)), 2)
+        self.assertIn("輸入框裡", self.record().reason)
+        self.assertNotIn("stopping", self.runtime().targets.get(S2, {}))
+
+    def test_an_unexpected_error_still_fails_the_record_and_clears_the_mark(self):
+        def boom(*a, **k):
+            raise RuntimeError("x")
+        self.assertEqual(self.go(stop_fn=boom), 2)
+        self.assertEqual(self.record().state, "failed")
+        self.assertNotIn("stopping", self.runtime().targets.get(S2, {}))
+
+    def test_a_stop_that_worked_but_could_not_be_recorded_says_so(self):
+        with mock.patch.object(treegate, "stop_record", side_effect=OSError("disk")):
+            self.assertEqual(self.go(), 0)
+        d = self.record()
+        self.assertEqual(d.state, "done")
+        self.assertIn("沒記下", d.reply)
+
+    def test_the_action_log_has_the_start_and_the_result(self):
+        from sampan import actionlog
+        with mock.patch.object(treegate, "stop_record", lambda cfg, row, by: {"by": by}):
+            self.go()
+        text = actionlog.log_path(self.cfg).read_text()
+        self.assertIn("stop_child w1", text)
+        self.assertIn("結果=ok", text)
+
+
+class ToolTest(mcp.Base, GateBase):
+    """The MCP tool, with the helper not really started."""
+    EXTRA = SINGLE
+
+    def setUp(self):
+        mcp.Base.setUp(self)
+        self.tmp = Path(self._tmp.name)
+        self.make(SINGLE)
+        write_rows(self.cfg.registry_path, rows(), "t", self.cfg.history_dir)
+        self.caller = Caller("lead", "alice", "claude", "%1", id=S1)
+        self.spawned = []
+        p = mock.patch.object(treeop, "spawn_helper", lambda cfg, run, did, **k: self.spawned.append(did) or 4242)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def status_fn(self, cfg, run, snapshot_fn=None):
+        mk = lambda n, i, **kw: status_row(n, State.RUNNING, id=i, agent_status="idle", last=mcp.NOW - timedelta(hours=3), sid="x", pane="%1", **kw)  # noqa: E731
+        return [mk("lead", S1), mk("w1", S2), mk("w2", S3), mk("keep", S4)]
+
+    def call(self, session="w1", caller=None, seen=True, **kw):
+        c = self.serve(mcp.Client([mcp.init(1), mcp.call(2, "stop_child", {"session": session})]), run=FakeRunner(strict=True),
+                       caller=caller or self.caller, resolve=lambda: caller or self.caller, **kw)
+        return c.response(2)
+
+    def seen_ok(self):  # nobody attached, but the lights want a look (seen.json) so the target is not 待看
+        from sampan import lights
+        for n in ("lead", "w1", "w2", "keep"):
+            lights.mark_seen(self.cfg.state_dir, n, mcp.NOW)
+
+    def run_call(self, session="w1", **kw):
+        self.seen_ok()
+        with mock.patch.object(treegate.Tmux, "attach_times", lambda self_: {}):
+            return self.call(session, **kw)
+
+    def test_a_call_that_passes_records_the_op_and_starts_the_helper(self):
+        r = self.run_call()
+        self.assertFalse(r["result"]["isError"], mcp.tool_text(r))
+        out = mcp.tool_json(r)
+        self.assertEqual((out["state"], out["session"]), ("sent", "w1"))
+        self.assertEqual(self.spawned, [out["dispatch"]])
+        [d] = [x for x in self.dispatches() if x.id == out["dispatch"]]
+        self.assertEqual((d.from_id, d.to_id), (S1, S2))
+
+    def test_it_is_not_an_acting_tool_so_no_approval_mark(self):
+        tools = {t["name"]: t for t in mcp_tools()}
+        self.assertNotIn("_meta", tools["stop_child"])
+
+    def test_switch_off_refuses_and_writes_no_file(self):
+        self.make(SINGLE.replace("enabled = true", "enabled = false"))
+        r = self.run_call()
+        self.assertTrue(r["result"]["isError"])
+        self.assertIn("總開關", mcp.tool_text(r))
+        self.assertFalse((self.cfg.state_dir / "tree-runtime.json").exists())
+        self.assertEqual(self.spawned, [])
+
+    def test_a_server_not_started_by_an_agent_refuses(self):
+        r = self.run_call(parent_agent=False)
+        self.assertTrue(r["result"]["isError"])
+        self.assertEqual(self.spawned, [])
+
+    def test_an_unregistered_or_unsure_caller_refuses(self):
+        for caller in (Caller(None, "", "claude", None, kind="unregistered"), Caller("x", "alice", "claude", "%1", id="")):
+            r = self.run_call(caller=caller)
+            self.assertTrue(r["result"]["isError"])
+        self.assertEqual(self.spawned, [])
+
+    def test_a_target_that_is_not_a_child_is_refused_and_still_counted(self):
+        r = self.run_call("keep")
+        self.assertIn("直屬下級", mcp.tool_text(r))
+        r = self.run_call("nope")
+        self.assertTrue(r["result"]["isError"])
+        self.assertEqual(len(tree.load_runtime(self.cfg.state_dir).events_of("caller", S1, "call")), 2)
+
+    def test_the_hourly_limit_applies_to_calls_that_would_pass(self):
+        for _ in range(6):
+            self.run_call("keep")
+        r = self.run_call("w1")
+        self.assertIn("每小時最多", mcp.tool_text(r))
+        self.assertEqual(self.spawned, [])
+
+    def test_a_busy_child_is_refused_without_using_the_quota(self):
+        rows_ = self.status_fn
+        self.status_fn = lambda cfg, run, snapshot_fn=None: [replace(s, agent_status="busy") if s.id == S2 else s for s in rows_(cfg, run)]
+        for _ in range(8):
+            r = self.run_call("w1")
+            self.assertIn("忙碌", mcp.tool_text(r))
+        self.assertEqual(len(tree.load_runtime(self.cfg.state_dir).events_of("caller", S1, "call")), 0)
+
+
+def mcp_tools():
+    from sampan import mcp_server
+    return mcp_server.tools_list(True)
+
+
+if __name__ == "__main__":
+    unittest.main()

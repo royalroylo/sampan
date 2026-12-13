@@ -29,6 +29,7 @@ from . import (
     steps,
     store,
     tree,
+    treeop,
 )
 from . import hubproto as hp
 from . import restore as restore_mod
@@ -227,6 +228,10 @@ def from_session(d, name, id=""):
 
 
 def notice_text(d):
+    if treeop.is_tree_op(d):
+        what = d.text or "停止／接回"
+        return (f"〔sampan：{what} 失敗：{' '.join((d.reason or '').split())}〕" if d.state == "failed"
+                else f"〔sampan：{what} 完成，用 sampan 工具 dispatch_result 看內容〕")
     if is_no_reply(d):
         return f"〔sampan：給 {d.to_name} 的派工 {d.id} {NO_REPLY_TEXT}〕"
     if d.state == "failed":
@@ -693,7 +698,9 @@ def advance(cfg, run, did, *, sleep, snapshot_fn=None, status_fn=None, now=None,
             dispatch.checkpoint(cfg.state_dir, items)
         # deliveries, rings and the notice's reply parts are read and written through items.conn
         with dispatch._sqlite_errors(cfg.state_dir):
-            if remote.is_outgoing(d):
+            if treeop.is_tree_op(d):
+                treeop.advance_op(cfg, run, d, now, _finish)  # a tree tool's own record: only "is its helper alive"
+            elif remote.is_outgoing(d):
                 remote.advance_out(cfg, d, now)  # another machine's session: the hub's receipts move it, not this
             elif d.state == "queued":
                 _deliver(cfg, run, d, _row_of(looks.fresh(), d.to_id, d.to_name), sleep, now, save, items, work)
@@ -1136,7 +1143,7 @@ def _settle_ring(cfg, run, items, row, now, sleep, keys=True):
 def needs_settling(d, target_id):
     """Whether d is mail to target_id that its receiver's watcher settles: rung (its ring waits to be judged) or sent
     (its delivery waits for the turn to end)."""
-    return bool(target_id) and d.to_id == target_id and (d.state == "sent" or (d.state == "queued"
+    return bool(target_id) and d.to_id == target_id and not treeop.is_tree_op(d) and (d.state == "sent" or (d.state == "queued"
                                                                                and d.status == "rung"))
 
 
@@ -1621,6 +1628,8 @@ def pending(cfg, items=None):
 
 def cancel_refusal(d):
     """Why dispatch d cannot be cancelled, or None (queued: not sent yet; sent: stop waiting for its reply)."""
+    if why := treeop.cancel_refusal(d):
+        return why
     if d.state in ("queued", "sent"):
         return None
     return f"派工 {d.id} 是「{state_label(d)}」，只能取消排隊中的，或不再等已送出的"
@@ -1686,6 +1695,8 @@ def resend_refusal(d):
     """Why dispatch d cannot be resent, or None (failed, cancelled, or done and to be asked again)."""
     if channel.info(d) is not None or channel_local.info(d) is not None:
         return "頻道派工不能重送：要的話用 channel_send 再送一則"
+    if treeop.is_tree_op(d):
+        return "停止／接回的紀錄不能重送：要再做就重新呼叫 stop_child／restore_child（所有檢查會重跑）"
     if remote.is_outgoing(d):
         return remote.RESEND_REFUSAL
     if d.state in RESENDABLE:

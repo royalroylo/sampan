@@ -161,7 +161,7 @@ class ProtocolTest(Base):
                                req(2, "tools/list")]))
         tools = {t["name"]: t for t in c.response(2)["result"]["tools"]}
         self.assertEqual(set(tools), {"list_sessions", "send", "new_session", "dispatch_result", "cancel_dispatch",
-                                      "folder_move", "send_batch", "inbox_take", "reply", "resend", "channel_list",
+                                      "folder_move", "send_batch", "stop_child", "inbox_take", "reply", "resend", "channel_list",
                                       "channel_send",
                                   "local_channel_list", "local_channel_send"})
         for t in tools.values():

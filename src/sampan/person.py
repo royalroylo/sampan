@@ -32,7 +32,7 @@ COMMAND_TABLE = {
     "claude": ALLOWED, "codex": ALLOWED, "new": ALLOWED, "adopt": ALLOWED, "alias": ALLOWED, "model": ALLOWED,
     "save": ALLOWED, "limits": ALLOWED, "rc": ALLOWED, "connect": ALLOWED, "channel": ALLOWED,
     "local-channel": ALLOWED, "hub": ALLOWED, "machine": ALLOWED, "folder": ALLOWED, "tree": ALLOWED,
-    "notify": ALLOWED, "mcp": ALLOWED, "status": ALLOWED, "plugins": ALLOWED, "doctor": ALLOWED, "migrate": ALLOWED,
+    "notify": ALLOWED, "tree-op": ALLOWED, "mcp": ALLOWED, "status": ALLOWED, "plugins": ALLOWED, "doctor": ALLOWED, "migrate": ALLOWED,
     "init": ALLOWED, "update": ALLOWED, "statusline": ALLOWED, "hook": ALLOWED,
 }
 

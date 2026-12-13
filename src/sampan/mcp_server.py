@@ -36,6 +36,8 @@ from . import (
     session_run,
     tree,
     treecmd,
+    treegate,
+    treeop,
 )
 from . import hubproto as hp
 from .procs import list_procs
@@ -186,6 +188,11 @@ TOOLS = [
          "wait": {"type": "integer", "description": "最多等幾秒（0–60）", "minimum": 0, "maximum": WAIT_MAX_S,
                   "default": 0}},
          "required": ["id"]}},
+    {"name": "stop_child",
+     "description": "停掉你自己的下級 session（要先由人在終端機 sampan tree enable 開啟，且那個 session 是人設定或確認過的你的直屬下級、"
+                    "同一個 owner、不在 never_stop、閒著、沒有未完成的派工、底下沒有在跑的、沒有人接在上面）。不會逐次問使用者；"
+                    "做的事在背景，回傳一個派工編號，用 dispatch_result 看結果、完成時會通知你。每小時有次數上限。",
+     "inputSchema": {"type": "object", "properties": {"session": _str("要停的下級 session 的名稱或 id")}, "required": ["session"]}},
     {"name": "cancel_dispatch",
      "description": "取消一筆還沒送出的（排隊中）派工；已送出、等回覆的，改成不再等它的回覆（訊息已在對方那裡，收不回）。",
      "inputSchema": {"type": "object", "properties": {"id": _str("派工編號")}, "required": ["id"]}},
@@ -1102,6 +1109,68 @@ class Server:
         if (rem := remote.summary(d)) is not None:
             out["remote"] = rem
         return out
+
+    def _tree_caller(self):
+        """The registered agent session that calls stop_child / restore_child, looked up anew for this call (an unsure lookup
+        is a refusal here, not "the one known before"); ToolError for anything else."""
+        if not self.parent_agent:
+            raise ToolError("這個 sampan server 不是由 agent 啟動的，不能用這個工具")
+        caller = self.caller
+        if self.resolve is not None:
+            try:
+                caller = mcp_caller(self.resolve())
+            except CallerUnsure as e:
+                raise ToolError(f"認不出是誰在呼叫（{e.args[0] if e.args else e}），不執行") from e
+        if caller.name is None or not caller.id:
+            raise ToolError("呼叫的不是登記過的 session，不執行")
+        return caller
+
+    def _tree_gate(self, kind, ref, check):
+        """The checks every tree tool makes, in the order that keeps a refusal cheap and an attack unrecorded-free: the switch
+        (nothing is written when it is off), then the call is counted (a refused one too), then the rules. Returns
+        (caller_id, target Row, charge Verdict, World)."""
+        caller = self._tree_caller()
+        cfg, now = self.cfg, self.now_fn()
+        try:
+            on, why = treegate.switch_on(cfg, tree.load(cfg.state_dir))
+        except tree.TreeError as e:
+            raise ToolError(f"讀不到上下級設定：{e}") from e
+        if not on:
+            raise ToolError(why)
+        charge = treegate.charge_call(cfg, caller.id, now)
+        if not charge.ok:
+            raise ToolError(charge.text())
+        verdict = treegate.deny("沒有這個 session")
+        w = None
+        try:
+            w = treegate.build_world(cfg, self.run, now, status_fn=lambda c, r: self._rows(light=False))
+            target = ids.resolve(w.rows, ref)
+            if isinstance(target, str):
+                verdict = treegate.deny(target)
+            else:
+                verdict = treegate.gate_common(w, caller.id, target.id)
+                if verdict.ok:
+                    verdict = check(w, caller.id, target.id)
+        except (OSError, tree.TreeError, dispatch.DispatchError, RegistryError, ToolError) as e:
+            verdict = treegate.deny(f"讀不到狀態（{e}），不執行")
+        if not verdict.ok:
+            if verdict.kind == treegate.TRANSIENT:
+                treegate.refund_call(cfg, caller.id, charge.charged, now)
+            raise ToolError(verdict.text())
+        return caller, target, charge, w
+
+    def tool_stop_child(self, args):
+        ref = _arg_str(args, "session")
+        caller, target, _charge, w = self._tree_gate("stop", ref, treegate.gate_stop)
+        row = w.by_id[caller.id]
+        try:
+            d = treeop.create(self.cfg, row, target, "stop", self.now_fn())
+        except (dispatch.DispatchError, OSError) as e:
+            raise ToolError(f"記不了這次停止：{e}") from e
+        self.mine.add(d.id)
+        pid = treeop.spawn_helper(self.cfg, self.run, d.id)
+        note = "已交給背景程序，用 dispatch_result 看結果；完成時會通知你" if pid else "背景程序沒有啟動，這筆會在半分鐘內失敗，沒有動作"
+        return {"dispatch": d.id, "state": "sent", "session": target.tmux, "note": note}
 
     def tool_cancel_dispatch(self, args):
         did = _arg_str(args, "id")

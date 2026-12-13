@@ -301,7 +301,10 @@ def build_parser():
 
     hk = sub.add_parser("hook")  # called by Claude Code's SessionStart hook, not listed in the help
     hk.add_argument("event", choices=["session-start"])
-    sub._choices_actions = [a for a in sub._choices_actions if a.dest != "hook"]
+    top = sub.add_parser("tree-op")  # started by stop_child (a process of its own), not listed in the help
+    top.add_argument("action", choices=["run"])
+    top.add_argument("id")
+    sub._choices_actions = [a for a in sub._choices_actions if a.dest not in ("hook", "tree-op")]
     return p
 
 
@@ -971,7 +974,7 @@ def _dispatch(cfg, args):
         # were). Dispatches (0.17) stop only the commands that use them: save, status, ui… go on after a revert.
         from . import migrate
         serve = cmd == "mcp" and args.action == "serve"
-        touches = serve or cmd in ("send", "send-batch", "dispatches") or (cmd == "new" and args.message is not None)
+        touches = serve or cmd in ("send", "send-batch", "dispatches", "tree-op") or (cmd == "new" and args.message is not None)
         rc = migrate.ensure(cfg, _err if serve else out, touches_dispatches=touches)
         if rc:
             return rc
@@ -1099,6 +1102,9 @@ def _dispatch(cfg, args):
                 return cmd_resend(cfg, run, out, args.id)
             return cmd_cancel(cfg, out, args.id)
         return cmd_dispatches(cfg, out, all_=args.all, by_target=args.by_target)
+    if cmd == "tree-op":
+        from . import treeop
+        return treeop.run_stop(cfg, run, args.id, out)
     if cmd == "tree":
         from .treecmd import cmd_tree
         return cmd_tree(cfg, run, out, args.action, list(args.args), none=args.none, as_json=args.json, ask=input,

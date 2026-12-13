@@ -1,0 +1,266 @@
+"""The dispatch-shaped record of a tree tool's action (stop_child, restore_child) and the helper that does the stop.
+
+A stop takes longer than a tool call may, and the parent that asked can end before it is over. So stop_child writes a
+dispatch (extra["tree_op"]) that dispatch_result, cancel and the completion notice already know, and starts `sampan
+tree-op run <id>` in a process of its own (it survives the parent). The record is not a message: nothing is pasted anywhere,
+no watcher judges a reply for it (send.advance hands it to advance_op, which only asks whether the helper is alive).
+
+The helper obeys the same rules again under the dispatches lock (nothing that was true at the call is trusted), marks the
+target `stopping` in the same transaction that makes the record `committed` (from then on it cannot be cancelled), and
+then runs the ordinary stop (session_run.cmd_stop: the same idle, worktree and several-agents checks a person's stop makes).
+"""
+import os
+import subprocess
+import sys
+import time
+from dataclasses import replace
+
+from . import actionlog, clock, dispatch, procs, tree
+from .screens import claude_input_state
+from .tmux import Tmux
+
+TREE_OP = "tree_op"
+STATE = "tree_op_state"  # "committed": the stop is under way, the record cannot be cancelled any more
+HELPER = "tree_helper"  # {"pid", "start"} of the helper that claimed it
+GRACE_S = 30  # a record with no helper pid yet is given this long (from its creation) before it counts as lost
+START_S = 60  # a helper only claims a record this young (an old one is not run by a late `tree-op run`)
+LOG_FILE = "tree-op.log"
+
+
+def is_tree_op(d):
+    return bool(d.extra.get(TREE_OP))
+
+
+def _iso(now):
+    return now.isoformat(timespec="seconds")
+
+
+def _text(kind, target):
+    return f"{'停止' if kind == 'stop' else '接回'} {target.tmux}"
+
+
+def create(cfg, caller, target, kind, now):
+    """Record the op (state sent, nothing queued for delivery). `caller` is the registry Row of the parent. A copy of it."""
+    with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
+        did = dispatch.new_id(items.ids)
+        text = _text(kind, target)
+        dispatch.write_outbox(cfg.state_dir, did, text)
+        d = dispatch.Dispatch(did, caller.tmux, caller.profile, caller.agent, target.tmux, target.agent, target.profile, text,
+                              "sent", _iso(now), sent_at=_iso(now), notify=True, from_kind="session", to_id=target.id,
+                              from_id=caller.id, raw=True, status="pasted", extra={TREE_OP: kind})
+        items.append(d)
+        return replace(d)
+
+
+def _set_helper(cfg, did, pid, start):
+    with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
+        d = next((x for x in items if x.id == did), None)
+        if d is not None and not d.extra.get(HELPER):
+            d.extra = {**d.extra, HELPER: {"pid": pid, "start": start}}
+
+
+def helper_env(cfg):
+    keep = ("PATH", "HOME", "TMUX_TMPDIR", "TMPDIR", "LANG", "LC_ALL", "USER", "SAMPAN_CONFIG", "SAMPAN_STATE_DIR", "XDG_STATE_HOME")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env["SAMPAN_STATE_DIR"] = str(cfg.state_dir)
+    return env
+
+
+def spawn_helper(cfg, run, did, *, popen=subprocess.Popen):
+    """Start `sampan tree-op run <did>` detached from this process (and the agent above it), and write its pid and start
+    time into the record at once: a record with no pid is only trusted for GRACE_S. Returns the pid, or None when it
+    could not be started (the record then fails by itself after GRACE_S)."""
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(cfg.state_dir / LOG_FILE, "ab") as log:
+            os.chmod(cfg.state_dir / LOG_FILE, 0o600)
+            argv = [sys.executable, "-m", "sampan", "tree-op", "run", did]
+            proc = popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=helper_env(cfg),
+                         close_fds=True)
+    except OSError:
+        return None
+    try:
+        _set_helper(cfg, did, proc.pid, procs.start_time(proc.pid, run))
+    except Exception:  # noqa: BLE001  the helper claims it itself in that case
+        pass
+    return proc.pid
+
+
+def helper_alive(run, helper):
+    """Whether the process the record names is still that process (a reused pid has another start time)."""
+    if not isinstance(helper, dict) or not isinstance(helper.get("pid"), int):
+        return False
+    start = procs.start_time(helper["pid"], run)
+    return start is not None and (helper.get("start") is None or start == helper.get("start"))
+
+
+def advance_op(cfg, run, d, now, finish):
+    """send.advance for a tree op: only ask whether the helper is alive. Never judges a reply."""
+    if d.state != "sent" or not is_tree_op(d):
+        return
+    helper = d.extra.get(HELPER)
+    if helper:
+        if not helper_alive(run, helper):
+            finish(d, "failed", now, "helper 已結束，結果不明（sampan status 看那個 session 現在的狀態）")
+        return
+    made = clock.parse_iso(d.created)
+    if made is not None and (now - made).total_seconds() > GRACE_S:
+        finish(d, "failed", now, "helper 沒有啟動，沒有動作")
+
+
+def cancel_refusal(d):
+    if is_tree_op(d) and d.extra.get(STATE) == "committed":
+        return f"派工 {d.id} 已經在執行，不能取消（停止進行中）"
+    return None
+
+
+# ---- the helper ---------------------------------------------------------------------------------------------------------------------------------
+
+class Stop(Exception):
+    """The stop does not go on; the message is the reason the record fails with."""
+
+
+def _log(cfg, line):
+    actionlog.append(cfg, "tree", [" ".join(line.split())])
+
+
+def _claim(cfg, run, did, now):
+    """Mark the record as this process's, or raise Stop. Only a fresh, unfinished, unclaimed tree_op record is taken."""
+    me = os.getpid()
+    with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
+        d = next((x for x in items if x.id == did), None)
+        if d is None or not is_tree_op(d) or d.extra.get(TREE_OP) != "stop":
+            raise Stop("不是停止的派工紀錄")
+        if d.state != "sent":
+            raise Stop(f"派工 {did} 已經是「{d.state}」")
+        made = clock.parse_iso(d.created)
+        if made is None or (now - made).total_seconds() > START_S:
+            raise Stop("紀錄太舊，不執行")
+        mine = {"pid": me, "start": procs.start_time(me, run)}
+        have = d.extra.get(HELPER)
+        if have and have.get("pid") != me and helper_alive(run, have):
+            raise Stop("已經有別的 helper 認領了")
+        d.extra = {**d.extra, HELPER: mine}
+        return replace(d)
+
+
+def _fail(cfg, did, now, reason):
+    from . import send
+    with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
+        d = next((x for x in items if x.id == did), None)
+        if d is not None and d.state == "sent":
+            send._finish(d, "failed", now, reason)
+            d.status = "failed"
+
+
+def _done(cfg, did, now, reply):
+    from . import send
+    with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
+        d = next((x for x in items if x.id == did), None)
+        if d is not None and d.state == "sent":
+            send._finish(d, "done", now, "", reply)
+            d.status = "replied"
+
+
+def input_is_empty(cfg, run, st):
+    """Whether the Claude in this session's pane has an empty input box (nothing typed that /exit would wipe with C-u).
+    False when it cannot be told."""
+    tmux = Tmux(run)
+    panes = [p for p in (tmux.panes() or []) if p.session == st.name]
+    if len(panes) != 1:
+        return False
+    return claude_input_state(tmux.capture(panes[0].pane_id, escapes=True)) == "empty"
+
+
+def run_stop(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, stop_fn=None, world_fn=None, empty_fn=None):
+    """The helper's work: returns 0 when the session was stopped, else 2 (the record says why). Never leaves `stopping` set."""
+    from . import limits, session_run, treegate
+    stop_fn = stop_fn or session_run.cmd_stop
+    world_fn = world_fn or treegate.build_world
+    empty_fn = empty_fn or input_is_empty
+    now = now_fn()
+    try:
+        d = _claim(cfg, run, did, now)
+    except Stop as e:
+        out(f"❌ {e}")
+        return 2
+    caller_id, target_id = d.from_id, d.to_id
+    marked = False
+    try:
+        try:
+            with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
+                cur = next((x for x in items if x.id == did), None)
+                if cur is None or cur.state != "sent":
+                    raise Stop("這筆派工已經被取消或結束，沒有動作")
+                w = world_fn(cfg, run, now, items=list(items))
+                v = treegate.gate_common(w, caller_id, target_id)
+                if v.ok:
+                    v = treegate.gate_stop(w, caller_id, target_id, ignore=(did,))
+                if not v.ok:
+                    raise Stop(v.text())
+                st = w.status[target_id]
+                if not empty_fn(cfg, run, st):
+                    raise Stop(f"{st.name} 的輸入框有還沒送出的字（或判斷不出來），不停，免得清掉它")
+                cur.extra = {**cur.extra, STATE: "committed"}
+                mark = {"pid": os.getpid(), "start": procs.start_time(os.getpid(), run), "at": _iso(now), "op": "stop"}
+                tree.edit_runtime(cfg.state_dir, lambda rt: rt.target(target_id).__setitem__("stopping", mark), now=now)
+                marked = True
+        except (OSError, dispatch.DispatchError, tree.TreeError) as e:
+            raise Stop(f"沒有動作：{e}") from e
+        name = w.by_id[target_id].tmux
+        _log(cfg, f"tree stop_child {name}#{target_id[:8]} 上級={w.by_id[caller_id].tmux}#{caller_id[:8]} 開始 "
+                  f"context={st.tokens or '?'} profile={st.profile} caller=session tty=無")
+        stopped, left, why, timed = [], [], {}, []
+        lines = []
+        stop_fn(cfg, run, lines.append, names=[name], timeout=limits.STOP_WAIT_S, stopped=stopped, left=left, why=why, timed=timed,
+                sleep=sleep)
+        finished = now_fn()
+        if name not in stopped:
+            reason = why.get(name) or "沒有停成"
+            if name in timed:
+                reason += "；/exit 可能還在對方的輸入框裡，sampan 沒有再按鍵，請 sampan status 看看或請人處理"
+            raise Stop(f"{name} {reason}")
+        note = ""
+        try:
+            from .registry import load_rows
+            row = next((r for r in load_rows(cfg.registry_path, codex_profile=cfg.codex.profile) if r.id == target_id), None)
+            record = treegate.stop_record(cfg, row, f"agent:{caller_id}") if row is not None else None
+
+            def fn(rt):
+                if record is not None:
+                    rt.target(target_id)["stopped_by"] = record
+                rt.add_event("target", target_id, "stop", finished)
+            tree.edit_runtime(cfg.state_dir, fn, now=finished)
+        except Exception as e:  # noqa: BLE001  the session is stopped: say it, and say what was lost
+            note = f"（停好了，但沒記下是你停的：{e}；之後 restore_child 接不回，要由人接回）"
+        _done(cfg, did, finished, f"已停止 {name}{note}")
+        _log(cfg, f"tree stop_child {name}#{target_id[:8]} 結果=ok {note}")
+        return 0
+    except Stop as e:
+        _fail(cfg, did, now_fn(), str(e))
+        _log(cfg, f"tree stop_child #{target_id[:8]} 結果=拒絕：{e}")
+        out(f"❌ {e}")
+        return 2
+    except Exception as e:  # noqa: BLE001  whatever it was, the record must not stay `sent` for ever
+        _fail(cfg, did, now_fn(), f"停止時出了意外：{type(e).__name__}: {e}")
+        _log(cfg, f"tree stop_child #{target_id[:8]} 結果=拒絕：意外 {type(e).__name__}")
+        return 2
+    finally:
+        if marked:
+            _unmark(cfg, target_id, now_fn)
+
+
+def now_fn():
+    return now_fn()
+
+
+def _unmark(cfg, target_id, now_fn):
+    """Drop `stopping` (only that: a stopped_by written a moment ago stays)."""
+    def fn(rt):
+        holder = rt.targets.get(target_id)
+        if holder:
+            holder.pop("stopping", None)
+    try:
+        tree.edit_runtime(cfg.state_dir, fn, now=now_fn())
+    except Exception:  # noqa: BLE001  it expires by itself after tree.STOPPING_S
+        pass
