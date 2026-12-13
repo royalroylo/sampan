@@ -82,12 +82,10 @@ def stop_record_valid(cfg, row, record, live_agent=None):
         return False
     want = record.get("transcript")
     have = conversation_stat(cfg, row)
-    if want is None:
-        if have is not None:
-            return False
-    else:
-        if not isinstance(want, dict) or have is None or (want.get("size"), want.get("mtime_ns")) != have:
-            return False
+    if want is None:  # nothing to compare then: whether a person resumed it in between cannot be told
+        return False
+    if not isinstance(want, dict) or have is None or (want.get("size"), want.get("mtime_ns")) != have:
+        return False
     agent = record.get("agent")
     if live_agent is not None and isinstance(agent, dict) and (agent.get("pid"), agent.get("start")) != tuple(live_agent):
         return False

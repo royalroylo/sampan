@@ -348,15 +348,14 @@ class McpTest(mcp.Base):
             x = next(i for i in items if i.id == d.id)
             x.state, x.status, x.reason = "failed", "failed", "boom"
             x.from_id = ""
-        server_calls = [("resend", {"dispatch_id": d.id})]
-        c = self.serve(mcp.Client([mcp.init(1)] + [mcp.call(2, "resend", {"dispatch_id": d.id}),
-                                                   mcp.call(3, "resend", {"dispatch_id": d.id, "context_k": 301})]),
+        # the first is refused (stopped, 300k, no number now); a second call, after it, carries a new number
+        c = self.serve(mcp.Client([mcp.init(1), mcp.call(2, "resend", {"dispatch_id": d.id})]),
                        run=FakeRunner(strict=True), confirm=False)
-        del server_calls
-        # the first one is refused (stopped, 300k, no number now); the second carries a new number
         self.assertTrue(c.response(2)["result"]["isError"])
         self.assertIn("context_k", mcp.tool_text(c.response(2)))
-        self.assertFalse(c.response(3)["result"]["isError"], c.response(3))
+        c = self.serve(mcp.Client([mcp.init(1), mcp.call(2, "resend", {"dispatch_id": d.id, "context_k": 301})]),
+                       run=FakeRunner(strict=True), confirm=False)
+        self.assertFalse(c.response(2)["result"]["isError"], c.response(2))
         self.assertEqual(next(x for x in self.dispatches() if x.id == d.id).extra["context_k"], 301)
 
     def test_the_schemas_describe_the_number(self):

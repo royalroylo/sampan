@@ -72,6 +72,16 @@ class TreeFileCompatTest(RuntimeBase):
         self.assertEqual((a["confirmed_at"], a["stopped_by"], a["events"]), ("c", {"by": "x"}, [1]))
         self.assertEqual(tree.load(self.state).get("a").extra["events"], [1])
 
+    def test_the_empty_keys_0_36_wrote_do_not_keep_an_entry_alive(self):
+        self.state.mkdir(parents=True)
+        empty = {"stopped_by": None, "stopped_by_root_at": None, "stopping": None, "events": []}
+        (self.state / "tree.json").write_text(json.dumps({"version": 1, "sessions": {
+            "a": {"parent": "p", "set_by": "human", **empty}, "b": {"parent": "", **empty}}}))
+        self.assertTrue(tree.load(self.state).get("b").is_empty())
+        tree.edit(self.state, lambda t: (setattr(t.ensure("a"), "parent", ""), setattr(t.ensure("a"), "set_by", "")))
+        data = json.loads((self.state / "tree.json").read_text())
+        self.assertEqual(data["sessions"], {})
+
     def test_confirmed_at_must_be_text(self):
         self.state.mkdir(parents=True)
         (self.state / "tree.json").write_text(json.dumps({"version": 1, "sessions": {"a": {"confirmed_at": 5}}}))

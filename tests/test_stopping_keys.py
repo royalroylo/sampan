@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -61,6 +62,13 @@ class DeliverTest(StoppingBase):
     def test_the_mark_of_another_session_does_not_matter(self):
         d = self.submit()
         self.mark(target=ID_A)
+        self.assertEqual(self.advance(tmux_runner(), d.id).state, "sent")
+
+    def test_a_mark_written_just_after_the_rounds_clock_still_counts(self):
+        d = self.submit()
+        self.mark(at=NOW + timedelta(seconds=2))
+        self.assertEqual(self.advance(tmux_runner(), d.id).state, "queued")
+        self.mark(at=NOW + timedelta(seconds=tree.STOPPING_SKEW_S + 30))  # a mark from the far future is not one
         self.assertEqual(self.advance(tmux_runner(), d.id).state, "sent")
 
     def test_an_old_mark_is_none(self):
@@ -343,7 +351,7 @@ class StopRecordTest(Base):
     def test_a_conversation_file_that_appeared_or_vanished_invalidates(self):
         rec = self.record()  # no file yet
         self.assertIsNone(rec["transcript"])
-        self.assertTrue(treegate.stop_record_valid(self.cfg, self.row(), rec))
+        self.assertFalse(treegate.stop_record_valid(self.cfg, self.row(), rec))  # nothing to compare: not trusted
         self.transcript(SID_B, [user("hi")])
         self.assertFalse(treegate.stop_record_valid(self.cfg, self.row(), rec))
         rec = self.record()

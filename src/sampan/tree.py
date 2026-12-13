@@ -45,6 +45,13 @@ class Entry:
 
 
 _ENTRY_FIELDS = tuple(f.name for f in fields(Entry) if f.name != "extra")
+_V036_EMPTY = {"stopped_by": None, "stopped_by_root_at": None, "stopping": None, "events": []}  # 0.36 wrote these into every entry
+
+
+def _extra_of(raw):
+    """The keys of an entry this version does not know; the four 0.36 wrote with their empty defaults are dropped (they
+    would keep an otherwise empty entry on disk for ever)."""
+    return {k: v for k, v in raw.items() if k not in _ENTRY_FIELDS and not (k in _V036_EMPTY and v == _V036_EMPTY[k])}
 
 
 @dataclass
@@ -148,7 +155,7 @@ def _parse(text):
             for key in ("owner", "parent", "set_at", "set_by", "confirmed_at"):
                 if key in known and not isinstance(known[key], str):
                     del known[key]
-            out.entries[id_] = Entry(**known, extra={k: v for k, v in raw.items() if k not in _ENTRY_FIELDS})
+            out.entries[id_] = Entry(**known, extra=_extra_of(raw))
             continue
         if not isinstance(raw, dict):
             raise _bad(f"{id_[:8]} 的項目不是物件")
@@ -156,7 +163,7 @@ def _parse(text):
             if not isinstance(raw.get(key, ""), str):
                 raise _bad(f"{id_[:8]} 的 {key} 不是字串")
         known = {k: raw[k] for k in _ENTRY_FIELDS if k in raw}
-        out.entries[id_] = Entry(**known, extra={k: v for k, v in raw.items() if k not in _ENTRY_FIELDS})
+        out.entries[id_] = Entry(**known, extra=_extra_of(raw))
     return out
 
 
@@ -444,13 +451,16 @@ def edit_runtime(state_dir, fn, *, now, wait=TREE_LOCK_WAIT_S):
     return rt
 
 
+STOPPING_SKEW_S = 10
+
+
 def stopping_of(rt, target_id, now):
     """The live `stopping` mark of a target (a dict) or None: absent, unreadable, or older than STOPPING_S is none."""
     mark = (rt.targets.get(target_id) or {}).get("stopping")
     if not isinstance(mark, dict):
         return None
     at = clock.parse_iso(mark.get("at"))
-    if at is None or not 0 <= now.timestamp() - at.timestamp() <= STOPPING_S:
+    if at is None or not -STOPPING_SKEW_S <= now.timestamp() - at.timestamp() <= STOPPING_S:  # a round's `now` may predate a mark written while it waited for a lock
         return None
     return mark
 
