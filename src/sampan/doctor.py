@@ -399,6 +399,25 @@ def _tree_trail(cfg):
     return oldest, found
 
 
+def _tree_switch(cfg, tr, t, by_id):
+    """The switch of the tree tools: [tree] enabled and the stamp `sampan tree enable` wrote must both hold."""
+    from . import tree as tree_mod
+    from . import treegate
+    stamp = tree_mod.stamp_of(tr)
+    problem = treegate.stamp_problem(cfg, tr) if stamp is not None else "沒有 enable 戳記"
+    if t.enabled and problem:
+        return [Check("warn", f"[tree] enabled = true，但沒有生效：{problem}", "sampan tree enable（逐項檢查後寫戳記）；戳記和 config 兩邊都成立才生效")]
+    if t.enabled:
+        pending = sum(1 for i, e in tr.entries.items() if e.parent and e.set_by.startswith("new_session:") and not e.confirmed_at and i in by_id)
+        text = f"總開關已開：戳記 {stamp.get('at', '?')}（版本 {stamp.get('version', '?')}）"
+        if pending:
+            return [Check("info", text + f"；{pending} 個 new_session 記下的上級還沒確認（不生效）", "sampan tree confirm <session>")]
+        return [Check("info", text)]
+    if stamp is not None and not problem:
+        return [Check("info", "有 enable 戳記但 [tree] enabled 不是 true：總開關沒開", "要用就把 config.toml 的 [tree] enabled 改成 true")]
+    return []
+
+
 def _tree(cfg):
     """[tree], tree.json and the notify tables: nothing at all without a [tree] section and without a tree.json (then only a wrong [notify.*] is said).
     Without a [tree] section (a tree.json that only new_session wrote) it says only what could not be read or is a loop, so such a machine's doctor
@@ -427,14 +446,17 @@ def _tree(cfg):
     if t.explicit:
         n = sum(1 for e in tr.entries.values() if not e.is_empty())
         out.append(Check("info", f"上下級：mode {t.mode}" + (f"，owner {t.owner}" if t.owner else "") + (f"，root {name(t.root)}" if t.root else "")
-                         + f"，{n} 個 session 有設定（這版只有欄位與顯示）"))
-        out += [Check("warn", p, "改 config.toml；這個鍵這版還沒有作用，用了預設值") for p in t.problems]
+                         + f"，{n} 個 session 有設定"))
+        out += [Check("warn", p, "改 config.toml；這個鍵用了預設值") for p in t.problems]
         if t.unknown:
             out.append(Check("warn", "[tree] 有這版不認得的鍵：" + "、".join(t.unknown), "拼錯了就改 config.toml；是較新版本的鍵就會被忽略"))
         if tr.newer:
             out.append(Check("warn", tree_mod.NEWER_NOTICE, "請升級 sampan"))
-        if t.enabled:
-            out.append(Check("info", "[tree] enabled = true：這版沒有總開關功能，不會有任何作用"))
+        out += _tree_switch(cfg, tr, t, by_id)
+        late = [k for k, v in (("owner_priority", t.owner_priority), ("floor_per_owner", t.floor_per_owner != 3),
+                               ("cross_owner_stop", t.cross_owner_stop)) if v]
+        if late:
+            out.append(Check("info", "[tree] " + "、".join(late) + " 這版還沒有作用（0.38 才有）"))
     if t.explicit and t.root:
         root = by_id.get(t.root)
         if rows and root is None:
@@ -452,11 +474,11 @@ def _tree(cfg):
     gone = sorted(i for i, e in tr.entries.items() if not e.is_empty() and i not in by_id) if rows else []
     if gone:
         out.append(Check("warn", "tree.json 有登記表裡沒有的 session：" + "、".join(i[:8] for i in gone),
-                         "session 已被 forget 或改過 id；這版不會自動清，要清就手動編輯 tree.json（先備份）"))
+                         "session 已被 forget 或改過 id；sampan tree prune 可以清掉（--dry-run 先看）"))
     dangling = sorted({e.parent for e in tr.entries.values() if e.parent and e.parent not in by_id}) if rows else []
     if dangling:
         out.append(Check("warn", "有上級指向登記表裡沒有的 session：" + "、".join(i[:8] for i in dangling),
-                         "sampan tree parent <session> --none 清掉，或換一個上級"))
+                         "sampan tree parent <session> --none 清掉，或 sampan tree prune"))
     if t.explicit and t.root and t.root in by_id and not looped:
         lost = sorted(name(i) for i, e in tr.entries.items() if e.parent and i in by_id and (tr.parent_chain(i) or [""])[-1] != t.root)
         if lost:

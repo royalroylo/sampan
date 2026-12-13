@@ -257,7 +257,7 @@ def edit(state_dir, fn, *, wait=TREE_LOCK_WAIT_S):
         text = _dump(tree)
         try:
             old = path.read_text(encoding="utf-8") if path.exists() else None
-            if old == text or (old is None and not any(not e.is_empty() for e in tree.entries.values())):
+            if old == text or (old is None and not tree.extra and not any(not e.is_empty() for e in tree.entries.values())):
                 return tree
             if old is not None:
                 _backup(state_dir, path)
@@ -296,6 +296,15 @@ class View:
     def root_name(self):
         row = self.by_id.get(self.cfg.tree.root)
         return row.tmux if row is not None else ""
+
+
+STAMP_KEY = "enable"  # top-level key of tree.json: what `tree enable` checked and when (0.37; treegate.switch_on reads it)
+
+
+def stamp_of(tree):
+    """The enable stamp (a dict) or None."""
+    s = tree.extra.get(STAMP_KEY)
+    return s if isinstance(s, dict) else None
 
 
 def view(cfg, rows):
@@ -449,6 +458,20 @@ def edit_runtime(state_dir, fn, *, now, wait=TREE_LOCK_WAIT_S):
         except OSError as e:
             raise TreeError(f"{RUNTIME_FILE} 寫不進去（{e}），沒有改") from e
     return rt
+
+
+def reset_runtime(state_dir):
+    """Remove tree-runtime.json (a person's `tree prune --runtime`: the file only holds what is in progress and the recent
+    actions). Under tree.lock. Returns True when a file was removed."""
+    path = Path(state_dir) / RUNTIME_FILE
+    with TreeLock(state_dir):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            raise TreeError(f"{RUNTIME_FILE} 刪不掉（{e}）") from e
+    return True
 
 
 STOPPING_SKEW_S = 10

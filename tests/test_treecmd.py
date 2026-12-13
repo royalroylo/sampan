@@ -408,13 +408,13 @@ class ShowRootTest(Base):
             self.assertEqual(self.cmd("root", "n"), 2)
 
 
-class NoEnableDisableTest(unittest.TestCase):
-    def test_enable_and_disable_do_not_exist(self):
+class ParserTest(unittest.TestCase):
+    def test_enable_disable_and_prune_are_actions(self):
         from sampan import cli
-        for word in ("enable", "disable"):
-            with self.subTest(word=word), self.assertRaises(SystemExit):
-                with mock.patch("sys.stderr"):
-                    cli.build_parser().parse_args(["tree", word])
+        for word in ("enable", "disable", "prune"):
+            self.assertEqual(cli.build_parser().parse_args(["tree", word]).action, word)
+        a = cli.build_parser().parse_args(["tree", "prune", "--dry-run", "--runtime"])
+        self.assertEqual((a.dry_run, a.runtime), (True, True))
 
     def test_the_parser_takes_the_four_actions(self):
         from sampan import cli

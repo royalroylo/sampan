@@ -19,6 +19,7 @@ NOTICE_MARKER in the state dir and the next command that may print shows the not
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -304,6 +305,74 @@ def running_0_16_servers(run, *, installed_at=installed_at):
             if started is not None and datetime.fromisoformat(started) < cutoff and pane.session not in names:
                 names.append(pane.session)
     return names
+
+
+_SHIM = re.compile(r"^python[0-9.]*$")
+
+
+def sampan_command(args):
+    """The sub-command words of a `sampan …` process, or None when the command line is not a sampan process. Decided from
+    argv (the program is `sampan`, or a python running the sampan script or `-m sampan`), never from a substring, so an
+    editor with sampan in its file name is not one."""
+    try:
+        words = shlex.split(args)
+    except ValueError:
+        words = args.split()
+    if not words:
+        return None
+    first = os.path.basename(words[0])
+    if first == "sampan":
+        return words[1:]
+    if _SHIM.match(first) and len(words) > 1:
+        if words[1] == "-m" and len(words) > 2 and words[2] == "sampan":
+            return words[3:]
+        if os.path.basename(words[1]) == "sampan":
+            return words[2:]
+    return None
+
+
+def stale_sampan_processes(run, *, installed_at=installed_at, me=None):
+    """The sampan processes that started before the installed package was written (so they run the version before the
+    last update), as dicts {pid, command, where}: where is the tmux session it runs in, "codex" for one under a Codex
+    app-server, "" for one outside both. A process whose start time ps cannot give counts as old (never guess it is new).
+    The process asking (me, default this one) and its ancestors are left out. installed_at unknown → None: the question
+    cannot be answered, and the caller must not treat that as "none"."""
+    at = installed_at() if callable(installed_at) else installed_at
+    if at is None:
+        return None
+    cutoff = datetime.fromtimestamp(int(at))
+    table = procs.list_procs(run)
+    skip, cur = set(), table.get(os.getpid() if me is None else me)
+    while cur is not None and cur.pid not in skip:
+        skip.add(cur.pid)
+        cur = table.get(cur.ppid)
+    found = []
+    for p in table.values():
+        if p.zombie or p.pid in skip:
+            continue
+        words = sampan_command(p.args)
+        if words is None:
+            continue
+        started = procs.start_time(p.pid, run)
+        if started is not None and datetime.fromisoformat(started) >= cutoff:
+            continue
+        found.append((p, " ".join(words[:2]) or "（畫面）"))
+    if not found:
+        return []
+    panes = Tmux(run).panes() or []
+    out = []
+    for p, command in found:
+        where = next((pane.session for pane in panes if procs.is_descendant(table, p.pid, pane.pane_pid)), "")
+        if not where:
+            anc, seen = table.get(p.ppid), set()
+            while anc is not None and anc.pid not in seen:
+                seen.add(anc.pid)
+                if "codex" in anc.args and "app-server" in anc.args:
+                    where = "codex"
+                    break
+                anc = table.get(anc.ppid)
+        out.append({"pid": p.pid, "command": command, "where": where})
+    return out
 
 
 def restart_notice(names):

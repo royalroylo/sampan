@@ -1,6 +1,8 @@
 """What the tree tools (0.37) judge from: the data helpers shared by stop_child, restore_child and the key points.
 
-This module grows with the tools; it starts with the two things the stopping marks need:
+This module grows with the tools; it starts with the things the stopping marks and the switch need:
+
+  switch_on         whether the tools may act at all: [tree] enabled AND a valid enable stamp (`sampan tree enable`)
 
   pending_for       the unfinished dispatches that involve a session (rule 7: a session with any is not stopped)
   stop_record_valid whether a `stopped_by` record still describes the session (rule 17: an agent may only reattach what an
@@ -8,9 +10,10 @@ This module grows with the tools; it starts with the two things the stopping mar
 
 Pure functions of what they are given where they can be; the conversation file is the one thing read from disk.
 """
+import hashlib
 import os
 
-from . import clock, send
+from . import clock, send, tree, update
 from .claude_state import find_transcript
 from .codex_state import find_rollout
 
@@ -90,3 +93,58 @@ def stop_record_valid(cfg, row, record, live_agent=None):
     if live_agent is not None and isinstance(agent, dict) and (agent.get("pid"), agent.get("start")) != tuple(live_agent):
         return False
     return True
+
+
+# ---- the switch --------------------------------------------------------------------------------------------------------------------------------
+
+MIN_VERSION = (0, 37, 0)  # the first version that has the tools: a stamp written by anything older is no stamp
+INSTALL_SLACK_S = 2  # the package's mtime and the stamp's time are both whole seconds
+
+
+def never_stop_hash(ids):
+    """A short digest of the never_stop ids (order does not matter), kept in the stamp so a change of the list needs a new
+    `tree enable`."""
+    return hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest()[:16]
+
+
+def stamp_problem(cfg, tr, installed_at=update.installed_at):
+    """Why the enable stamp in tree.json does not hold now ("" when it does). The stamp is bound to what it checked: the
+    version, root / mode / owner, [mcp] confirm, cross_owner_stop, Y10 for Codex, the never_stop list and the install time
+    (an upgrade or a downgrade after it means a new `tree enable`). Config alone never switches anything on."""
+    stamp = tree.stamp_of(tr)
+    if stamp is None:
+        return "沒有 enable 戳記（sampan tree enable）"
+    t = cfg.tree
+    if stamp.get("by") != "human":
+        return "enable 戳記不是人寫的"
+    version = update.base_version(str(stamp.get("version", "")))
+    if version is None or version < MIN_VERSION:
+        return f"enable 戳記是舊版寫的（{stamp.get('version') or '不明'}），要重新 sampan tree enable"
+    for key, now in (("root", t.root), ("mode", t.mode), ("owner", t.owner)):
+        if stamp.get(key) != now:
+            return f"[tree] {key} 和 enable 當時不同（{stamp.get(key)!r} → {now!r}），要重新 sampan tree enable"
+    if not cfg.mcp_confirm:
+        return "[mcp] confirm 不是 true"
+    if t.cross_owner_stop:
+        return "[tree] cross_owner_stop 要是 false（0.38 才有跨人）"
+    if t.codex_restore and not t.y10_checked:
+        return "[tree] codex_restore 要搭配 y10_checked = true"
+    if not t.never_stop:
+        return "[tree] never_stop 是空的"
+    if stamp.get("never_stop_hash") != never_stop_hash(t.never_stop):
+        return "[tree] never_stop 和 enable 當時不同，要重新 sampan tree enable"
+    at = clock.parse_iso(stamp.get("at"))
+    if at is None:
+        return "enable 戳記的時間讀不出來"
+    installed = installed_at() if callable(installed_at) else installed_at
+    if installed is not None and installed > at.timestamp() + INSTALL_SLACK_S:
+        return "sampan 在 enable 之後升過版或重裝過，要重新 sampan tree enable"
+    return ""
+
+
+def switch_on(cfg, tr, installed_at=update.installed_at):
+    """(on, why not): the tools act only when [tree] enabled is true AND the stamp holds."""
+    if not cfg.tree.enabled:
+        return False, "總開關未開（[tree] enabled 不是 true）"
+    why = stamp_problem(cfg, tr, installed_at)
+    return (False, why) if why else (True, "")

@@ -230,12 +230,14 @@ def build_parser():
     fd.add_argument("action", choices=["list", "add", "rename", "rm", "move"])
     fd.add_argument("args", nargs="*", help=argparse.SUPPRESS)
     fd.add_argument("--merge", action="store_true", help="同名的資料夾已存在時合併進去")
-    tr = sub.add_parser("tree", usage="sampan tree show [session] [--json] | parent <session> <parent|--none> | owner <session> <owner> | root [session] | confirm <session>",
-                        help="上下級：show 看、parent 設上級、owner 設負責人、root 看 [tree] root、confirm 確認 session 開 session 時記下的上級（只有你自己在一般終端機能改；這版只有欄位與顯示，沒有總開關）")
-    tr.add_argument("action", choices=["show", "parent", "owner", "root", "confirm"])
+    tr = sub.add_parser("tree", usage="sampan tree show [session] [--json] | parent <session> <parent|--none> | owner <session> <owner> | root [session] | confirm <session> | enable | disable | prune [--dry-run] [--runtime]",
+                        help="上下級：show 看、parent 設上級、owner 設負責人、root 看 [tree] root、confirm 確認 session 開 session 時記下的上級、enable／disable 開關上級對下級的 stop_child／restore_child（逐項檢查後寫戳記）、prune 清掉登記表裡已經沒有的項目（只有你自己在一般終端機能改）")
+    tr.add_argument("action", choices=["show", "parent", "owner", "root", "confirm", "enable", "disable", "prune"])
     tr.add_argument("args", nargs="*", help=argparse.SUPPRESS)
     tr.add_argument("--none", action="store_true", help="parent：清掉上級")
     tr.add_argument("--json", action="store_true", help="show：給機器讀的 JSON")
+    tr.add_argument("--dry-run", action="store_true", help="prune：只列出會清什麼")
+    tr.add_argument("--runtime", action="store_true", help="prune：連 tree-runtime.json 一起清（壞掉的整個刪掉）")
     nt = sub.add_parser("notify", usage="sampan notify test <owner> | list",
                         help="通知設定：test 送一個確認碼、要你在終端機輸入才算通過（只有你自己在一般終端機能跑）；list 看各 owner 的 [notify] 指令與最後通過時間")
     nt.add_argument("action", choices=["test", "list"])
@@ -1099,7 +1101,8 @@ def _dispatch(cfg, args):
         return cmd_dispatches(cfg, out, all_=args.all, by_target=args.by_target)
     if cmd == "tree":
         from .treecmd import cmd_tree
-        return cmd_tree(cfg, run, out, args.action, list(args.args), none=args.none, as_json=args.json, ask=input)
+        return cmd_tree(cfg, run, out, args.action, list(args.args), none=args.none, as_json=args.json, ask=input,
+                        dry_run=args.dry_run, runtime=args.runtime)
     if cmd == "notify":
         from .notify import cmd_notify
         return cmd_notify(cfg, run, out, args.action, list(args.args))

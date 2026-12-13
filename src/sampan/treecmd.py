@@ -10,7 +10,7 @@ import os
 import re
 import sys
 
-from . import actionlog, clock, ids, tree
+from . import actionlog, clock, ids, tree, treeenable, update
 from .config import OWNER_NAME_RE
 from .registry import RegistryError, load_rows
 from .send import CallerUnsure, caller_kind, lookup_caller
@@ -23,6 +23,9 @@ USAGE = {
     "owner": "sampan tree owner <session> <owner>",
     "root": "sampan tree root [session]",
     "confirm": "sampan tree confirm <session>",
+    "enable": "sampan tree enable",
+    "disable": "sampan tree disable",
+    "prune": "sampan tree prune [--dry-run] [--runtime]",
 }
 SET_NOTICE = "設定在你確認的時候被改了，請重新執行"
 SET_OWNER_HINT = "先設 [limits.owners] 或 [tree] owner"
@@ -175,16 +178,20 @@ def _yes(ask, prompt):
 
 # ---- the commands -----------------------------------------------------------------------------------------------------------------------------
 
-def cmd_tree(cfg, run, out, action, args, *, none=False, as_json=False, ask=input, isatty=None, pid=None, lookup=None, now=clock.now_iso):
+def cmd_tree(cfg, run, out, action, args, *, none=False, as_json=False, ask=input, isatty=None, pid=None, lookup=None, now=clock.now_iso,
+             dry_run=False, runtime=False, installed_at=update.installed_at, ps=update.stale_sampan_processes):
     """Exit codes: 0 done / nothing to do / declined, 2 refused or a wrong command line."""
     if action == "show":
         return _show(cfg, out, args, as_json)
     if action == "root":
         return _root(cfg, out, args)
-    want = {"parent": 1 if none else 2, "owner": 2, "confirm": 1}[action]
+    want = {"parent": 1 if none else 2, "owner": 2, "confirm": 1, "enable": 0, "disable": 0, "prune": 0}[action]
     if len(args) != want:
         out(f"❌ 用法：{USAGE[action]}")
         return 2
+    if action == "prune" and dry_run:  # lists only: no person needed
+        rows = _rows(cfg, out)
+        return 2 if rows is None else _prune(cfg, out, rows, True, runtime, ask, now, "caller=不查 tty=不查")
     kind, tty, problem = _guard(cfg, run, pid, lookup, isatty or _default_isatty)
     context = f"caller={kind} tty={'有' if tty else '無'}"
     if problem:
@@ -198,6 +205,12 @@ def cmd_tree(cfg, run, out, action, args, *, none=False, as_json=False, ask=inpu
         return _parent(cfg, out, rows, args, none, ask, now, context)
     if action == "confirm":
         return _confirm(cfg, out, rows, args, ask, now, context)
+    if action == "enable":
+        return _enable(cfg, run, out, rows, ask, now, context, installed_at, ps)
+    if action == "disable":
+        return _disable(cfg, out, ask, context)
+    if action == "prune":
+        return _prune(cfg, out, rows, dry_run, runtime, ask, now, context)
     return _owner(cfg, out, rows, args, ask, now, context)
 
 
@@ -364,6 +377,166 @@ def _owner(cfg, out, rows, args, ask, now, context):
     return _finish(cfg, out, apply, result, head, tail, f"✔ {row.tmux} 的 owner 是 {owner}")
 
 
+# ---- enable / disable / prune (0.37) -----------------------------------------------------------------------------------------------------------
+
+def _enable(cfg, run, out, rows, ask, now, context, installed_at, ps):
+    head = "tree enable"
+    tr = _tree_or_refuse(cfg, out)
+    if tr is None:
+        _log(cfg, f"{head} 結果=拒絕：tree.json 讀不出 {context}")
+        return 2
+    if tr.newer:
+        out(f"❌ {tree.NEWER_NOTICE}")
+        _log(cfg, f"{head} 結果=拒絕：tree.json 較新 {context}")
+        return 2
+    rep = treeenable.run_checks(cfg, rows, tr, run, now=clock.parse_iso(now()), installed_at=installed_at, ps=ps)
+    if rep.failures:
+        out("❌ 還不能啟用：")
+        for f in rep.failures:
+            out(f"  - {f}")
+        _log(cfg, f"{head} 結果=拒絕：{len(rep.failures)} 項檢查沒過：" + _clean("；".join(rep.failures)) + f" {context}")
+        return 2
+    skipped = []
+    if rep.lost:
+        out("這些 session 有上級，但上級鏈走不到 root：" + "、".join(rep.lost))
+        if not _yes(ask, "知道了、略過它們繼續？[y/N] "):
+            out("沒有啟用")
+            _log(cfg, f"{head} 結果=取消：上級鏈走不到 root {context}")
+            return 0
+        skipped = list(rep.lost)
+    confirm = []
+    for child, parent, opener in rep.unconfirmed:
+        by = f"（{opener.tmux} 開 session 時記下的）" if opener else ""
+        pname = parent.tmux if parent else "（不在登記表）"
+        if parent is not None and _yes(ask, f"確認 {pname} 是 {child.tmux} 的上級{by}？確認後它可以停掉和接回 {child.tmux} [y/N] "):
+            confirm.append((child.id, tr.get(child.id).parent, tr.get(child.id).set_by))
+    left = len(rep.unconfirmed) - len(confirm)
+    out(f"檢查都過了（{len(rep.passed)} 項）。啟用後，這台機器上 [tree] 設定的上級可以用 stop_child／restore_child 停掉和接回自己的下級"
+        f"（不是 never_stop 的、閒著的、同 owner 的）。" + (f"還有 {left} 個 new_session 記下的上級沒確認，它們不生效。" if left else ""))
+    try:
+        said = ask("確定要啟用就輸入 yes：").strip().lower()
+    except EOFError:
+        said = ""
+    if said != "yes":
+        out("沒有啟用")
+        _log(cfg, f"{head} 結果=取消 {context}")
+        return 0
+    result, at = [], now()
+    st = treeenable.stamp(cfg, rep, skipped, at)
+
+    def apply(t):
+        fresh = load_rows(cfg.registry_path, codex_profile=cfg.codex.profile)
+        again = treeenable.structure_failures(cfg, fresh, t)
+        if again:
+            raise _Refused("確認的時候設定變了：" + "；".join(again))
+        for child_id, parent_id, set_by in confirm:
+            cur = t.get(child_id)
+            if (cur.parent, cur.set_by) != (parent_id, set_by):
+                raise _Refused(SET_NOTICE)
+            v, m = confirm_verdict(cfg, fresh, t, child_id)
+            if v == REFUSE:
+                raise _Refused(m)
+            if v == OK:
+                cur.confirmed_at = at
+        t.extra[tree.STAMP_KEY] = st
+    extra = f"確認 {len(confirm)} 個上級" + (f"，略過 {len(skipped)} 個" if skipped else "")
+    tail = f"{context} {extra}"
+    done = ("✔ 戳記已寫" + ("，[tree] enabled 已是 true，現在生效。" if cfg.tree.enabled
+                           else "，還差一步：把 config.toml 的 [tree] enabled 改成 true（sampan 不會改設定檔）。")
+            + " config 或戳記任何一邊不成立都不生效。")
+    return _finish(cfg, out, apply, result, head, tail, done)
+
+
+def _disable(cfg, out, ask, context):
+    head = "tree disable"
+    result = []
+
+    def apply(t):
+        if tree.STAMP_KEY not in t.extra:
+            result.append("本來就沒有 enable 戳記")
+            return
+        del t.extra[tree.STAMP_KEY]
+    note = " config.toml 的 [tree] enabled 也請改回 false（戳記沒了就不生效，但留著 true 會讓 doctor 一直警告）。" if cfg.tree.enabled else ""
+    r = _finish(cfg, out, apply, result, head, context, "✔ 已清掉 enable 戳記，stop_child／restore_child 不會再動作。" + note)
+    return r
+
+
+def prune_plan(cfg, rows, tr):
+    """(orphans, dangling): ids in tree.json that are not in the registry, and the sessions whose parent is not."""
+    by_id = {r.id for r in rows if r.id}
+    orphans = sorted(i for i, e in tr.entries.items() if not e.is_empty() and i not in by_id)
+    dangling = sorted(i for i, e in tr.entries.items() if i in by_id and e.parent and e.parent not in by_id)
+    return orphans, dangling
+
+
+def _prune(cfg, out, rows, dry_run, runtime, ask, now, context):
+    head = "tree prune" + (" --dry-run" if dry_run else "") + (" --runtime" if runtime else "")
+    if not rows:
+        out("❌ 登記表是空的，不清（會把所有上下級設定當成孤兒）")
+        return 2
+    tr = _tree_or_refuse(cfg, out)
+    if tr is None:
+        _log(cfg, f"{head} 結果=拒絕：tree.json 讀不出 {context}")
+        return 2
+    orphans, dangling = prune_plan(cfg, rows, tr)
+    by_id = {r.id for r in rows if r.id}
+    rt_orphans, rt_broken = [], ""
+    if runtime:
+        rt, rt_broken = tree.read_runtime(cfg.state_dir)
+        rt_orphans = sorted({i for g in (rt.targets, rt.callers) for i in g if i not in by_id})
+    if not (orphans or dangling or rt_orphans or rt_broken):
+        out("✔ 沒有要清的")
+        return 0
+    for i in orphans:
+        out(f"  tree.json：{i[:8]} 不在登記表，整筆移除")
+    for i in dangling:
+        out(f"  tree.json：{i[:8]} 的上級不在登記表，清掉上級")
+    for i in rt_orphans:
+        out(f"  tree-runtime.json：{i[:8]} 不在登記表，移除")
+    if rt_broken:
+        out(f"  tree-runtime.json 讀不出來（{rt_broken}），整個刪掉重來")
+    if dry_run:
+        return 0
+    if not _yes(ask, "照上面清掉？[y/N] "):
+        out("沒有改")
+        _log(cfg, f"{head} 結果=取消 {context}")
+        return 0
+
+    def apply(t):
+        fresh = load_rows(cfg.registry_path, codex_profile=cfg.codex.profile)
+        if not fresh:
+            raise _Refused("登記表是空的，不清")
+        now_orphans, now_dangling = prune_plan(cfg, fresh, t)
+        for i in now_orphans:
+            del t.entries[i]
+        for i in now_dangling:
+            e = t.entries[i]
+            e.parent, e.confirmed_at = "", ""
+            if not e.owner:
+                e.set_at, e.set_by = "", ""
+    result = []
+    if orphans or dangling:
+        if _finish(cfg, out, apply, result, head, context, "✔ tree.json 清好了") != 0:
+            return 2
+    try:
+        if rt_broken:
+            tree.reset_runtime(cfg.state_dir)
+        elif rt_orphans:
+            def fn(rt):
+                for g in (rt.targets, rt.callers):
+                    for i in [i for i in g if i not in by_id]:
+                        del g[i]
+            tree.edit_runtime(cfg.state_dir, fn, now=clock.now_dt())
+    except (TreeError, OSError) as e:
+        out(f"❌ {e}")
+        _log(cfg, f"{head} 結果=拒絕：{e} {context}")
+        return 2
+    if runtime:
+        out("✔ tree-runtime.json 清好了")
+        _log(cfg, f"{head} 結果=ok（runtime） {context}")
+    return 0
+
+
 def _finish(cfg, out, apply, result, head, tail, done):
     """Run apply under tree.lock, then say and log what happened (after the lock is released)."""
     try:
@@ -452,6 +625,7 @@ def _root(cfg, out, args):
         out(f"要把 {r.tmux} 當 root，把這兩行寫進 config.toml（sampan 不會改設定檔）：")
         out("[tree]")
         out(f'root = "{r.id}"')
+        out(f'# [tree] never_stop 也是寫 id（不是名稱）：never_stop = ["{r.id}"]')
         return 0
     root = cfg.tree.root
     if not root:

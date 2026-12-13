@@ -229,9 +229,38 @@ class SectionTest(Base):
         fails = [c for c in self.checks() if c.level == "fail"]
         self.assertEqual(len(fails), 1)
 
-    def test_enabled_true_is_an_info_that_there_is_no_switch(self):
-        self.make("\n[tree]\nenabled = true\n")
-        self.assertTrue(any(c.level == "info" and "沒有總開關" in c.title for c in self.checks()))
+    def stamp(self, **over):
+        from sampan import treegate
+        base = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "by": "human", "version": "0.37.0", "root": "",
+                "mode": "single", "owner": "alice", "never_stop_hash": treegate.never_stop_hash([S1])}
+        tree.edit(self.state, lambda t: t.extra.__setitem__(tree.STAMP_KEY, {**base, **over}))
+
+    SWITCH = f'\n[tree]\nmode = "single"\nowner = "alice"\nnever_stop = ["{S1}"]\n'
+
+    def test_enabled_without_a_stamp_is_a_warn_that_it_does_not_take_effect(self):
+        self.make(self.SWITCH + "enabled = true\n")
+        warns = [c for c in self.checks() if c.level == "warn"]
+        self.assertTrue(any("沒有生效" in c.title and "沒有 enable 戳記" in c.title for c in warns), warns)
+
+    def test_enabled_with_a_valid_stamp_says_the_switch_is_on(self):
+        self.make(self.SWITCH + "enabled = true\n")
+        self.stamp()
+        self.assertTrue(any(c.level == "info" and "總開關已開" in c.title for c in self.checks()), self.levels())
+        self.assertFalse([c for c in self.checks() if c.level == "warn"])
+
+    def test_a_stale_stamp_is_a_warn(self):
+        self.make(self.SWITCH + "enabled = true\n")
+        self.stamp(owner="bob")
+        self.assertTrue(any(c.level == "warn" and "owner" in c.title for c in self.checks()), self.levels())
+
+    def test_a_stamp_without_enabled_is_an_info(self):
+        self.make(self.SWITCH)
+        self.stamp()
+        self.assertTrue(any(c.level == "info" and "總開關沒開" in c.title for c in self.checks()), self.levels())
+
+    def test_keys_that_only_0_38_uses_are_an_info(self):
+        self.make('\n[tree]\nfloor_per_owner = 5\nowner_priority = ["alice"]\n')
+        self.assertTrue(any(c.level == "info" and "0.38" in c.title and "floor_per_owner" in c.title for c in self.checks()))
 
     def test_a_chain_that_does_not_reach_the_root_is_a_warn(self):
         self.make(f'\n[tree]\nroot = "{S1}"\n')
