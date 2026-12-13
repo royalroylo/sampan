@@ -1058,10 +1058,6 @@ class StepsTest(MoveFixture):
         self.assertEqual([o[:3] for o in self.order], [("launch", "994-monitor", None), ("rc", "994-monitor", "%1")])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class MoveBackgroundQuestionTest(MoveFixture):
     """0.37.1: /exit that meets Claude's background-work question is answered Stay, and a typed draft stops the move."""
 
@@ -1101,3 +1097,63 @@ class MoveBackgroundQuestionTest(MoveFixture):
         self.assertEqual(self.keys, [])
         self.assertTrue(any("輸入框有還沒送出的字" in m for m in self.msgs), self.msgs)
         self.assertFalse(self.started)
+
+    def test_a_quoted_question_above_the_prompt_does_not_stop_a_normal_move(self):
+        from tests.test_session_stop import QUOTED
+        self.screen = QUOTED
+        self.assertEqual(self.move(), 0)
+        self.assertNotIn(["3"], self.keys)
+        self.assertTrue(self.started)
+
+    def test_an_open_question_gets_no_c_u_exit_or_enter(self):
+        self.exits_on_exit = False
+        self.screen = (Path(__file__).parent / "fixtures" / "claude_background_dialog.txt").read_text()
+        self.assertEqual(self.move(), 1)
+        self.assertEqual(self.keys, [["3"]])
+
+    def test_a_question_that_opens_a_few_rounds_after_exit_is_answered(self):
+        self.exits_on_exit = False
+        r = self.runner()
+        slept = []
+        dialog = (Path(__file__).parent / "fixtures" / "claude_background_dialog.txt").read_text()
+
+        def sleep(_s):
+            slept.append(1)
+            if len(slept) == 4:
+                self.screen = dialog
+        rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=sleep, proc_root=NO_PROC)
+        self.assertEqual(rc, 1)
+        self.assertIn(["3"], self.keys)
+        self.assertTrue(any("Stay" in m for m in self.msgs), self.msgs)
+
+    def test_the_last_look_at_the_timeout_answers_stay(self):
+        self.exits_on_exit = False
+        dialog = (Path(__file__).parent / "fixtures" / "claude_background_dialog.txt").read_text()
+        r = self.runner()
+        n = []
+
+        def cap(a):
+            n.append(1)
+            return cp(out="")
+        r.on(["tmux", "-u", "capture-pane"], cap)
+        cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=lambda _: None,
+                 proc_root=NO_PROC, timeout=3)
+        total = len(n)
+        self.keys.clear()
+        self.msgs.clear()
+        n.clear()
+
+        def cap2(a):
+            n.append(1)
+            return cp(out=dialog if len(n) >= total else "")
+        r.on(["tmux", "-u", "capture-pane"], cap2)
+        rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=lambda _: None,
+                      proc_root=NO_PROC, timeout=3)
+        self.assertEqual(rc, 1)
+        self.assertIn(["3"], self.keys)
+        self.assertFalse(any("秒內" in m for m in self.msgs), self.msgs)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

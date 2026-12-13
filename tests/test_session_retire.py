@@ -140,6 +140,16 @@ class RetireTest(Base):
         self.assertEqual(self.killed(r), [["tmux", "-u", "kill-session", "-t", "=a"]])
         self.assertIn("SIGTERM", self.text())
 
+    def test_force_with_an_open_background_question_sends_no_sigterm_and_does_not_mark(self):
+        from tests.test_session_stop import DIALOG
+        self.exit_on_keys = False
+        r = self.runner()
+        r.on(["tmux", "-u", "capture-pane"], lambda a: cp(out=DIALOG if a[a.index("-t") + 1] == "%1" else "➜  ~\n"))
+        self.assertEqual(self.retire(r, "a", timeout=4, force=True), 1)
+        self.assertEqual(self.sigtermed, [])
+        self.assertFalse(any("SIGTERM" in m for m in self.msgs), self.msgs)
+        self.assertNotEqual({x.tmux: x for x in load_rows(self.cfg.registry_path)}["a"].state, "retired")
+
     def test_force_that_does_not_end_the_agent_does_not_mark(self):
         self.exit_on_keys = False
         self.sigterm_works = False

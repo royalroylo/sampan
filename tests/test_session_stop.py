@@ -3,13 +3,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sampan.session_run import cmd_stop
+from sampan.session_run import BG_STAYED, cmd_stop
 from tests.fakes import FakeRunner, cp, pane_line, ps_line
 from tests.helpers import make_env
 from tests.test_claude_state import write_session
 
 FIXTURES = Path(__file__).parent / "fixtures"
 DIALOG = (FIXTURES / "claude_background_dialog.txt").read_text()
+QUOTED = DIALOG + "\n" + (FIXTURES / "claude_empty_placeholder.ansi").read_text()  # the words in the conversation, above the prompt
 DRAFT = (FIXTURES / "claude_draft.ansi").read_text()
 EMPTY = (FIXTURES / "claude_empty_placeholder.ansi").read_text()
 A = "aaaaaaaa-0000-4000-8000-000000000001"
@@ -258,7 +259,7 @@ class StopTest(unittest.TestCase):
         r = self.dialog_runner(closes=False)
         left, why, timed = [], {}, []
         self.assertEqual(self.stop(r, names=("a",), left=left, why=why, timed=timed, force=True), 1)
-        self.assertEqual((left, timed), (["a"], ["a"]))
+        self.assertEqual((left, timed), (["a"], []))  # not a timeout: retire must not think SIGTERM went out
         self.assertIn("沒能選 Stay", why["a"])
         self.assertEqual(self.killed, [])  # nothing is killed under an open question, --force or not
         self.assertEqual(sum(k[-1] == "3" for k in r.sent_keys()), 1)  # one answer, not a stream of keys
@@ -294,6 +295,115 @@ class StopTest(unittest.TestCase):
         r = self.runner()
         self.assertEqual(self.stop(r, names=("a",)), 0)
         self.assertIn(["-t", "%1", "C-u"], r.sent_keys())
+
+    def exit_opens_question(self, pane="%1", closes=True):
+        """The question appears only once /exit + Enter was sent (as Claude does with a schedule set)."""
+        self.exit_on_keys = False
+        r = self.runner()
+
+        def send_keys(args):
+            if args[-2:] == ["/exit", "Enter"] and args[4] == pane:
+                self.screens[pane] = DIALOG
+            elif args[-1] == "3" and closes:
+                self.screens[pane] = ""
+            return cp()
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+        return r
+
+    def test_a_quoted_question_above_the_prompt_is_not_a_question(self):
+        from sampan.session_run import background_dialog
+        self.assertIsNone(background_dialog(QUOTED))
+        self.assertEqual(background_dialog(DIALOG), "3")
+        self.screens["%1"] = QUOTED
+        r = self.runner()
+        self.assertEqual(self.stop(r, names=("a",)), 0)  # a normal stop: /exit ended it, no number key pressed
+        self.assertEqual([k for k in r.sent_keys() if k[-1] in ("1", "2", "3")], [])
+
+    def test_the_question_needs_its_title_and_all_three_options_at_the_bottom(self):
+        from sampan.session_run import background_dialog
+        no_stay = "\n".join(DIALOG.splitlines()[:-1])
+        self.assertIsNone(background_dialog(no_stay))
+        self.assertIsNone(background_dialog("1. Exit and stop tasks\n2. Move to background\n3. Stay\n"))  # no title
+        self.assertEqual(background_dialog(DIALOG + "\n Esc to cancel\n"), "3")  # one hint line may follow
+        self.assertEqual(background_dialog(DIALOG.replace("3. Stay", "4. Stay")), "4")  # the key is read from the line
+
+    def test_an_open_question_gets_no_c_u_exit_or_enter(self):
+        r = self.dialog_runner()
+        self.stop(r, names=("a",))
+        keys = r.sent_keys()
+        self.assertNotIn(["-t", "%1", "C-u"], keys)
+        self.assertFalse([k for k in keys if "/exit" in k or k[-1] == "Enter"], keys)
+        self.assertEqual([k[-1] for k in keys], ["3"])
+
+    def test_a_question_that_opens_after_exit_is_answered_stay(self):
+        r = self.exit_opens_question()
+        left, why = [], {}
+        self.assertEqual(self.stop(r, names=("a",), left=left, why=why), 1)
+        keys = r.sent_keys()
+        self.assertIn(["-t", "%1", "3"], keys)
+        self.assertNotIn(["-t", "%1", "1"], keys)
+        self.assertEqual((left, why["a"]), (["a"], BG_STAYED))
+        self.assertTrue(any("Stay" in m for m in self.msgs))
+
+    def test_the_last_look_after_the_wait_still_answers_stay(self):
+        def run(from_capture):
+            self.exit_on_keys = False
+            self.screens = {}
+            r = self.runner()
+            n = []
+
+            def cap(a):
+                if a[a.index("-t") + 1] != "%1":
+                    return cp()
+                n.append(1)
+                return cp(out=DIALOG if from_capture is not None and len(n) >= from_capture else "")
+            r.on(["tmux", "-u", "capture-pane"], cap)
+
+            def send_keys(args):
+                if args[-1] == "3":
+                    n.append("key")
+                return cp()
+            r.on(["tmux", "-u", "send-keys"], send_keys)
+            left, why = [], {}
+            self.stop(r, names=("a",), timeout=2, left=left, why=why)
+            return r, n, left, why
+        _r, n, _left, _why = run(None)
+        total = sum(1 for x in n if x == 1)
+        r, n, left, why = run(total)  # only the very last capture shows the question
+        self.assertIn(["-t", "%1", "3"], r.sent_keys())
+        self.assertEqual(left, ["a"])
+        self.assertNotIn("秒內沒結束", why["a"])
+
+    def test_a_mixed_stop_reports_each_session_on_its_own(self):
+        write_session(self.cfg, "work", 201, sid=B, tmux="b:@2.%2", status="idle")
+        r = self.exit_opens_question(pane="%2")
+
+        def send_keys(args):
+            if args[-2:] == ["/exit", "Enter"]:
+                if args[4] == "%1":
+                    self.alive.discard(200)
+                elif args[4] == "%2":
+                    self.screens["%2"] = DIALOG
+            elif args[-1] == "3":
+                self.screens["%2"] = ""
+            return cp()
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+        stopped, left, why, timed = [], [], {}, []
+        rc = self.stop(r, stopped=stopped, left=left, why=why, timed=timed)
+        self.assertEqual(rc, 1)
+        self.assertEqual(stopped, ["a"])
+        self.assertEqual(sorted(left), ["b", "me"])  # me: sampan's own pane
+        self.assertEqual((why["b"], timed), (BG_STAYED, []))
+        self.assertTrue(any("預約問題已選 Stay 1" in m for m in self.msgs), self.msgs)
+
+    def test_the_summary_counts_a_draft_a_stay_and_an_open_question(self):
+        self.screens["%1"] = DRAFT
+        self.stop(self.runner(), names=("a",))
+        self.assertTrue(any(m.startswith("sampan stop：") and "輸入框有字 1" in m for m in self.msgs), self.msgs)
+        self.msgs.clear()
+        r = self.dialog_runner(closes=False)
+        self.stop(r, names=("a",))
+        self.assertTrue(any(m.startswith("sampan stop：") and "預約問題還開著 1" in m for m in self.msgs), self.msgs)
 
     def test_force_reverifies_pid_before_kill(self):
         # Review R2: pid reused by another process while waiting -> must not kill

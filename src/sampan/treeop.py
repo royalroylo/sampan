@@ -231,7 +231,7 @@ def run_stop(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, stop_
         finished = now_fn()
         if name not in stopped:
             reason = why.get(name) or "沒有停成"
-            if name in timed:
+            if name in timed or why.get(name) == session_run.BG_OPEN:
                 keep_mark = True  # the pane may still hold /exit or an open question: the mark runs out by itself, nothing is pasted meanwhile
                 if reason != session_run.BG_OPEN:  # that one already says what is on the screen
                     reason += "；沒結束，畫面停在什麼不明（可能是 /exit 還在輸入框，也可能是選單或問題），sampan 沒有再按鍵，請 sampan status 看看或請人處理"

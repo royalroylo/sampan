@@ -213,7 +213,7 @@ class HelperTest(GateBase):
 
     def test_a_question_that_stays_open_keeps_the_mark_and_says_so_once(self):
         from sampan.session_run import BG_OPEN
-        self.assertEqual(self.go(stop_fn=self.stop_fn(ok=False, why=BG_OPEN, timed=True)), 2)
+        self.assertEqual(self.go(stop_fn=self.stop_fn(ok=False, why=BG_OPEN)), 2)
         reason = self.record().reason
         self.assertIn("沒能選 Stay", reason)
         self.assertNotIn("畫面停在什麼不明", reason)
