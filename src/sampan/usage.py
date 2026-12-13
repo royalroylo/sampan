@@ -210,6 +210,16 @@ def _levels(u, now):
     return [(label, w, lv) for (label, w), lv in zip(live, levels)], bool(reached and not stored)
 
 
+def near_limit(u, now, at=WARN_AT):
+    """The windows ("5h", "週") that are at `at` percent or more (not past their reset), plus "已達上限" when the limit was
+    reached with no window to say which. [] when none or u is None."""
+    if u is None:
+        return []
+    levels, reached_blind = _levels(u, now)
+    out = [label for label, w, lv in levels if lv == 2 or w.used >= at]
+    return out + (["已達上限"] if reached_blind else [])
+
+
 def usage_alert(u, now):
     """"err" (a window used up, or the limit reached), "warn" (a window at 80% or more) or "". Windows past their
     reset do not count."""

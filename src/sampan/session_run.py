@@ -793,8 +793,13 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
     return 1 if busy or unknown or timed_out or worktrees or blind or multi_hit else 0
 
 
+def in_worktree(agent, cwd):
+    """A Claude session started inside a worktree it made: /exit asks Keep / Remove, and a wrong answer deletes commits."""
+    return agent == "claude" and WORKTREE_MARK in (cwd or "")
+
+
 def _in_worktree(lc):
-    return lc.agent == "claude" and WORKTREE_MARK in lc.cwd
+    return in_worktree(lc.agent, lc.cwd)
 
 
 _KEEP_RE = re.compile(r"^\W*\d+\.\s+Keep worktree")
