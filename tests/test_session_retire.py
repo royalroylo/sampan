@@ -159,6 +159,15 @@ class RetireTest(Base):
         self.assertIn("取消預約", text)
         self.assertNotIn("等它閒了再 retire", text)
 
+    def test_a_draft_says_to_send_or_clear_it(self):
+        from tests.test_session_stop import DRAFT
+        r = self.runner()
+        r.on(["tmux", "-u", "capture-pane"], lambda a: cp(out=DRAFT if a[a.index("-t") + 1] == "%1" else "➜  ~\n"))
+        self.assertEqual(self.retire(r, "a"), 1)
+        text = "\n".join(self.msgs)
+        self.assertIn("送出或清掉", text)
+        self.assertNotIn("等它閒了再 retire", text)
+
     def test_force_that_does_not_end_the_agent_does_not_mark(self):
         self.exit_on_keys = False
         self.sigterm_works = False

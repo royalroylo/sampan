@@ -44,7 +44,7 @@ class MoveFixture(unittest.TestCase):
         self.has_file = True       # whether claude has a session file
         self.status = "idle"
         self.cwd = str(self.old)
-        self.screen = ""
+        self.screen = EMPTY_PROMPT  # an idle Claude with an empty input box
         self.trust_shows = None    # path shown by the trust prompt after launch; None = no prompt appears
         self.exits_on_exit = True
         self.started = False
@@ -1157,6 +1157,33 @@ class MoveBackgroundQuestionTest(MoveFixture):
         self.screen = (Path(__file__).parent / "fixtures" / "claude_background_dialog.txt").read_text()
         self.assertEqual(self.move(), 1)
         self.assertFalse(self.dest.exists())
+
+    def test_an_agent_that_exits_during_the_wait_gets_no_key_in_its_shell(self):
+        from tests.test_session_stop import AFTER_EXIT
+        self.exits_on_exit = False
+        r = self.runner()
+
+        def sleep(_s):
+            if self.claude == 200:  # it leaves during the first wait; the shell shows its last reply
+                self.claude, self.screen = None, AFTER_EXIT
+                self.sync_files()
+        rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=sleep, proc_root=NO_PROC)
+        self.assertEqual(rc, 0, self.msgs)
+        self.assertNotIn(["3"], self.keys)
+        self.assertTrue(self.started)
+
+    def test_an_unreadable_screen_stops_the_move_before_any_key(self):
+        self.screen = ""
+        self.assertEqual(self.move(), 1)
+        self.assertEqual(self.keys, [])
+        self.assertTrue(any("讀不到畫面" in m for m in self.msgs), self.msgs)
+        self.assertFalse(self.dest.exists())
+
+    def test_a_dry_run_reports_an_open_question_and_presses_nothing(self):
+        self.screen = (Path(__file__).parent / "fixtures" / "claude_background_dialog.txt").read_text()
+        self.assertEqual(self.move(dry_run=True), 1)
+        self.assertEqual(self.keys, [])
+        self.assertTrue(any("dry-run 沒按鍵" in m for m in self.msgs), self.msgs)
 
 
 if __name__ == "__main__":

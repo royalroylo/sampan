@@ -3,7 +3,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sampan.session_run import BG_MAYBE, BG_OPEN, BG_STAYED, cmd_stop
+from sampan.session_run import (
+    BG_BLIND,
+    BG_DRY,
+    BG_MAYBE,
+    BG_OPEN,
+    BG_STAYED,
+    _stay_out,
+    background_dialog,
+    background_maybe,
+    cmd_stop,
+)
 from tests.fakes import FakeRunner, cp, pane_line, ps_line
 from tests.helpers import make_env
 from tests.test_claude_state import write_session
@@ -12,6 +22,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 DIALOG = (FIXTURES / "claude_background_dialog.txt").read_text()
 QUOTED = DIALOG + "\n" + (FIXTURES / "claude_empty_placeholder.ansi").read_text()  # the words in the conversation, above the prompt
 DRAFT = (FIXTURES / "claude_draft.ansi").read_text()
+AFTER_EXIT = DIALOG + "\n➜  proj git:(main)\n"  # the shell's screen once Claude has gone, its last reply quoting the question
 STATUS_DIALOG = (FIXTURES / "claude_background_dialog_status.txt").read_text()  # a hint line and a two-row status line under it
 EMPTY = (FIXTURES / "claude_empty_placeholder.ansi").read_text()
 
@@ -38,6 +49,7 @@ class StopTest(unittest.TestCase):
         self.reparented = set()  # pid replaced by another process (tests re-verification before force)
         self.exit_on_keys = True
         self.screens = {}
+        self.die_after = None
         self.msgs, self.killed = [], []
         self.panes = [pane_line("a", "%1", 100, "claude", "/c"), pane_line("b", "%2", 101, "claude", "/c"),
                       pane_line("me", "%3", 102, "claude", "/c")]
@@ -46,6 +58,12 @@ class StopTest(unittest.TestCase):
         write_session(self.cfg, "alice", 202, sid=C, tmux="me:@3.%3", status="idle")
 
     def ps(self, _args):
+        if self.die_after is not None:  # the agent exits after that many more process listings
+            if self.die_after == 0:
+                self.alive.discard(200)
+                self.die_after = None
+            else:
+                self.die_after -= 1
         lines = [ps_line(pp, 1, "-zsh", "-zsh") for pp in (100, 101, 102, 103)]
         for pid in sorted(self.alive):
             if pid in self.reparented:
@@ -55,8 +73,8 @@ class StopTest(unittest.TestCase):
         return cp(out="\n".join(lines) + "\n")
 
     def screen_of(self, pane):
-        """What capture-pane shows for a pane (a test sets self.screens[pane]; nothing is the default)."""
-        return self.screens.get(pane, "")
+        """What capture-pane shows for a pane (a test sets self.screens[pane]; an empty input box is the default)."""
+        return self.screens.get(pane, EMPTY)
 
     def runner(self):
         r = FakeRunner(strict=True)
@@ -467,6 +485,100 @@ class StopTest(unittest.TestCase):
         r = self.dialog_runner(closes=False)
         self.stop(r, names=("a",))
         self.assertTrue(any(m.startswith("sampan stop：") and "預約問題還開著 1" in m for m in self.msgs), self.msgs)
+
+    # ---- round 4: exit races, unreadable screens, dry runs, the edges of both readings ----
+
+    def test_an_agent_that_exits_just_before_the_look_gets_no_key_in_its_shell(self):
+        self.exit_on_keys = False
+        r = self.runner()
+
+        def send_keys(args):
+            if args[-2:] == ["/exit", "Enter"] and args[4] == "%1":
+                self.screens["%1"] = AFTER_EXIT
+            return cp()
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+
+        def sleep(_s):
+            if self.die_after is None and 200 in self.alive:
+                self.die_after = 1  # the loop's own listing still sees it; the look right after does not
+        stopped, left = [], []
+        rc = cmd_stop(self.cfg, r, self.msgs.append, names=("a",), own_pane="%3", sleep=sleep, proc_root=NO_PROC,
+                      kill=lambda *_: None, timeout=10, stopped=stopped, left=left)
+        self.assertEqual((rc, stopped, left), (0, ["a"], []))
+        self.assertEqual([k for k in r.sent_keys() if k[-1] in ("1", "2", "3")], [])
+
+    def test_a_quoted_question_with_a_short_tail_above_an_ordinary_box_is_not_pressed(self):
+        box = "\n".join(EMPTY.rstrip("\n").splitlines()[-5:-1]) + "\n"  # the box and one status line: a 4-line tail
+        short = DIALOG + box
+        self.assertIsNone(background_dialog(short))
+        self.assertFalse(background_maybe(short))
+        self.screens["%1"] = short
+        r = self.runner()
+        self.assertEqual(self.stop(r, names=("a",)), 0)
+        self.assertEqual([k for k in r.sent_keys() if k[-1] in ("1", "2", "3")], [])
+
+    def test_an_unreadable_screen_gets_no_exit_and_no_sigterm(self):
+        self.screens["%1"] = ""
+        r = self.runner()
+        left, why, timed = [], {}, []
+        self.assertEqual(self.stop(r, names=("a",), force=True, left=left, why=why, timed=timed), 1)
+        self.assertEqual((r.sent_keys(), left, why["a"], timed, self.killed), ([], ["a"], BG_BLIND, [], []))
+
+    def test_a_screen_that_goes_unreadable_after_exit_gets_no_sigterm(self):
+        self.exit_on_keys = False
+        r = self.runner()
+
+        def send_keys(args):
+            if args[-2:] == ["/exit", "Enter"] and args[4] == "%1":
+                self.screens["%1"] = ""
+            return cp()
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+        left, why, timed = [], {}, []
+        self.assertEqual(self.stop(r, names=("a",), force=True, timeout=4, left=left, why=why, timed=timed), 1)
+        self.assertEqual((left, why["a"], timed, self.killed), (["a"], BG_BLIND, [], []))
+
+    def test_the_title_alone_or_options_behind_text_are_never_pressed(self):
+        title_only = "Background work is running\n"
+        self.assertIsNone(background_dialog(title_only))
+        self.assertTrue(background_maybe(title_only))  # held back, not pressed
+        one_logged = ("Background work is running\n log: 1. Exit and stop tasks\n 2. Move to background and exit\n"
+                      " 3. Stay\n")
+        self.assertIsNone(background_dialog(one_logged))
+        stay_logged = "Background work is running\n 1. Exit and stop tasks\n 2. Move to background and exit\n log: 3. Stay\n"
+        self.assertIsNone(background_dialog(stay_logged))
+
+    def test_five_lines_under_the_options_are_too_many(self):
+        self.assertEqual(background_dialog(DIALOG + "a\nb\nc\nd\n"), "3")
+        self.assertIsNone(background_dialog(DIALOG + "a\nb\nc\nd\ne\n"))
+
+    def test_a_title_more_than_30_lines_up_holds_nothing_back(self):
+        far = DIALOG + "".join(f"line {n}\n" for n in range(31))
+        self.assertFalse(background_maybe(far))
+        self.screens["%1"] = far
+        r = self.runner()
+        self.assertEqual(self.stop(r, names=("a",)), 0)
+        self.assertIn(["-t", "%1", "/exit", "Enter"], r.sent_keys())
+
+    def test_after_stay_a_question_only_the_loose_reading_sees_is_still_open(self):
+        class T:
+            def __init__(self):
+                self.shown, self.keys = [DIALOG, tall(25)], []
+
+            def capture(self, _p, escapes=False):
+                return self.shown.pop(0) if len(self.shown) > 1 else self.shown[0]
+
+            def send_keys(self, _p, *k):
+                self.keys.append(k)
+        t = T()
+        self.assertEqual(_stay_out(t, "%1", lambda _s: None), "open")
+        self.assertEqual(t.keys, [("3",)])
+
+    def test_a_dry_run_reports_an_open_question_and_presses_nothing(self):
+        self.screens["%1"] = DIALOG
+        r = self.runner()
+        why = {}
+        self.assertEqual(self.stop(r, names=("a",), dry_run=True, why=why), 1)
+        self.assertEqual((r.sent_keys(), why["a"]), ([], BG_DRY))
 
     def test_force_reverifies_pid_before_kill(self):
         # Review R2: pid reused by another process while waiting -> must not kill
