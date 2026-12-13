@@ -55,11 +55,15 @@ floor_per_owner = 3    # read but inactive in 0.37 (the reattach count check use
 
 ## What `y10_checked` asks you to confirm
 
-The key name is kept from 0.36. `tree enable` refuses until you set it to `true` yourself after reading this, and the stamp is bound to its value. It is a **conservative proxy, not the result of a formal investigation**: these are the blind spots of the conditions sampan can check.
+The key name is kept from 0.36. `tree enable` refuses until you set it to `true` yourself after reading this, and the stamp is bound to its value. What follows is what sampan cannot check today. It comes from a small test (Claude Code 2.1.332, Codex 0.172.0); it is not a guarantee, and other versions may differ:
 
-Reattaching (`restore_child`): the session re-reads its whole conversation, which costs quota and time (hence `soft_ctx` / `hard_ctx`), and its Remote Control connection can drop on a reattach (sampan resets it; check `sampan status` afterwards). Agents do not reattach Codex sessions in this version.
+**Reattaching** (`restore_child`): the session re-reads its whole conversation, which costs quota and time (hence `soft_ctx` / `hard_ctx`). For a session with Remote Control on, the phone showed the same session after the reattach in the test (same name, history intact); sampan resets the name, and `sampan status` afterwards is worth a look. Agents do not reattach Codex sessions in this version: in the test a reattached Codex session once stopped at an update prompt while sampan reported it as reattached.
 
-Stopping (`stop_child`): "nobody is attached" only looks at tmux attach. A session somebody is watching or using through Remote Control looks unused and can be stopped. Scheduled or background work the session started (`/loop`, a Monitor, a scheduled wake-up) cannot be seen at all; `idle_min` of inactivity is only a stand-in for it, and stopping the session ends that work for good. Setting `true` says you understand these limits and accept agents stopping and reattaching their own children within the rules above.
+**Stopping** (`stop_child`):
+- "Nobody is attached" only looks at tmux attach; it cannot see someone using the session through Remote Control. When the session is stopped, the phone shows that session as archived and not writable, and after a reattach the same one came back in the test; what happens to text typed on the phone but not yet sent was not tested.
+- A session with a `/loop` schedule makes Claude ask "Background work is running" on exit. From 0.37.1 sampan answers Stay for you (nothing is lost): that stop fails with the reason, and the schedule is still there. To stop such a session, cancel the schedule first, or answer the question yourself. If you choose "Exit and stop tasks", the schedule is gone, a reattach does not bring it back, and the triggers missed while it was stopped are not made up; if you choose "Move to background and exit", the conversation splits into a second copy (a new conversation id) that keeps running in the background, and the original shows as stopped in sampan. sampan cannot tell whether an idle session has such a schedule; it only uses `idle_min` of inactivity as a stand-in, so a session whose schedule fires less often than `idle_min` looks idle, and the stop of that one meets the question above. Other kinds of schedules (for example a dynamic `/loop`) were not tested. A session running background shell work (a Monitor, for example) is treated as busy and gets no stop.
+
+Setting `true` says you understand these limits and accept agents stopping and reattaching their own children within the rules above.
 
 ## The tools
 

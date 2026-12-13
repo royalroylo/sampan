@@ -55,11 +55,15 @@ floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 
 
 ## y10_checked 要你確認什麼
 
-這個鍵名沿用 0.36。`tree enable` 要你讀完這一段、自己把它設成 `true` 才會通過，蓋章也綁著它的值。這是**保守的代理條件，不是正式調查的結論**：下面是 sampan 能檢查的條件之外的盲點。
+這個鍵名沿用 0.36。`tree enable` 要你讀完這一段、自己把它設成 `true` 才會通過，蓋章也綁著它的值。下面是 sampan 目前檢查不到的事，來自一次小規模實測（Claude Code 2.1.332、Codex 0.172.0），不是保證，別的版本可能不同：
 
-接回（`restore_child`）：session 會重新讀完整段對話，花額度和時間（所以有 `soft_ctx`／`hard_ctx`）；接回時它的 Remote Control 連線可能斷掉（sampan 會重設，之後請用 `sampan status` 看一下）。這個版本 agent 不接回 Codex session。
+**接回**（`restore_child`）：session 會重新讀完整段對話，花額度和時間（所以有 `soft_ctx`／`hard_ctx`）。有開 Remote Control 的 session，實測時接回後手機上是同一個工作階段（同名、歷史都在），sampan 會重設名稱，之後用 `sampan status` 看一下。這個版本 agent 不接回 Codex session：實測 Codex 接回後曾停在更新詢問之類的畫面，sampan 當時回報已接回。
 
-停止（`stop_child`）：「沒有人接在上面」只看 tmux attach。正在透過 Remote Control 看或用的 session，會被當成沒人在用，照樣可能被停。session 自己排的預約或背景工作（`/loop`、Monitor、排程喚醒）完全偵測不到，只能靠 `idle_min` 的閒置時間當代理；停掉 session，那些預約就沒了。設成 `true` 表示你了解這些限制，同意 agent 在上面的規則內停止、接回自己的下級。
+**停止**（`stop_child`）：
+- 「沒有人接在上面」只看 tmux attach，看不出有沒有人正透過 Remote Control 在用。停掉時，手機端那個工作階段會顯示已封存、不能打字，實測接回後同一個會回來；手機端還沒送出的字會怎樣沒有測。
+- 用 `/loop` 排了預約的 session，Claude 在退出時會問「Background work is running」要不要停掉它們。0.37.1 起 sampan 在這個問題出現時替你選 Stay（什麼都不丟），這次停止失敗並說明原因，預約還在；要停這個 session，請先取消預約，或自己進去回答那個問題。如果你自己選「停掉並退出」，預約沒了，接回也不會回來，停止期間錯過的觸發點也不會補跑；如果選「移到背景並退出」，對話會分出另一份（新的對話 id）在背景繼續跑，原本那份在 sampan 裡顯示已停止。sampan 看不出一個閒著的 session 有沒有這種預約，只能靠 `idle_min` 的閒置時間當代理：預約間隔比 `idle_min` 長的 session 會被當成閒置，而被停的那一次就會碰到上面的問題。其他種類的預約（例如動態的 `/loop`）沒有測過。在跑背景 shell 工作（例如 Monitor）的 session，sampan 會把它當忙碌、不送停止。
+
+設成 `true` 表示你了解這些限制，同意 agent 在上面的規則內停止、接回自己的下級。
 
 ## 工具
 

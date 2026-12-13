@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `sampan stop`, `stop_child` and the wait in `restart`/`switch`/`move`: when `/exit` meets Claude's "Background work is running" question (a `/loop` schedule is set), sampan now answers **Stay** and fails with the reason, instead of leaving the question open until the timeout (where a later key press could stop the schedule or split the conversation). The schedule is untouched. If the question cannot be closed, the pane is left alone and `stop_child` keeps its stop mark. The `stop_child` timeout text no longer says `/exit` may be in the input box when it cannot know that.
+- A person's `stop`, `restart` and `switch`/`move` now refuse a session whose input box holds typed text (the old `C-u` + `/exit` lost the text, or, for a long folded draft, sent it to the model together with `/exit`). Only a box that is surely a draft counts; a screen that cannot be read behaves as before.
+- Correction to the 0.37.0 notes on `y10_checked`: an idle session with a schedule is not "stopped, the schedule gone". The exit question stops it (see above), and the schedule is lost only if a person answers "Exit and stop tasks". The text of "What `y10_checked` asks you to confirm" in `docs/tree.md` and `docs/en/tree.md` is rewritten from a small test (Claude Code 2.1.332, Codex 0.172.0); if you already set `y10_checked = true` on the old text, read it again.
+
+### Changed
+- `sampan doctor` knows Claude Code 2.1.332 (`verified.py`).
+
 ## [0.37.0] - 2026-12-13
 
 Upgrading: machines only; the hub, its database and the wire protocol do not change. **Restart the sessions** (a running session's MCP server is the old one). With `[tree] enabled` off (the default) no tree tool acts and nothing is written for it; `list_sessions`, `status` and the screen print as in 0.36. These differ whatever the switch says: `doctor` wording; `tree show` (marks a parent waiting for confirmation, and `--json` has two more keys, `confirmed_at` and `pending`); `tree root` (one more hint line); the person-only commands and `context_k` below; the longer `tools/list`. See [docs/en/tree.md](docs/en/tree.md).
