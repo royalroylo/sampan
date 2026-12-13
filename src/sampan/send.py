@@ -16,6 +16,7 @@ from . import (
     actionlog,
     channel,
     channel_local,
+    ctxcheck,
     deliver,
     deliveries,
     dispatch,
@@ -410,11 +411,12 @@ def _profile_conflict(items, row, name, profile):
 
 
 def submit(cfg, run, caller, to, message, *, notify, now, snapshot_fn=None, status_fn=None, raw=False, batch=None,
-           restore=False, profile=None):
+           restore=False, profile=None, context_k=None):
     """Check the target and create a queued dispatch (outbox written, actions.log line). Dispatch, or why not (str).
     raw: send the stripped message as is, with no source line (Claude only; see raw_problem).
     restore: a stopped target is reattached first (see send_restore); retired ones are refused.
-    profile (only with restore): reattach it under that profile, the registry row changed the way `sampan switch` does."""
+    profile (only with restore): reattach it under that profile, the registry row changed the way `sampan switch` does.
+    context_k: what an agent that reattaches a big conversation says it looked at (see ctxcheck)."""
     if problem := store.mnt_problem(cfg.state_dir):
         return problem
     if not message.strip():
@@ -444,10 +446,13 @@ def submit(cfg, run, caller, to, message, *, notify, now, snapshot_fn=None, stat
         return problem
     if raw and row.agent == "codex":
         return REASON_RAW_CODEX
+    if restore and row.state == State.STOPPED and caller_kind(caller) != "terminal":
+        if problem := ctxcheck.restore_problem(cfg, row, context_k):
+            return problem
     r = _create(cfg, caller, to, row.agent, row.profile, message, "queued", now, notify=notify,
                 thread_id=(row.sid or None) if row.agent == "codex" else None, raw=raw, batch=batch, to_id=row.id,
                 restore=restore, profile=_restore_profile(row, profile) if restore else None,
-                same_row=row)
+                same_row=row, context_k=context_k if restore else None)
     if isinstance(r, str):
         return r
     kind = f"{row.agent}，直接送" if raw else row.agent
@@ -460,7 +465,7 @@ def _who(d):
 
 
 def _create(cfg, caller, to, to_agent, to_profile, message, state, now, *, notify, thread_id=None, strip=False,
-            startup=False, raw=False, batch=None, to_id="", restore=False, profile=None, same_row=None):
+            startup=False, raw=False, batch=None, to_id="", restore=False, profile=None, same_row=None, context_k=None):
     """Write the outbox and record a dispatch under the lock. A copy of it, or why not (str).
     strip: drop trailing newlines from the text (a startup prompt goes through `$(cat …)`, which drops them)."""
     try:
@@ -469,7 +474,7 @@ def _create(cfg, caller, to, to_agent, to_profile, message, state, now, *, notif
                 return clash
             d = _record(cfg, caller, to, to_agent, to_profile, message, state, now, items.ids,
                         notify=notify, thread_id=thread_id, strip=strip, startup=startup, raw=raw, batch=batch,
-                        to_id=to_id, restore=restore, profile=profile)
+                        to_id=to_id, restore=restore, profile=profile, context_k=context_k)
             _keep(items, [d])
     except (dispatch.DispatchError, OSError) as e:
         return str(e)
@@ -477,7 +482,7 @@ def _create(cfg, caller, to, to_agent, to_profile, message, state, now, *, notif
 
 
 def _record(cfg, caller, to, to_agent, to_profile, message, state, now, taken, *, notify, thread_id=None, strip=False,
-            startup=False, raw=False, batch=None, to_id="", restore=False, profile=None):
+            startup=False, raw=False, batch=None, to_id="", restore=False, profile=None, context_k=None):
     """A new Dispatch with an id not in taken, its outbox written (call inside dispatch.transaction)."""
     did = dispatch.new_id(taken)
     text = message if raw else deliver.compose(caller_label(caller), caller.profile, did, message)
@@ -491,7 +496,8 @@ def _record(cfg, caller, to, to_agent, to_profile, message, state, now, taken, *
         notify=bool(notify and caller.name is not None), thread_id=thread_id, from_kind=caller_kind(caller),
         startup=startup, raw=raw, batch=batch, to_id=to_id, from_id=caller.id if caller.name is not None else "",
         machine=registry_machine(cfg),
-        extra=({send_restore.RESTORE: True, **({send_restore.PROFILE: profile} if profile else {})} if restore else {}))
+        extra=({send_restore.RESTORE: True, **({send_restore.PROFILE: profile} if profile else {}),
+                **({ctxcheck.CONTEXT_K: context_k} if context_k is not None else {})} if restore else {}))
 
 
 def _keep(items, new):
@@ -518,7 +524,7 @@ def _new_batch_id(items):
     return "b" + dispatch.new_id(used)
 
 
-def _skip_reason(cfg, caller, name, row, raw, restore=False, profile=None):
+def _skip_reason(cfg, caller, name, row, raw, restore=False, profile=None, context_k=None):
     """Why a batch does not send to name (its StatusRow, or None) now, or None. Only a running, idle session is sent
     to: a batch never queues. The one exception is restore: a stopped session is queued, and reattached (a few at a
     time, see send_restore) before its message goes."""
@@ -532,6 +538,8 @@ def _skip_reason(cfg, caller, name, row, raw, restore=False, profile=None):
     if raw and row.agent == "codex":
         return REASON_RAW_CODEX
     if restore and row.state == State.STOPPED:
+        if caller_kind(caller) != "terminal":
+            return ctxcheck.restore_problem(cfg, row, context_k)
         return None
     if row.agent_status not in READY:
         return BUSY.get(row.agent_status, "看不出對方是否閒著")
@@ -539,11 +547,13 @@ def _skip_reason(cfg, caller, name, row, raw, restore=False, profile=None):
 
 
 def submit_batch(cfg, run, caller, names, message, *, raw, notify, now, snapshot_fn=None, status_fn=None,
-                 restore=False, profile=None):
+                 restore=False, profile=None, context_k=None):
     """Send the same message to several sessions: a queued dispatch for each running, idle one (one transaction, one
     batch id); the others are skipped with why, never queued. A name given twice counts once. Batch, or why not
     (str: a bad message, or nobody to send to; nothing is recorded). notify: one notice for the whole batch, when
-    every item is finished (see _owes_notice). restore: stopped sessions are queued too (see _skip_reason)."""
+    every item is finished (see _owes_notice). restore: stopped sessions are queued too (see _skip_reason).
+    context_k: {name: number}, the size an agent says it looked at for a big stopped conversation (see ctxcheck)."""
+    context_k = context_k or {}
     if problem := store.mnt_problem(cfg.state_dir):
         return problem
     if not message.strip():
@@ -562,7 +572,7 @@ def submit_batch(cfg, run, caller, names, message, *, raw, notify, now, snapshot
         return str(e)
     targets, skipped = [], []
     for name in dict.fromkeys(names):
-        why = _skip_reason(cfg, caller, name, rows.get(name), raw, restore, profile)
+        why = _skip_reason(cfg, caller, name, rows.get(name), raw, restore, profile, context_k.get(name))
         if why:
             skipped.append((name, why))
         else:
@@ -579,7 +589,8 @@ def submit_batch(cfg, run, caller, names, message, *, raw, notify, now, snapshot
                     continue
                 d = _record(cfg, caller, row.name, row.agent, row.profile, message, "queued", now, taken,
                             notify=notify, thread_id=(row.sid or None) if row.agent == "codex" else None, raw=raw,
-                            batch=bid, to_id=row.id, restore=restore, profile=want)
+                            batch=bid, to_id=row.id, restore=restore, profile=want,
+                            context_k=context_k.get(row.name) if restore else None)
                 taken.add(d.id)
                 made.append(d)
             if not made:
@@ -915,6 +926,9 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
                 _finish(x, "failed", now, why)
             _log(cfg, "send", f"派工 {'、'.join(x.id for x in group)}：{why}")
             return True
+        group = _context_recheck(cfg, group, row, now)  # an agent's reattach of a big conversation: once, here
+        if not group:
+            return True
         warn = limits.hint_warning(cfg, row)  # over the count limit and only warned: said beside the reason
         _set_phase(group, send_restore.LAUNCHING, now, send_restore.REASON_RESTORING + (f"（{warn}）" if warn else ""))
         for x in group:
@@ -928,6 +942,26 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
     work.append((step.kind, row.name, row.id, [x.id for x in group], profile))
     _log(cfg, "send", f"派工 {'、'.join(x.id for x in group)}：{send_restore.REASON_RESTORING if step.kind == 'launch' else send_restore.REASON_RC}（{row.name}）")
     return True
+
+
+def _context_recheck(cfg, group, row, now):
+    """The dispatches of group that may still go on to the launch: each one sent by an agent is measured against the
+    conversation as it is now (ctxcheck), once, when the launch is claimed. One that is over a limit fails by itself
+    (the rest of the group go on); a person's are not looked at. The size is not measured every round: finding the
+    conversation file is a search."""
+    if all(x.from_kind == "terminal" for x in group):
+        return group
+    tokens = ctxcheck.context_tokens(cfg, row.agent, row.profile, row.sid)
+    left = []
+    for x in group:
+        why = None if x.from_kind == "terminal" else ctxcheck.problem(
+            cfg, tokens, x.extra.get(ctxcheck.CONTEXT_K), ask_number=not x.extra.get("tree"))
+        if why:
+            _finish(x, "failed", now, why)
+            _log(cfg, "send", f"派工 {x.id}：{why}")
+        else:
+            left.append(x)
+    return left
 
 
 def _restore_work(cfg, run, job, *, sleep, snapshot_fn, status_fn, now):
@@ -1654,12 +1688,15 @@ def set_summary(cfg, ids, summary):
                 d.extra = {**d.extra, SUMMARY: summary}
 
 
-def resend(cfg, did, *, now=None, notify=None, summary=None):
+def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row=None):
     """Put a failed, cancelled or done dispatch back in line, as one transaction: its links to the deliveries it was
     in are archived (a reply to one of those is late history and never finishes it), and it is queued again with no
     reason, sent / done times or cached reply. It keeps its id, created (its place in line and in its batch) and every
     reply part it got; the queue limit counts from extra[REQUEUED_AT]. notify: None keeps whether its sender is told when it finishes (a notice already
-    given is owed again). The queued Dispatch, or why not (str)."""
+    given is owed again). The queued Dispatch, or why not (str).
+    context_k: the sender's new number for a reattach of a big conversation (the old one never carries over: it was
+    about the conversation as it was). row: the target's StatusRow when the caller has it; a restore dispatch of an agent
+    whose target is stopped is then measured again at once (it is anyway when the launch is claimed)."""
     now = now or _utcnow()
     try:
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
@@ -1669,13 +1706,19 @@ def resend(cfg, did, *, now=None, notify=None, summary=None):
             refusal = resend_refusal(d)
             if refusal:
                 return refusal
+            if (d.extra.get(send_restore.RESTORE) and d.from_kind != "terminal" and row is not None
+                    and row.state == State.STOPPED and (why := ctxcheck.restore_problem(cfg, row, context_k))):
+                return why
             with dispatch._sqlite_errors(cfg.state_dir):
                 _leave_deliveries(items, d, now)
             # a resent restore dispatch starts over: whatever its earlier try left (a launch that failed) is no claim
             d.state, d.status = "queued", "queued"
             d.extra = {**{k: v for k, v in d.extra.items()
-                          if k not in (send_restore.PHASE, send_restore.PHASE_AT, send_restore.LIMIT_WAIT_AT)},
-                       REQUEUED_AT: _iso(now)}
+                          if k not in (send_restore.PHASE, send_restore.PHASE_AT, send_restore.LIMIT_WAIT_AT,
+                                       ctxcheck.CONTEXT_K)},
+                       REQUEUED_AT: _iso(now),
+                       **({ctxcheck.CONTEXT_K: context_k} if context_k is not None and d.extra.get(send_restore.RESTORE)
+                          else {})}
             if summary:  # why it is sent again; the one it had is kept (just that one)
                 if d.extra.get(SUMMARY):
                     d.extra[SUMMARY_BEFORE] = d.extra[SUMMARY]
@@ -1692,9 +1735,21 @@ def resend(cfg, did, *, now=None, notify=None, summary=None):
     return result
 
 
+def _target_row(cfg, run, did, snapshot_fn, status_fn):
+    """The StatusRow of the session dispatch did is addressed to (by id, else by name), or None."""
+    d = next((x for x in dispatch.load(cfg.state_dir, ids=[did]) if x.id == did), None)
+    if d is None:
+        return None
+    return _row_of(_rows(cfg, run, snapshot_fn, status_fn), d.to_id, d.to_name)
+
+
 def cmd_resend(cfg, run, out, did, *, sleep=time.sleep, snapshot_fn=None, status_fn=None, now_fn=_utcnow):
     """`sampan dispatches resend <id>`: queue it again and try once (a watcher moves it on, as any queued one)."""
-    r = resend(cfg, did, now=now_fn())
+    try:
+        target = _target_row(cfg, run, did, snapshot_fn, status_fn)
+    except (dispatch.DispatchError, RegistryError):
+        target = None  # the resend says its own why; the launch looks at the size again anyway
+    r = resend(cfg, did, now=now_fn(), row=target)
     if isinstance(r, str):
         out(f"❌ {r}")
         return 2

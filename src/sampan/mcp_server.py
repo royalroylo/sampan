@@ -125,7 +125,11 @@ TOOLS = [
                                 "接回與等待都在背景做，呼叫會立刻回派工編號；接回失敗（停在信任提示、逾時…）派工標 failed 並寫原因。不能跟 raw 一起用"},
          "profile": {"type": "string",
                      "description": "對方已停止、要接回時改用這個 profile（等同接回前先 sampan switch：逐字稿搬過去、登記表永久改成它）；"
-                                    "必須搭配 restore=true；只限已停止的 Claude session，執行中、retired、Codex 都拒絕。核准畫面看得到這個參數"}},
+                                    "必須搭配 restore=true；只限已停止的 Claude session，執行中、retired、Codex 都拒絕。核准畫面看得到這個參數"},
+         "context_k": {"type": "integer", "minimum": 1,
+                       "description": "接回 context 很大的對話時要帶：你看過的對方 context 用量，單位千 tokens。對方是已停止的，"
+                                      "context 超過 250k 才需要，數字不能低於現在實際用量（無條件進位到千）；超過 400k 一律拒絕，"
+                                      "只有人能在終端機 sampan restore。核准畫面看得到這個參數"}},
          "required": ["summary", "session", "message"]}},
     {"name": "send_batch",
      "description": "同一則訊息一次送給多個 session。只送給執行中而且閒著的；忙的、沒在跑的（還有 raw 給 Codex 的）"
@@ -146,7 +150,11 @@ TOOLS = [
                                 "接回與等待都在背景做，呼叫會立刻回派工編號；接回失敗（停在信任提示、逾時…）派工標 failed 並寫原因。不能跟 raw 一起用"},
          "profile": {"type": "string",
                      "description": "對方已停止、要接回時改用這個 profile（等同接回前先 sampan switch：逐字稿搬過去、登記表永久改成它）；"
-                                    "必須搭配 restore=true；只限已停止的 Claude session，執行中、retired、Codex 都拒絕。核准畫面看得到這個參數"}},
+                                    "必須搭配 restore=true；只限已停止的 Claude session，執行中、retired、Codex 都拒絕。核准畫面看得到這個參數"},
+         "context_k": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1},
+                       "description": "接回 context 很大的對話時要帶，{session 名稱或 id: 你看過的 context 用量（千 tokens）}。"
+                                      "只有已停止、context 超過 250k 的對象需要，數字不能低於現在實際用量（無條件進位到千）；"
+                                      "超過 400k 的對象一律列進 skipped，只有人能在終端機 sampan restore。核准畫面看得到這個參數"}},
          "required": ["summary", "sessions", "message"]}},
     {"name": "new_session",
      "description": "開一個新的 sampan session，並把 message 當作它的第一個 prompt。回傳派工編號，之後用 dispatch_result 看回覆。"
@@ -186,7 +194,11 @@ TOOLS = [
                     "對方對舊送達的遲到回覆只記成歷史，不算這次的回覆。",
      "inputSchema": {"type": "object", "properties": {
          "summary": _str(SUMMARY_DESC + "（為什麼要重送）"),
-         "dispatch_id": _str("派工編號")},
+         "dispatch_id": _str("派工編號"),
+         "context_k": {"type": "integer", "minimum": 1,
+                       "description": "接回 context 很大的對話時要帶：你看過的對方 context 用量，單位千 tokens。對方是已停止的，"
+                                      "context 超過 250k 才需要，數字不能低於現在實際用量（無條件進位到千）；超過 400k 一律拒絕，"
+                                      "只有人能在終端機 sampan restore。核准畫面看得到這個參數"}},
          "required": ["summary", "dispatch_id"]}},
     {"name": "channel_list",
      "description": "列出你這個 session 接上的頻道：公約、成員、各自接上的 session 名稱與忙閒。唯讀。"
@@ -365,6 +377,30 @@ def _profile_arg(args):
     if not isinstance(profile, str) or profile != profile.strip():
         raise ToolError("參數 profile 要是 profile 名稱的字串")
     return profile
+
+
+def _context_k(v, what="context_k"):
+    """One context_k: a whole number of thousands of tokens (not a bool, not below 1), or ToolError."""
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise ToolError(f"參數 {what} 要是正整數（千 tokens）")
+    return v
+
+
+def _context_k_arg(args):
+    """The optional `context_k` of send / resend: None when not given."""
+    v = args.get("context_k")
+    return None if v is None else _context_k(v)
+
+
+def _context_k_map(args, resolve):
+    """The optional `context_k` of send_batch: {session: number}; resolve turns a name or id (prefix) into the session
+    name. None → {}."""
+    v = args.get("context_k")
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise ToolError("參數 context_k 要是物件：{session 名稱: 千 tokens 的整數}")
+    return {resolve(k): _context_k(n, f"context_k[{k}]") for k, n in v.items()}
 
 
 class _Round:
@@ -702,6 +738,7 @@ class Server:
         to, message = _arg_str(args, "session"), _arg_str(args, "message")
         wait, raw, restore = args.get("wait", False), args.get("raw", False), args.get("restore", False)
         profile = _profile_arg(args)
+        context_k = _context_k_arg(args)
         if not isinstance(wait, bool):
             raise ToolError("參數 wait 要是 true 或 false")
         if not isinstance(raw, bool):
@@ -729,7 +766,7 @@ class Server:
             raise ToolError(problem)
         d = send.submit(self.cfg, self.run, caller, to, message, notify=not wait, now=self.now_fn(),
                         snapshot_fn=self.snapshot_fn, status_fn=self.watch_status_fn, raw=raw, restore=restore,
-                        profile=profile)
+                        profile=profile, context_k=context_k)
         if isinstance(d, str):
             raise ToolError(d)
         self._keep_summary([d.id], summary)
@@ -895,6 +932,7 @@ class Server:
                 raise ToolError(f"session 名稱不能含換行或控制字元：{n!r}")
         wait, raw, restore = args.get("wait", False), args.get("raw", False), args.get("restore", False)
         profile = _profile_arg(args)
+        context_k = _context_k_map(args, lambda k: k if any(r.name == k for r in status) else _resolve_ref(status, k))
         if not isinstance(wait, bool):
             raise ToolError("參數 wait 要是 true 或 false")
         if not isinstance(raw, bool):
@@ -906,7 +944,8 @@ class Server:
             raise ToolError(send_restore.NEEDS_RESTORE)
         caller = self._refresh_caller()
         b = send.submit_batch(self.cfg, self.run, caller, names, message, raw=raw, notify=not wait, now=self.now_fn(),
-                              snapshot_fn=self.snapshot_fn, status_fn=self.watch_status_fn, restore=restore, profile=profile)
+                              snapshot_fn=self.snapshot_fn, status_fn=self.watch_status_fn, restore=restore, profile=profile,
+                              context_k=context_k)
         if isinstance(b, str):
             raise ToolError(b)
         self._keep_summary([d.id for d in b.items], summary)
@@ -1079,11 +1118,14 @@ class Server:
         if send.is_batch_id(did):
             raise ToolError(f"{did} 是批次編號：請用 dispatch_result 看各筆的派工編號，逐筆重送")
         summary = _summary_arg(args)
+        context_k = _context_k_arg(args)
         d = self._own(did)
         refusal = send.resend_refusal(d)
         if refusal:
             raise ToolError(refusal)
-        r = send.resend(self.cfg, did, now=self.now_fn(), notify=self.caller.name is not None, summary=summary)  # _own looked it up
+        target = send._row_of({r.name: r for r in self._rows()}, d.to_id, d.to_name)
+        r = send.resend(self.cfg, did, now=self.now_fn(), notify=self.caller.name is not None, summary=summary,
+                        context_k=context_k, row=target)  # _own looked it up
         if isinstance(r, str):
             raise ToolError(r)
         self.mine.add(did)
