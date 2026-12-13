@@ -159,6 +159,14 @@ class RetireTest(Base):
         self.assertIn("取消預約", text)
         self.assertNotIn("等它閒了再 retire", text)
 
+    def test_an_unreadable_screen_does_not_claim_a_schedule(self):
+        r = self.runner()
+        r.on(["tmux", "-u", "capture-pane"], lambda a: cp(out="" if a[a.index("-t") + 1] == "%1" else "➜  ~\n"))
+        self.assertEqual(self.retire(r, "a"), 1)
+        text = "\n".join(self.msgs)
+        self.assertNotIn("它有 /loop 預約", text)
+        self.assertIn("讀不到畫面", text)
+
     def test_a_draft_says_to_send_or_clear_it(self):
         from tests.test_session_stop import DRAFT
         r = self.runner()

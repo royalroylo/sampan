@@ -5,8 +5,11 @@ from pathlib import Path
 
 from sampan.session_run import (
     BG_BLIND,
+    BG_BLIND_LATE,
     BG_DRY,
+    BG_DRY_BLIND,
     BG_MAYBE,
+    BG_MAYBE_LATE,
     BG_OPEN,
     BG_STAYED,
     _stay_out,
@@ -329,7 +332,7 @@ class StopTest(unittest.TestCase):
         r.on(["tmux", "-u", "send-keys"], send_keys)
         left, why, timed = [], {}, []
         self.assertEqual(self.stop(r, names=("a",), left=left, why=why, timed=timed, force=True, timeout=6), 1)
-        self.assertEqual((left, why["a"], timed), (["a"], BG_MAYBE, []))
+        self.assertEqual((left, why["a"], timed), (["a"], BG_MAYBE_LATE, ["a"]))  # /exit went out: it says so
         self.assertEqual(self.killed, [])
         self.assertEqual([k[-1] for k in r.sent_keys() if k[-1] in ("1", "2", "3")], [])
 
@@ -535,7 +538,8 @@ class StopTest(unittest.TestCase):
         r.on(["tmux", "-u", "send-keys"], send_keys)
         left, why, timed = [], {}, []
         self.assertEqual(self.stop(r, names=("a",), force=True, timeout=4, left=left, why=why, timed=timed), 1)
-        self.assertEqual((left, why["a"], timed, self.killed), (["a"], BG_BLIND, [], []))
+        self.assertEqual((left, why["a"], timed, self.killed), (["a"], BG_BLIND_LATE, ["a"], []))
+        self.assertFalse(any("沒送 /exit" in m for m in self.msgs), self.msgs)  # it was sent
 
     def test_the_title_alone_or_options_behind_text_are_never_pressed(self):
         title_only = "Background work is running\n"
@@ -579,6 +583,158 @@ class StopTest(unittest.TestCase):
         why = {}
         self.assertEqual(self.stop(r, names=("a",), dry_run=True, why=why), 1)
         self.assertEqual((r.sent_keys(), why["a"]), ([], BG_DRY))
+        self.assertTrue(any("預約問題開著（dry-run）1" in m for m in self.msgs), self.msgs)
+
+    # ---- round 5: a look that cannot be read after /exit, the last look before SIGTERM ----
+
+    def blink(self, shown):
+        """/exit is sent; then each process listing after it takes the next entry of `shown`: a screen for %1, or None
+        for "Claude has exited"."""
+        self.exit_on_keys = False
+        r = self.runner()
+        seq = list(shown)
+
+        def send_keys(args):
+            if args[-2:] == ["/exit", "Enter"] and args[4] == "%1":
+                self.started = True
+            return cp()
+        self.started = False
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+
+        def sleep(_s):
+            if self.started and seq:
+                nxt = seq.pop(0)
+                if nxt is None:
+                    self.alive.discard(200)
+                else:
+                    self.screens["%1"] = nxt
+        return r, sleep
+
+    def stop_with(self, r, sleep, **kw):
+        kw.setdefault("own_pane", "%3")
+        return cmd_stop(self.cfg, r, self.msgs.append, sleep=sleep, proc_root=NO_PROC,
+                        kill=lambda pid, sig: self.killed.append((pid, sig)), **kw)
+
+    def test_a_screen_unreadable_for_one_look_after_exit_does_not_stop_the_wait(self):
+        r, sleep = self.blink(["", None])  # one empty capture, then Claude exits normally
+        stopped, left, why, timed = [], [], {}, []
+        rc = self.stop_with(r, sleep, names=("a",), timeout=10, stopped=stopped, left=left, why=why, timed=timed)
+        self.assertEqual((rc, stopped, left, timed, why), (0, ["a"], [], [], {}))
+        self.assertIn(["-t", "=a"], self.killed_sessions(r))  # its tmux session is closed as for any stop
+
+    def test_a_title_seen_for_one_look_after_exit_does_not_stop_the_wait(self):
+        r, sleep = self.blink([tall(25), None])
+        stopped, left = [], []
+        self.assertEqual(self.stop_with(r, sleep, names=("a",), timeout=10, stopped=stopped, left=left), 0)
+        self.assertEqual((stopped, left), (["a"], []))
+        self.assertEqual([k for k in r.sent_keys() if k[-1] in ("1", "2", "3")], [])
+
+    def test_an_unreadable_look_followed_by_a_readable_one_times_out_as_a_plain_timeout(self):
+        r, sleep = self.blink(["", EMPTY])
+        why, timed = {}, []
+        self.assertEqual(self.stop_with(r, sleep, names=("a",), timeout=4, why=why, timed=timed), 1)
+        self.assertEqual((why["a"], timed), ("4 秒內沒結束", ["a"]))
+
+    def test_an_unreadable_screen_until_the_timeout_says_exit_was_sent(self):
+        r, sleep = self.blink([""])
+        why, timed = {}, []
+        self.assertEqual(self.stop_with(r, sleep, names=("a",), timeout=4, why=why, timed=timed, force=True), 1)
+        self.assertEqual((why["a"], timed, self.killed), (BG_BLIND_LATE, ["a"], []))
+        self.assertIn("已送 /exit", why["a"])
+        self.assertTrue(any("畫面讀不到，不送 SIGTERM" in m for m in self.msgs), self.msgs)
+
+    def captures_then(self, n, screen):
+        """%1 shows an empty input box for its first n captures, then `screen`."""
+        count = [0]
+
+        def capture(a):
+            pane = a[a.index("-t") + 1]
+            if pane != "%1":
+                return cp(out=self.screen_of(pane))
+            count[0] += 1
+            return cp(out=EMPTY if count[0] <= n else self.screens.get("%1", screen))
+        return capture
+
+    # with timeout=4 the captures of %1 are: the draft check, the look before /exit, one look in each of the two
+    # waits, the look after the loop, the look before SIGTERM
+    def test_a_question_that_opens_after_the_last_look_in_the_loop_is_answered_before_sigterm(self):
+        self.exit_on_keys = False
+        r = self.runner()
+        r.on(["tmux", "-u", "capture-pane"], self.captures_then(4, DIALOG))
+
+        def send_keys(args):
+            if args[-1] == "3":
+                self.screens["%1"] = EMPTY
+            return cp()
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+        why, timed = {}, []
+        self.assertEqual(self.stop(r, names=("a",), timeout=4, force=True, why=why, timed=timed), 1)
+        self.assertEqual((why["a"], timed, self.killed), (BG_STAYED, [], []))
+
+    def test_a_question_that_opens_just_before_sigterm_gets_no_sigterm(self):
+        self.exit_on_keys = False
+        r = self.runner()
+        r.on(["tmux", "-u", "capture-pane"], self.captures_then(5, DIALOG))
+        why, timed = {}, []
+        self.assertEqual(self.stop(r, names=("a",), timeout=4, force=True, why=why, timed=timed), 1)
+        self.assertEqual((timed, self.killed), (["a"], []))
+        self.assertTrue(any("像是在問預約問題，不送 SIGTERM" in m for m in self.msgs), self.msgs)
+        self.assertEqual([k for k in r.sent_keys() if k[-1] in ("1", "2", "3")], [])  # the last look presses nothing
+
+    def test_a_clean_screen_before_sigterm_lets_force_through(self):
+        self.exit_on_keys = False
+        r = self.runner()
+        r.on(["tmux", "-u", "capture-pane"], self.captures_then(99, DIALOG))
+        self.stop(r, names=("a",), timeout=4, force=True)
+        self.assertEqual(self.killed, [(200, signal.SIGTERM)])
+
+    def test_an_agent_gone_before_sigterm_is_not_said_to_be_at_a_question(self):
+        self.exit_on_keys = False
+        self.reparented.add(200)
+        r = self.runner()
+        self.screens["%1"] = EMPTY
+        self.stop(r, names=("a",), timeout=4, force=True)
+        self.assertEqual(self.killed, [])
+        self.assertFalse(any("預約問題" in m for m in self.msgs), self.msgs)
+
+    def test_a_dry_run_of_an_unreadable_screen_reads_as_a_dry_run(self):
+        self.screens["%1"] = ""
+        r = self.runner()
+        why = {}
+        self.assertEqual(self.stop(r, names=("a",), dry_run=True, why=why), 1)
+        self.assertEqual((r.sent_keys(), why["a"]), ([], BG_DRY_BLIND))
+
+    def test_stay_out_presses_nothing_when_the_agent_is_gone_by_the_time_the_screen_is_read(self):
+        class T:
+            keys = []
+
+            def capture(self, _p, escapes=False):
+                return DIALOG
+
+            def send_keys(self, _p, *k):
+                self.keys.append(k)
+        t = T()
+        self.assertIsNone(_stay_out(t, "%1", lambda _s: None, alive=lambda: False))
+        self.assertEqual(t.keys, [])
+        self.assertEqual(_stay_out(t, "%1", lambda _s: None, alive=lambda: True), "open")  # alive: it is answered
+        self.assertEqual(t.keys, [("3",)])
+
+    def test_stay_out_asks_whether_the_agent_is_alive_after_reading_the_screen(self):
+        order = []
+
+        class T:
+            def capture(self, _p, escapes=False):
+                order.append("read")
+                return DIALOG
+
+            def send_keys(self, _p, *k):
+                order.append("key")
+
+        def alive():
+            order.append("alive")
+            return "read" not in order  # alive until the screen has been read: it exited while being looked at
+        self.assertIsNone(_stay_out(T(), "%1", lambda _s: None, alive=alive))
+        self.assertEqual(order, ["read", "alive"])
 
     def test_force_reverifies_pid_before_kill(self):
         # Review R2: pid reused by another process while waiting -> must not kill

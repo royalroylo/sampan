@@ -1183,7 +1183,38 @@ class MoveBackgroundQuestionTest(MoveFixture):
         self.screen = (Path(__file__).parent / "fixtures" / "claude_background_dialog.txt").read_text()
         self.assertEqual(self.move(dry_run=True), 1)
         self.assertEqual(self.keys, [])
-        self.assertTrue(any("dry-run 沒按鍵" in m for m in self.msgs), self.msgs)
+        self.assertTrue(any(m.startswith("[dry-run]") and "會選 Stay" in m for m in self.msgs), self.msgs)
+        self.assertFalse(any("沒有在新目錄啟動" in m for m in self.msgs), self.msgs)
+
+    def test_a_screen_unreadable_for_one_look_after_exit_does_not_stop_the_move(self):
+        self.exits_on_exit = False
+        r = self.runner()
+        slept = []
+
+        def sleep(_s):
+            slept.append(1)
+            if len(slept) == 1:
+                self.screen = ""  # one capture that comes back empty
+            elif len(slept) == 2:
+                self.claude, self.screen = None, "➜  ~\n"  # then Claude exits normally
+                self.sync_files()
+        rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=sleep, proc_root=NO_PROC)
+        self.assertEqual(rc, 0, self.msgs)
+        self.assertTrue(self.started)
+
+    def test_a_screen_unreadable_until_the_timeout_says_exit_was_sent(self):
+        self.exits_on_exit = False
+        r = self.runner()
+
+        def sleep(_s):
+            self.screen = ""
+        rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=sleep,
+                      proc_root=NO_PROC, timeout=3)
+        self.assertEqual(rc, 1)
+        self.assertTrue(any("已送 /exit" in m and "讀不到畫面" in m for m in self.msgs), self.msgs)
+        self.assertFalse(any("沒送 /exit" in m for m in self.msgs), self.msgs)
+        self.assertNotIn(["3"], self.keys)
+        self.assertFalse(self.started)
 
 
 if __name__ == "__main__":
