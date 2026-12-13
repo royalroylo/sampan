@@ -1702,7 +1702,7 @@ def set_summary(cfg, ids, summary):
                 d.extra = {**d.extra, SUMMARY: summary}
 
 
-def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row=None):
+def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row=None, by_person=False):
     """Put a failed, cancelled or done dispatch back in line, as one transaction: its links to the deliveries it was
     in are archived (a reply to one of those is late history and never finishes it), and it is queued again with no
     reason, sent / done times or cached reply. It keeps its id, created (its place in line and in its batch) and every
@@ -1710,7 +1710,8 @@ def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row
     given is owed again). The queued Dispatch, or why not (str).
     context_k: the sender's new number for a reattach of a big conversation (the old one never carries over: it was
     about the conversation as it was). row: the target's StatusRow when the caller has it; a restore dispatch of an agent
-    whose target is stopped is then measured again at once (it is anyway when the launch is claimed)."""
+    whose target is stopped is then measured again at once (it is anyway when the launch is claimed).
+    by_person: the CLI's resend (a person has no context_k to pass): a refusal for size then says to reattach first."""
     now = now or _utcnow()
     try:
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
@@ -1721,7 +1722,7 @@ def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row
             if refusal:
                 return refusal
             if (d.extra.get(send_restore.RESTORE) and d.from_kind != "terminal" and row is not None
-                    and row.state == State.STOPPED and (why := ctxcheck.restore_problem(cfg, row, context_k))):
+                    and row.state == State.STOPPED and (why := ctxcheck.restore_problem(cfg, row, context_k, by_person))):
                 return why
             with dispatch._sqlite_errors(cfg.state_dir):
                 _leave_deliveries(items, d, now)
@@ -1763,7 +1764,7 @@ def cmd_resend(cfg, run, out, did, *, sleep=time.sleep, snapshot_fn=None, status
         target = _target_row(cfg, run, did, snapshot_fn, status_fn)
     except (dispatch.DispatchError, RegistryError):
         target = None  # the resend says its own why; the launch looks at the size again anyway
-    r = resend(cfg, did, now=now_fn(), row=target)
+    r = resend(cfg, did, now=now_fn(), row=target, by_person=True)
     if isinstance(r, str):
         out(f"❌ {r}")
         return 2

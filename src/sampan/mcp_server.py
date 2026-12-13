@@ -128,8 +128,8 @@ TOOLS = [
                                     "必須搭配 restore=true；只限已停止的 Claude session，執行中、retired、Codex 都拒絕。核准畫面看得到這個參數"},
          "context_k": {"type": "integer", "minimum": 1,
                        "description": "接回 context 很大的對話時要帶：你看過的對方 context 用量，單位千 tokens。對方是已停止的，"
-                                      "context 超過 250k 才需要，數字不能低於現在實際用量（無條件進位到千）；超過 400k 一律拒絕，"
-                                      "只有人能在終端機 sampan restore。核准畫面看得到這個參數"}},
+                                      "context 超過 [tree] soft_ctx（預設 250k）才需要，數字不能低於現在實際用量（無條件進位到千）；"
+                                      "超過 [tree] hard_ctx（預設 400k）一律拒絕，只有人能在終端機 sampan restore。核准畫面看得到這個參數"}},
          "required": ["summary", "session", "message"]}},
     {"name": "send_batch",
      "description": "同一則訊息一次送給多個 session。只送給執行中而且閒著的；忙的、沒在跑的（還有 raw 給 Codex 的）"
@@ -153,8 +153,8 @@ TOOLS = [
                                     "必須搭配 restore=true；只限已停止的 Claude session，執行中、retired、Codex 都拒絕。核准畫面看得到這個參數"},
          "context_k": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1},
                        "description": "接回 context 很大的對話時要帶，{session 名稱或 id: 你看過的 context 用量（千 tokens）}。"
-                                      "只有已停止、context 超過 250k 的對象需要，數字不能低於現在實際用量（無條件進位到千）；"
-                                      "超過 400k 的對象一律列進 skipped，只有人能在終端機 sampan restore。核准畫面看得到這個參數"}},
+                                      "只有已停止、context 超過 [tree] soft_ctx（預設 250k）的對象需要，數字不能低於現在實際用量（無條件進位到千）；"
+                                      "超過 [tree] hard_ctx（預設 400k）的對象一律列進 skipped，只有人能在終端機 sampan restore。核准畫面看得到這個參數"}},
          "required": ["summary", "sessions", "message"]}},
     {"name": "new_session",
      "description": "開一個新的 sampan session，並把 message 當作它的第一個 prompt。回傳派工編號，之後用 dispatch_result 看回覆。"
@@ -197,8 +197,8 @@ TOOLS = [
          "dispatch_id": _str("派工編號"),
          "context_k": {"type": "integer", "minimum": 1,
                        "description": "接回 context 很大的對話時要帶：你看過的對方 context 用量，單位千 tokens。對方是已停止的，"
-                                      "context 超過 250k 才需要，數字不能低於現在實際用量（無條件進位到千）；超過 400k 一律拒絕，"
-                                      "只有人能在終端機 sampan restore。核准畫面看得到這個參數"}},
+                                      "context 超過 [tree] soft_ctx（預設 250k）才需要，數字不能低於現在實際用量（無條件進位到千）；"
+                                      "超過 [tree] hard_ctx（預設 400k）一律拒絕，只有人能在終端機 sampan restore。核准畫面看得到這個參數"}},
          "required": ["summary", "dispatch_id"]}},
     {"name": "channel_list",
      "description": "列出你這個 session 接上的頻道：公約、成員、各自接上的 session 名稱與忙閒。唯讀。"
@@ -400,7 +400,13 @@ def _context_k_map(args, resolve):
         return {}
     if not isinstance(v, dict):
         raise ToolError("參數 context_k 要是物件：{session 名稱: 千 tokens 的整數}")
-    return {resolve(k): _context_k(n, f"context_k[{k}]") for k, n in v.items()}
+    out = {}
+    for k, n in v.items():
+        name = resolve(k)
+        if name in out:  # a name and its id (or two prefixes) for one session: which number is meant is not guessable
+            raise ToolError(f"參數 context_k 裡有兩個鍵指到同一個 session（{name}），只留一個")
+        out[name] = _context_k(n, f"context_k[{k}]")
+    return out
 
 
 class _Round:
@@ -1123,7 +1129,10 @@ class Server:
         refusal = send.resend_refusal(d)
         if refusal:
             raise ToolError(refusal)
-        target = send._row_of({r.name: r for r in self._rows()}, d.to_id, d.to_name)
+        try:
+            target = send._row_of({r.name: r for r in self._rows()}, d.to_id, d.to_name)
+        except ToolError:
+            target = None  # as the CLI: the resend says its own why, and the launch measures the size again anyway
         r = send.resend(self.cfg, did, now=self.now_fn(), notify=self.caller.name is not None, summary=summary,
                         context_k=context_k, row=target)  # _own looked it up
         if isinstance(r, str):

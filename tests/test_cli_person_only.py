@@ -232,7 +232,7 @@ class PlainUiTest(unittest.TestCase):
 
     def test_each_session_moving_action_is_refused_in_plain_for_an_agent(self):
         for answers in (["s", "1", "y"], ["r", "1"], ["a", "3"], ["X", "3", "y"], ["m", "1"], ["P", "1"], ["S", "1", "y"],
-                        ["R"]):
+                        ["R"], ["e", "1"]):
             self.msgs.clear()
             with self.subTest(answers):
                 self.ui(answers + ["q"])
@@ -245,7 +245,7 @@ class PlainUiTest(unittest.TestCase):
         self.assertIn("這個指令要由人", self.text())
 
     def test_actions_that_move_nothing_stay_open(self):
-        self.ui(["e", "1", "new", "q"])
+        self.ui(["l", "1", "new", "q"])
         self.assertNotIn("這個指令要由人", self.text())
 
     def test_a_person_at_the_plain_screen_is_not_refused(self):

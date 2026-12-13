@@ -27,26 +27,36 @@ def context_tokens(cfg, agent, profile, sid):
         return None
 
 
+def _k(n):
+    """A limit in thousands for a message: 250000 → "250", 300500 → "300.5" (never rounded down)."""
+    return str(n // 1000) if n % 1000 == 0 else f"{n / 1000:g}"
+
+
 def need_k(tokens):
     """The number context_k must reach: tokens in thousands, rounded up."""
     return math.ceil(tokens / 1000)
 
 
-def problem(cfg, tokens, context_k=None, *, ask_number=True):
+def problem(cfg, tokens, context_k=None, *, ask_number=True, by_person=False):
     """Why a conversation of this many tokens may not be reattached by an agent that passed context_k, or None.
     tokens None (not measurable): None. ask_number False: above soft_ctx is refused whatever the sender passes (the
-    reattach of a child in the session tree has no number to give)."""
+    reattach of a child in the session tree has no number to give). by_person: a person resends an agent's reattach
+    dispatch; there is no number for them to pass, so the text says to reattach it first."""
     if tokens is None:
         return None
     soft, hard = cfg.tree.soft_ctx, cfg.tree.hard_ctx
     need = need_k(tokens)
     if tokens > hard:
-        return f"對方的 context 約 {need}k，超過 {hard // 1000}k：只有人能接回（在終端機 sampan restore）"
+        if by_person:
+            return f"對方的 context 約 {need}k，超過 {_k(hard)}k：這筆是 agent 送的接回，請先 sampan restore，再重送"
+        return f"對方的 context 約 {need}k，超過 {_k(hard)}k：只有人能接回（在終端機 sampan restore）"
     if tokens > soft:
+        if by_person:
+            return f"對方的 context 約 {need}k，超過 {_k(soft)}k：這筆是 agent 送的接回，請先 sampan restore，再重送"
         if not ask_number:
-            return f"對方的 context 約 {need}k，超過 {soft // 1000}k：要由對方的負責人決定，不能由 agent 接回"
+            return f"對方的 context 約 {need}k，超過 {_k(soft)}k：要由對方的負責人決定，不能由 agent 接回"
         if isinstance(context_k, bool) or not isinstance(context_k, int):
-            return (f"對方的 context 約 {need}k，超過 {soft // 1000}k：要接回請帶 context_k（至少 {need}，"
+            return (f"對方的 context 約 {need}k，超過 {_k(soft)}k：要接回請帶 context_k（至少 {need}，"
                     f"單位千 tokens），確認過再送")
         if context_k < need:
             return (f"帶的 context_k={context_k} 比對方現在的 context 約 {need}k 低：請重新確認，"
@@ -54,6 +64,6 @@ def problem(cfg, tokens, context_k=None, *, ask_number=True):
     return None
 
 
-def restore_problem(cfg, row, context_k=None):
+def restore_problem(cfg, row, context_k=None, by_person=False):
     """problem() for a stopped StatusRow (its agent, profile and conversation id), measured now."""
-    return problem(cfg, context_tokens(cfg, row.agent, row.profile, row.sid), context_k)
+    return problem(cfg, context_tokens(cfg, row.agent, row.profile, row.sid), context_k, by_person=by_person)

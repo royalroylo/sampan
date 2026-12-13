@@ -237,6 +237,14 @@ class ResendTest(RestoreBase):
         self.assertEqual(d.state, "failed")  # measured again at the claim, and no number now
         self.assertIn("context_k", d.reason)
 
+    def test_a_person_resending_an_agents_reattach_is_told_to_reattach_first(self):
+        d = self.failed()
+        why = send.resend(self.cfg, d.id, now=NOW, row=self.rows["b"], by_person=True)
+        self.assertIn("先 sampan restore", why)
+        self.assertNotIn("context_k", why)
+        self.sizes.sizes[SID_B] = 900_000
+        self.assertIn("先 sampan restore", send.resend(self.cfg, d.id, now=NOW, row=self.rows["b"], by_person=True))
+
     def test_a_dispatch_a_person_sent_is_resent_without_a_look(self):
         d = self.submit(restore=True, caller=TERMINAL)
         with dispatch.transaction(self.cfg.state_dir) as items:
@@ -357,6 +365,46 @@ class McpTest(mcp.Base):
                        run=FakeRunner(strict=True), confirm=False)
         self.assertFalse(c.response(2)["result"]["isError"], c.response(2))
         self.assertEqual(next(x for x in self.dispatches() if x.id == d.id).extra["context_k"], 301)
+
+    def test_two_keys_for_one_session_are_refused(self):
+        [r] = self.run_tools(("send_batch", {"sessions": ["b"], "message": "hi", "restore": True,
+                                             "context_k": {"b": 300, ID_B: 310}}))
+        self.assertTrue(r["result"]["isError"])
+        self.assertIn("同一個 session", mcp.tool_text(r))
+        self.assertEqual(self.dispatches(), [])
+
+    def test_resend_with_an_unreadable_registry_is_not_a_tool_error(self):
+        d = send.submit(self.cfg, FakeRunner(strict=True), mcp.CALLER_A, "d", "hi", notify=False, now=NOW,
+                        status_fn=self.status_fn, restore=True)
+        self.assertNotIsInstance(d, str, d)
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            x = next(i for i in items if i.id == d.id)
+            x.state, x.status, x.reason = "failed", "failed", "boom"
+            x.from_id = ""
+        from sampan.registry import RegistryError
+
+        real, calls = self.status_fn, []
+
+        def broken_once(cfg, run, snapshot_fn=None):  # the look at the target fails; what comes after reads fine
+            calls.append(1)
+            if len(calls) == 1:
+                raise RegistryError("unreadable")
+            return real(cfg, run, snapshot_fn=snapshot_fn)
+        with mock.patch.object(self, "status_fn", broken_once):
+            c = self.serve(mcp.Client([mcp.init(1), mcp.call(2, "resend", {"dispatch_id": d.id})]),
+                           run=FakeRunner(strict=True), confirm=False)
+        self.assertGreaterEqual(len(calls), 1)
+        self.assertNotIn("unreadable", mcp.tool_text(c.response(2)))
+
+    def test_the_limits_in_a_message_are_not_rounded_down(self):
+        import tempfile
+        from pathlib import Path
+
+        from tests.helpers import make_env
+        cfg = make_env(Path(tempfile.mkdtemp()))
+        cfg = dataclasses.replace(cfg, tree=dataclasses.replace(cfg.tree, soft_ctx=250_500, hard_ctx=400_500))
+        self.assertIn("250.5k", ctxcheck.problem(cfg, 260_000, None))
+        self.assertIn("400.5k", ctxcheck.problem(cfg, 410_000, None))
 
     def test_the_schemas_describe_the_number(self):
         tools = {t["name"]: t for t in mcp_server.tools_list(True)}
