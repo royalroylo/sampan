@@ -461,7 +461,28 @@ def _disable(cfg, out, ask, context):
         del t.extra[tree.STAMP_KEY]
     note = " config.toml 的 [tree] enabled 也請改回 false（戳記沒了就不生效，但留著 true 會讓 doctor 一直警告）。" if cfg.tree.enabled else ""
     r = _finish(cfg, out, apply, result, head, context, "✔ 已清掉 enable 戳記，stop_child／restore_child 不會再動作。" + note)
+    if r == 0:
+        n = _fail_open_tree_records(cfg)
+        if n:
+            out(f"  另外把 {n} 筆還沒結束的 stop_child／restore_child 紀錄標成失敗（降版或關掉之後不再有人推進它們）；要確認那些 session 現在的狀況。")
     return r
+
+
+def _fail_open_tree_records(cfg):
+    """tree disable (the way back to an older version): the tree_op and wake records still open are failed with a reason, so an older
+    version's watchers never treat them as mail. Returns how many. A read or write that fails is said in the log, not raised."""
+    from . import dispatch
+    why = "tree disable 時還沒結束，不再推進；結果不明，請看那個 session 現在的狀況"
+    n = 0
+    try:
+        with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
+            for d in items:
+                if d.state in ("queued", "sent") and (d.extra.get("tree_op") or (d.extra.get("wake") and d.extra.get("tree"))):
+                    d.state, d.reason, d.reply, d.done_at = "failed", why, None, clock.now_iso()
+                    n += 1
+    except (dispatch.DispatchError, OSError) as e:
+        _log(cfg, f"tree disable 沒能標記進行中的紀錄：{e}")
+    return n
 
 
 def prune_plan(cfg, rows, tr):

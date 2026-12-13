@@ -35,8 +35,8 @@ Keys for the tools (0.37), all optional:
 ```toml
 [tree]
 enabled = false        # the master switch; also needs the stamp that `sampan tree enable` writes
-never_stop = ["<id>"]  # ids that no agent may stop (the root, the parents, the general assistant); must not be empty to enable
-y10_checked = false    # you confirm the Y10 investigation was read; enable refuses without it
+never_stop = ["<id>"]  # ids that no agent may stop (the root, the parents, any session that directs others); must not be empty to enable
+y10_checked = false    # you read "What y10_checked asks you to confirm" below and agree; enable refuses without it
 soft_ctx = 250000      # above this an agent cannot reattach a child (a person decides)
 hard_ctx = 400000      # above this no agent restore of any kind
 idle_min = 30          # a child must have had no activity this long to be stopped
@@ -52,6 +52,10 @@ floor_per_owner = 3    # read but inactive in 0.37 (the reattach count check use
 ## The master switch
 
 `sampan tree enable` (a person, at a terminal) checks: `[mcp] confirm` is true; root/owner and `never_stop` are set and exist; every session has an owner (multi mode); each owner's notification passed `notify test` in the last 7 days; `y10_checked` is true; no sampan process older than the install still runs (restart sessions after an upgrade). It asks you to confirm each parent a session recorded when it opened another one (an unconfirmed parent grants nothing). Then it writes an **enable stamp** into `tree.json`, bound to the version, root, mode, owner, `[mcp] confirm` and the `never_stop` list. The tools work only when `[tree] enabled = true` **and** the stamp is valid; changing any of those (a new sampan version too) invalidates it and the tools refuse until `tree enable` is run again. `sampan tree disable` clears the stamp. `sampan tree prune [--dry-run] [--runtime]` removes entries of sessions that no longer exist (`--runtime` also clears stop marks and events).
+
+## What `y10_checked` asks you to confirm
+
+The key name is kept from 0.36. `tree enable` refuses until you set it to `true` yourself, after reading this: an agent that reattaches a stopped session (`restore_child`) makes that session re-read its whole conversation, which costs quota and time (hence `soft_ctx` / `hard_ctx`); the session's Remote Control connection can drop on a reattach (sampan resets it, but check `sampan status` afterwards); and Codex sessions are not reattached by agents in this version (`codex_restore` stays inactive). Setting `true` says: you understand these limits and accept agents reattaching sessions of that kind within the limits above.
 
 ## The tools
 
@@ -119,7 +123,7 @@ Owner and parent appear in `sampan status`, the detail card and MCP `list_sessio
 
 ## Going back to an older version
 
-Run `sampan tree disable` first. Older versions (0.34.3 and before) never read `tree.json`, `notify.json`, `[tree]` or `[notify]`, so going back breaks nothing, and upgrading again finds the data as it was.
+Run `sampan tree disable` first (it also marks any open `stop_child`/`restore_child` record as failed, so an older version never treats it as mail). Older versions (0.34.3 and before) never read `tree.json`, `notify.json`, `[tree]` or `[notify]`, so going back breaks nothing, and upgrading again finds the data as it was.
 
 ## Troubleshooting
 
@@ -142,3 +146,6 @@ Run `sampan tree disable` first. Older versions (0.34.3 and before) never read `
 8. The enable stamp is an accident guard, not a security boundary: it is checked on every use, but an agent with Bash under the same system account could forge `tree.json` (the stamp's `by` field is self-declared).
 9. Codex sessions cannot be stopped or reattached by an agent in 0.37.
 10. If the background helper dies in the middle, the record fails with "result unknown"; look at the session before trying again.
+11. A running session's MCP server reads `config.toml` when it starts: after changing `[tree]` there, run `sampan tree disable` (it takes effect at once) and restart the sessions.
+12. If someone types into a child's input box in the moment between the empty-box check and the `/exit` that `stop_child` sends, that text is cleared.
+13. When a watcher (not the background helper) finishes a `restore_child` reattach, no "recently reattached" event is recorded, so `regrace_min` does not protect that child.

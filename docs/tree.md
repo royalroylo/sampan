@@ -35,8 +35,8 @@ command = ["/path/to/notify-script", "--to", "bob"]
 ```toml
 [tree]
 enabled = false        # 總開關；還要有 `sampan tree enable` 寫的蓋章才算開
-never_stop = ["<id>"]  # 任何 agent 都不能停的 session id（root、上級、總助理…）；要開啟就不能是空的
-y10_checked = false    # 你確認過 Y10 的調查；沒有的話 enable 會拒絕
+never_stop = ["<id>"]  # 任何 agent 都不能停的 session id（root、上級、指揮其他 session 的 session…）；要開啟就不能是空的
+y10_checked = false    # 你讀過下面「y10_checked 要你確認什麼」並同意；沒有的話 enable 會拒絕
 soft_ctx = 250000      # 超過就不能由 agent 接回（要人決定）
 hard_ctx = 400000      # 超過就完全不能由 agent 接回
 idle_min = 30          # 下級要閒置這麼久才能被停
@@ -52,6 +52,10 @@ floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 
 ## 總開關
 
 `sampan tree enable`（人在終端機執行）會檢查：`[mcp] confirm` 是 true；root／owner 和 `never_stop` 有設且存在；每個 session 都有 owner（multi）；各 owner 的通知 7 天內 `notify test` 過；`y10_checked` 是 true；沒有比安裝時間更舊的 sampan 行程（升版後要重開 session）。它會請你逐一確認 session 開新 session 時記下的上級（沒確認的不給任何權限），然後在 `tree.json` 寫一個**開啟蓋章**，綁定版本、root、mode、owner、`[mcp] confirm` 和 `never_stop`。要 `[tree] enabled = true` **而且**蓋章有效，工具才會動；上面任何一項改了（包括 sampan 升版）蓋章就失效，工具拒絕，直到重新 `tree enable`。`sampan tree disable` 清掉蓋章。`sampan tree prune [--dry-run] [--runtime]` 清掉已不存在的 session 的紀錄（`--runtime` 連停止標記和事件也清）。
+
+## y10_checked 要你確認什麼
+
+這個鍵名沿用 0.36。`tree enable` 要你讀完這一段、自己把它設成 `true` 才會通過：agent 用 `restore_child` 接回一個停掉的 session，那個 session 會重新讀完整段對話，花額度和時間（所以有 `soft_ctx`／`hard_ctx`）；接回時它的 Remote Control 連線可能斷掉（sampan 會重設，但之後請用 `sampan status` 看一下）；這個版本 agent 不接回 Codex session（`codex_restore` 沒有作用）。設成 `true` 表示你了解這些限制，同意 agent 在上面的上限內接回這類 session。
 
 ## 工具
 
@@ -119,7 +123,7 @@ floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 
 
 ## 降版安全
 
-先 `sampan tree disable`。舊版（0.34.3 及更早）完全不讀 `tree.json`、`notify.json`、`[tree]`、`[notify]`，降版不會壞任何東西；升回來資料還在。
+先 `sampan tree disable`（它也會把還沒結束的 `stop_child`／`restore_child` 紀錄標成失敗，舊版就不會把它們當成信處理）。舊版（0.34.3 及更早）完全不讀 `tree.json`、`notify.json`、`[tree]`、`[notify]`，降版不會壞任何東西；升回來資料還在。
 
 ## 疑難排解
 
@@ -142,3 +146,6 @@ floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 
 8. 開啟蓋章是防誤操作，不是安全邊界：每次使用都會檢查，但同一個系統帳號下能跑 Bash 的 agent 可以偽造 `tree.json`（蓋章裡的 `by` 是自己填的）。
 9. 0.37 的 agent 不能停或接回 Codex session。
 10. 背景 helper 中途死掉時，紀錄會失敗並寫「結果不明」；再試之前先看一下那個 session。
+11. 已在跑的 session 的 MCP server 只在啟動時讀 `config.toml`：改了 `[tree]` 之後，請跑 `sampan tree disable`（立刻生效）並重開 session。
+12. 空輸入框檢查到 `stop_child` 送出 `/exit` 之間的瞬間，如果有人在那個下級的輸入框打字，那段字會被清掉。
+13. `restore_child` 的接回如果是由 watcher（不是背景 helper）完成的，不會記「剛接回」事件，`regrace_min` 保護不到那個下級。

@@ -263,7 +263,7 @@ class SectionTest(Base):
 
     def test_keys_that_only_0_38_uses_are_an_info(self):
         self.make('\n[tree]\nfloor_per_owner = 5\nowner_priority = ["alice"]\n')
-        self.assertTrue(any(c.level == "info" and "0.38" in c.title and "floor_per_owner" in c.title for c in self.checks()))
+        self.assertTrue(any(c.level == "info" and "之後的版本" in c.title and "floor_per_owner" in c.title for c in self.checks()))
 
     def test_a_chain_that_does_not_reach_the_root_is_a_warn(self):
         self.make(f'\n[tree]\nroot = "{S1}"\n')

@@ -14,7 +14,7 @@ Upgrading: machines only; the hub, its database and the wire protocol do not cha
 - MCP tools `stop_child` and `restore_child` for an agent's own direct children, under rules (same owner, human-set or confirmed parent, `never_stop`, idle, no unfinished dispatches, no running grandchildren, nobody attached, quota under 80%, hourly rate per caller with refunds for busy/full refusals, cooldowns, `soft_ctx`/`hard_ctx`). They are not "acting" tools: they do not ask the user each time.
 - `stop_child` writes a dispatch-shaped record and a detached helper does the stop (re-checking the rules, refusing a non-empty input box). `restore_child` is an ordinary restore + wake dispatch through the existing reattach queue; the machine-count limit always blocks for it and has no override.
 - New `[tree]` keys now take effect: `enabled`, `never_stop`, `y10_checked`, `soft_ctx`, `hard_ctx`, `idle_min`, `regrace_min`, `cooldown_min`, `root_rate`, `parent_rate` (`floor_per_owner` is read and inactive). `cross_owner_stop`, `owner_priority`, `rc_checked`, `codex_restore` are still read and do nothing.
-- `doctor` reports the switch and the stamp.
+- `doctor` reports the switch and the stamp. `sampan tree disable` also marks open `stop_child`/`restore_child` records as failed (the way back to an older version).
 
 ### Changed
 - Regardless of the switch: an agent's shell call of stop, retire, restore, restart, switch, move, forget, activate, `send --restore|--raw` or `dispatches resend` is refused; an agent's `send restore` of a conversation over `soft_ctx` needs `context_k`, over `hard_ctx` it is refused; `tools/list` includes the two new tools.
@@ -25,6 +25,7 @@ Upgrading: machines only; the hub, its database and the wire protocol do not cha
 2. Agents cannot stop or reattach Codex sessions in this version.
 3. If the helper dies in the middle, the record fails with "result unknown"; look at the session before trying again.
 4. The guards of 0.36 still apply (a background process outside the agent's tree is judged to be at a terminal, and so on).
+5. A running session's MCP server reads `config.toml` at start: after changing `[tree]`, run `sampan tree disable` and restart the sessions. Text typed into a child's input box between the empty-box check and the `/exit` is cleared. A reattach finished by a watcher (not the helper) records no "recently reattached" event, so `regrace_min` does not protect that child. These are left for a later version.
 
 ## [0.36.0] - 2026-12-12
 

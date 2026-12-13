@@ -328,7 +328,7 @@ STOPPING_S = 120  # a `stopping` mark older than this is as good as none (the he
 class Runtime:
     """targets: {Row.id: {"stopping": {...}, "stopped_by": {...}, "events": [{"kind", "at"}]}} (about the session acted on);
     callers: {Row.id: {"events": [{"kind", "at"}]}} (what a parent session did; the rate limit counts these).
-    stopped_by_root_at is a 0.38 field: its format is reserved, 0.37 neither writes nor reads it (it survives in extra)."""
+    stopped_by_root_at is a field of a later version: its format is reserved, this version neither writes nor reads it (it survives in extra)."""
     targets: dict = field(default_factory=dict)
     callers: dict = field(default_factory=dict)
     extra: dict = field(default_factory=dict)

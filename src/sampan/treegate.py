@@ -116,7 +116,7 @@ def never_stop_hash(ids):
 
 def stamp_problem(cfg, tr, installed_at=update.installed_at):
     """Why the enable stamp in tree.json does not hold now ("" when it does). The stamp is bound to what it checked: the
-    version, root / mode / owner, [mcp] confirm, cross_owner_stop, Y10 for Codex, the never_stop list and the install time
+    version, root / mode / owner, [mcp] confirm, cross_owner_stop, y10_checked for Codex, the never_stop list and the install time
     (an upgrade or a downgrade after it means a new `tree enable`). Config alone never switches anything on."""
     stamp = tree.stamp_of(tr)
     if stamp is None:
@@ -133,7 +133,7 @@ def stamp_problem(cfg, tr, installed_at=update.installed_at):
     if not cfg.mcp_confirm:
         return "[mcp] confirm 不是 true"
     if t.cross_owner_stop:
-        return "[tree] cross_owner_stop 要是 false（0.38 才有跨人）"
+        return "[tree] cross_owner_stop 要是 false（跨人要到之後的版本）"
     if t.codex_restore and not t.y10_checked:
         return "[tree] codex_restore 要搭配 y10_checked = true"
     if not t.never_stop:

@@ -456,7 +456,7 @@ def _tree(cfg):
         late = [k for k, v in (("owner_priority", t.owner_priority), ("floor_per_owner", t.floor_per_owner != 3),
                                ("cross_owner_stop", t.cross_owner_stop)) if v]
         if late:
-            out.append(Check("info", "[tree] " + "、".join(late) + " 這版還沒有作用（0.38 才有）"))
+            out.append(Check("info", "[tree] " + "、".join(late) + " 這版還沒有作用（之後的版本才有）"))
     if t.explicit and t.root:
         root = by_id.get(t.root)
         if rows and root is None:

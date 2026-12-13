@@ -45,7 +45,7 @@ def structure_failures(cfg, rows, tr):
             if odd:
                 out.append(f"single 模式下每個 session 的 owner 都要是 {t.owner}，這些不是：" + "、".join(odd))
     if not t.never_stop:
-        out.append("[tree] never_stop 是空的：要列出絕對不能被 agent 停掉的 session 的 id（上級、root、總助理…）")
+        out.append("[tree] never_stop 是空的：要列出絕對不能被 agent 停掉的 session 的 id（上級、root、指揮其他 session 的 session…）")
     else:
         bad = [i for i in t.never_stop if i not in by_id]
         if bad:
@@ -92,8 +92,8 @@ def run_checks(cfg, rows, tr, run, *, now, installed_at=update.installed_at, ps=
             elif notify.stale(record, now):
                 problems.append(f"{owner} 的 notify test 超過 {notify.STALE_DAYS} 天（sampan notify test {owner}）")
     hard("notify", "；".join(problems))
-    hard("y10_checked", "" if t.y10_checked else "[tree] y10_checked 要由你確認過 Y10 的調查後設成 true")
-    hard("cross_owner_stop", "[tree] cross_owner_stop 要是 false（跨人要到 0.38）" if t.cross_owner_stop else "")
+    hard("y10_checked", "" if t.y10_checked else "[tree] y10_checked 要由你讀過 docs/tree.md 的「y10_checked 要你確認什麼」後自己設成 true")
+    hard("cross_owner_stop", "[tree] cross_owner_stop 要是 false（跨人要到之後的版本）" if t.cross_owner_stop else "")
     hard("codex_restore", "[tree] codex_restore 要搭配 y10_checked = true" if t.codex_restore and not t.y10_checked else "")
     for i, e in sorted(tr.entries.items()):
         if e.parent and e.set_by.startswith("new_session:") and not e.confirmed_at and i in by_id:

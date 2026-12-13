@@ -375,6 +375,23 @@ class DisableTest(Base):
         self.assertIn("本來就沒有", self.text())
         self.assertEqual(self.run_cmd("disable", caller=Caller("a", "alice", "claude", "%1", id=S2)), 2)
 
+    def test_disable_fails_the_open_tree_records_and_leaves_ordinary_mail(self):
+        from sampan import dispatch
+
+        def put(items):
+            for did, extra, state in (("aaaa", {"tree_op": "stop"}, "sent"), ("bbbb", {"wake": True, "tree": True, "restore": True}, "queued"),
+                                      ("cccc", {}, "queued"), ("dddd", {"tree_op": "stop"}, "done")):
+                dispatch.write_outbox(self.state, did, "x")
+                items.append(dispatch.Dispatch(did, "a", "", "claude", "b", "claude", "", "x", state, "2026-12-13T00:00:00", extra=extra))
+        with dispatch.transaction(self.state) as items:
+            put(items)
+        self.enable()
+        self.assertEqual(self.run_cmd("disable"), 0)
+        got = {d.id: d for d in dispatch.load(self.state)}
+        self.assertEqual((got["aaaa"].state, got["bbbb"].state, got["cccc"].state, got["dddd"].state), ("failed", "failed", "queued", "done"))
+        self.assertIn("tree disable", got["aaaa"].reason)
+        self.assertIn("2 筆", self.text())
+
     def test_disable_keeps_the_other_data(self):
         tree.edit(self.state, lambda t: setattr(t.ensure(S2), "owner", "alice"))
         self.enable()
