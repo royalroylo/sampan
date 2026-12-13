@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.37.1] - 2026-12-13
 
 ### Fixed
 - `sampan stop`, `stop_child`, `retire` and the wait in `restart`/`switch`/`move`: when `/exit` meets Claude's "Background work is running" question (a `/loop` schedule is set), sampan now answers **Stay** and fails with the reason, instead of leaving the question open until the timeout (where a later key press could stop the schedule or split the conversation). The schedule is untouched. sampan presses Stay only when the strict reading recognises the question: the input box is gone (the screen does not read as an ordinary prompt), and the title and all three numbered options each start a line, in that order, within the last 20 non-empty lines, with at most 4 lines under the last option (that 4 comes from a synthetic screen, not from a capture of a real session). The same reading runs before `/exit` is sent (with the question already open, Enter would confirm its default, Exit) and in a `--dry-run`, which reports the question and presses nothing. It is not read once the agent has exited (the screen is then the shell's).
