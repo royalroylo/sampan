@@ -193,6 +193,7 @@ class KeyPointsTest(unittest.TestCase):
         ("send.py", "_deliver"): "checked: stopping → wait",
         ("send.py", "_notify"): "checked: stopping → try later",
         ("session_run.py", "_cmd_new"): "a session that does not exist yet",
+        ("session_run.py", "_stay_out"): "answers the exit question of the stop in progress (cmd_stop, cmd_move)",
         ("session_run.py", "_quit"): "the stop itself (cmd_stop, cmd_move, the tree stop helper)",
         ("session_run.py", "cmd_move"): "Escape of a person's own move",
         ("steps.py", "_escape"): "Remote Control reset: sampan rc is checked (rc.skip_reason), after a start it is new",

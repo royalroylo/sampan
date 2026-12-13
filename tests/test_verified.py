@@ -15,6 +15,7 @@ class VerifiedTest(unittest.TestCase):
         self.assertEqual(judge("claude", "2.1.311"), "verified")
         self.assertEqual(judge("claude", "2.1.287"), "verified")
         self.assertEqual(judge("claude", "2.1.330"), "verified")
+        self.assertEqual(judge("claude", "2.1.332"), "verified")
         self.assertEqual(judge("claude", "2.1.340"), "newer")
         self.assertEqual(judge("claude", "2.2.0"), "newer")
         self.assertEqual(judge("claude", "3.0.0"), "newer")

@@ -196,10 +196,28 @@ class HelperTest(GateBase):
         self.assertNotIn("stopping", self.runtime().targets.get(S2, {}))
         self.assertNotIn("stopped_by", self.runtime().targets.get(S2, {}))
 
-    def test_a_timeout_says_the_exit_may_still_be_in_the_input_box(self):
+    def test_a_timeout_does_not_claim_to_know_what_is_on_the_screen(self):
         self.assertEqual(self.go(stop_fn=self.stop_fn(ok=False, why="90 秒內沒結束", timed=True)), 2)
-        self.assertIn("輸入框裡", self.record().reason)
+        reason = self.record().reason
+        self.assertIn("畫面停在什麼不明", reason)
+        self.assertNotIn("輸入框裡", reason)
         self.assertIn("stopping", self.runtime().targets.get(S2, {}))  # left to run out, nothing is pasted meanwhile
+
+    def test_a_stay_answer_fails_the_record_with_its_reason_and_clears_the_mark(self):
+        from sampan.session_run import BG_STAYED
+        self.assertEqual(self.go(stop_fn=self.stop_fn(ok=False, why=BG_STAYED)), 2)
+        reason = self.record().reason
+        self.assertIn("Stay", reason)
+        self.assertNotIn("畫面停在什麼不明", reason)
+        self.assertNotIn("stopping", self.runtime().targets.get(S2, {}))  # the question is closed: nothing left to protect
+
+    def test_a_question_that_stays_open_keeps_the_mark_and_says_so_once(self):
+        from sampan.session_run import BG_OPEN
+        self.assertEqual(self.go(stop_fn=self.stop_fn(ok=False, why=BG_OPEN, timed=True)), 2)
+        reason = self.record().reason
+        self.assertIn("沒能選 Stay", reason)
+        self.assertNotIn("畫面停在什麼不明", reason)
+        self.assertIn("stopping", self.runtime().targets.get(S2, {}))
 
     def test_an_unexpected_error_still_fails_the_record_and_clears_the_mark(self):
         def boom(*a, **k):

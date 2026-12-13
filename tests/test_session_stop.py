@@ -8,6 +8,10 @@ from tests.fakes import FakeRunner, cp, pane_line, ps_line
 from tests.helpers import make_env
 from tests.test_claude_state import write_session
 
+FIXTURES = Path(__file__).parent / "fixtures"
+DIALOG = (FIXTURES / "claude_background_dialog.txt").read_text()
+DRAFT = (FIXTURES / "claude_draft.ansi").read_text()
+EMPTY = (FIXTURES / "claude_empty_placeholder.ansi").read_text()
 A = "aaaaaaaa-0000-4000-8000-000000000001"
 B = "bbbbbbbb-0000-4000-8000-000000000002"
 C = "cccccccc-0000-4000-8000-000000000003"
@@ -21,6 +25,7 @@ class StopTest(unittest.TestCase):
         self.alive = {200, 201, 202}
         self.reparented = set()  # pid replaced by another process (tests re-verification before force)
         self.exit_on_keys = True
+        self.screens = {}
         self.msgs, self.killed = [], []
         self.panes = [pane_line("a", "%1", 100, "claude", "/c"), pane_line("b", "%2", 101, "claude", "/c"),
                       pane_line("me", "%3", 102, "claude", "/c")]
@@ -37,6 +42,10 @@ class StopTest(unittest.TestCase):
                 lines.append(ps_line(pid, PANE_OF[pid], "claude", "claude"))
         return cp(out="\n".join(lines) + "\n")
 
+    def screen_of(self, pane):
+        """What capture-pane shows for a pane (a test sets self.screens[pane]; nothing is the default)."""
+        return self.screens.get(pane, "")
+
     def runner(self):
         r = FakeRunner(strict=True)
         r.on(["tmux", "-u", "list-sessions"], lambda a: cp(out="srv\n") if "-F" in a else cp())
@@ -45,6 +54,7 @@ class StopTest(unittest.TestCase):
         r.on(["ps", "-A"], self.ps)
         r.on(["ps", "eww"], cp())  # no environment readable
         r.on(["tmux", "-u", "kill-session"], cp())
+        r.on(["tmux", "-u", "capture-pane"], lambda a: cp(out=self.screen_of(a[a.index("-t") + 1])))
 
         def send_keys(args):
             if self.exit_on_keys and args[-2:] == ["/exit", "Enter"] and args[4] == "%1":
@@ -215,6 +225,75 @@ class StopTest(unittest.TestCase):
         self.assertEqual(self.killed, [])
         self.stop(self.runner(), names=("a",), timeout=4, force=True)
         self.assertEqual(self.killed, [(200, signal.SIGTERM)])
+
+    def dialog_runner(self, closes=True):
+        """/exit meets the background-work question; the key of its Stay option closes it (or, with closes=False, does not)."""
+        self.exit_on_keys = False
+        self.screens["%1"] = DIALOG
+        r = self.runner()
+
+        def send_keys(args):
+            if args[-1] == "3" and closes:
+                self.screens["%1"] = ""
+            return cp()
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+        return r
+
+    def test_the_background_work_question_is_answered_stay_and_the_stop_fails_at_once(self):
+        r = self.dialog_runner()
+        stopped, left, why, timed = [], [], {}, []
+        rc = self.stop(r, names=("a",), timeout=90, stopped=stopped, left=left, why=why, timed=timed)
+        self.assertEqual(rc, 1)
+        keys = r.sent_keys()
+        self.assertIn(["-t", "%1", "3"], keys)
+        self.assertNotIn(["-t", "%1", "1"], keys)
+        self.assertNotIn(["-t", "%1", "2"], keys)
+        self.assertEqual((stopped, left, timed), ([], ["a"], []))  # not a timeout: no mark has to outlive it
+        self.assertIn("Stay", why["a"])
+        self.assertIn("預約還在", why["a"])
+        self.assertFalse(any("還在等" in m or "秒內沒結束" in m for m in self.msgs))  # it did not wait the 90 s out
+        self.assertEqual(self.killed, [])
+
+    def test_a_question_that_a_key_does_not_close_is_left_alone_and_counted_as_open(self):
+        r = self.dialog_runner(closes=False)
+        left, why, timed = [], {}, []
+        self.assertEqual(self.stop(r, names=("a",), left=left, why=why, timed=timed, force=True), 1)
+        self.assertEqual((left, timed), (["a"], ["a"]))
+        self.assertIn("沒能選 Stay", why["a"])
+        self.assertEqual(self.killed, [])  # nothing is killed under an open question, --force or not
+        self.assertEqual(sum(k[-1] == "3" for k in r.sent_keys()), 1)  # one answer, not a stream of keys
+
+    def test_a_question_without_a_readable_stay_option_gets_no_key(self):
+        self.exit_on_keys = False
+        self.screens["%1"] = "Background work is running\n  1. Exit and stop tasks\n  2. Move to background and exit\n"
+        r = self.runner()
+        left, why, timed = [], {}, []
+        self.stop(r, names=("a",), left=left, why=why, timed=timed, timeout=4)
+        self.assertEqual(timed, ["a"])
+        self.assertEqual([k[-1] for k in r.sent_keys() if k[-1] in ("1", "2", "3", "Escape")], [])
+
+    def test_the_words_in_the_scrollback_alone_are_no_question(self):
+        self.exit_on_keys = False
+        self.screens["%1"] = "the log said: Background work is running\n(nothing else)\n"
+        r = self.runner()
+        self.stop(r, names=("a",), timeout=4)
+        self.assertEqual([k for k in r.sent_keys() if k[-1] == "3"], [])
+
+    def test_a_draft_in_the_input_box_is_not_cleared_and_not_sent_with_exit(self):
+        self.screens["%1"] = DRAFT
+        r = self.runner()
+        left, why = [], {}
+        self.assertEqual(self.stop(r, names=("a",), left=left, why=why), 1)
+        self.assertEqual(r.sent_keys(), [])
+        self.assertEqual(left, ["a"])
+        self.assertIn("輸入框", why["a"])
+        self.assertTrue(any("輸入框有還沒送出的字" in m for m in self.msgs))
+
+    def test_an_empty_input_box_stops_as_before(self):
+        self.screens["%1"] = EMPTY
+        r = self.runner()
+        self.assertEqual(self.stop(r, names=("a",)), 0)
+        self.assertIn(["-t", "%1", "C-u"], r.sent_keys())
 
     def test_force_reverifies_pid_before_kill(self):
         # Review R2: pid reused by another process while waiting -> must not kill

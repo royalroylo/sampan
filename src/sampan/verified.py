@@ -12,6 +12,7 @@ VERIFIED = {
         "2.1.287",  # the fixtures under tests/fixtures (input box, trust prompt, Remote Control menu)
         "2.1.311",  # live runs in a private tmux: input box, Remote Control reset, rename
         "2.1.330",  # the Remote Control menu with the "Esc to close" footer (tests/fixtures/rc/menu_v330_*), rename
+        "2.1.332",  # live runs in a private tmux: input box states, Remote Control reset and rename, the exit question
     ),
 }
 

@@ -20,12 +20,21 @@ from .observe import PROC_ROOT, SPLIT_HINT, agent_panes, live_by_pane, multi_age
 from .procs import codex_resume_id, descendant_claude, is_descendant, list_procs
 from .prompts import ANSWERED, ATTACH, SKIP, Relay
 from .registry import STATES, RegistryError, Row, display_name, id_problem, load_rows, lock, set_state, write_rows
-from .screens import CLAUDE_TRUST_OPTION, CODEX_TRUST_YES, bottom_trust_path, codex_activity
+from .screens import (
+    ANSI_RE,
+    CLAUDE_TRUST_OPTION,
+    CODEX_TRUST_YES,
+    bottom_trust_path,
+    claude_input_state,
+    codex_activity,
+)
 from .send import TERMINAL, TERMINAL_NAME, UNREGISTERED_NAME, abort_new, submit_new
 from .tmux import SHELLS, Tmux, TmuxUnreadable
 
 WORKTREE_MARK = "/.claude/worktrees/"
 EXIT_TEXT = {"claude": "/exit", "codex": "/quit"}
+BG_STAYED = "有 /loop 預約或背景工作（Claude 問「Background work is running」）；sampan 已選 Stay，沒停，預約還在"
+BG_OPEN = "Claude 問「Background work is running」，sampan 沒能選 Stay，問題還開著；請進去看，不要按 1 或 2"
 
 
 def _agents(cfg, run, panes, procs, proc_root=PROC_ROOT):
@@ -52,6 +61,42 @@ def _alive(procs, pid, agent):
 def _quit(tmux, pane_id, agent, sleep):
     tmux.send_keys(pane_id, "C-u")
     send_line(tmux, pane_id, agent, EXIT_TEXT[agent], sleep)
+
+
+_BG_TITLE = "Background work is running"
+_STAY_RE = re.compile(r"(\d+)\.\s+Stay\b")
+
+
+def background_dialog(screen):
+    """Claude's /exit question when a /loop schedule or other background work would stop with it ("Background work is
+    running": 1 Exit and stop tasks, 2 Move to background and exit, 3 Stay). None when the screen does not show it,
+    else the key of its Stay option ("" when the title is there but no Stay option can be read)."""
+    plain = ANSI_RE.sub("", screen)
+    if _BG_TITLE not in plain:
+        return None
+    tail = plain[plain.rindex(_BG_TITLE):]
+    m = _STAY_RE.search(tail)
+    return m.group(1) if m else ""
+
+
+def _stay_out(tmux, pane_id, sleep):
+    """If the pane shows the background-work question, answer Stay (the only answer that loses nothing) and look
+    again. None: no such question; "stayed": answered and it is gone; "open": it is still there (no Stay option was
+    found, or the key did not close it): nobody has chosen, the pane is left as it is."""
+    key = background_dialog(tmux.capture(pane_id))
+    if key is None:
+        return None
+    if not key:
+        return "open"
+    tmux.send_keys(pane_id, key)
+    sleep(1)
+    return "open" if background_dialog(tmux.capture(pane_id)) is not None else "stayed"
+
+
+def has_draft(tmux, pane_id):
+    """Whether Claude's input box in this pane holds typed text. Only a box that is surely a draft counts: a screen
+    that cannot be read is not called a draft (the idle check of the stop has already vouched for the session)."""
+    return claude_input_state(tmux.capture(pane_id, escapes=True)) == "draft"
 
 
 def _load(cfg, out):
@@ -687,6 +732,7 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
         return (not names or session in names) and (not profile or prof is None or prof == profile)
 
     busy, busy_names, sent, skipped_self, unknown, worktrees, blind = [], [], [], [], [], [], []
+    drafts, stayed, dialog_open = [], [], []
     multi_hit = sorted(s for s in multi if wanted(s, None))
     for pane in panes:
         if pane.session in multi:
@@ -715,6 +761,9 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
             if _worktree_question(screen):
                 worktrees.append(pane.session)
                 continue
+        if lc.agent == "claude" and has_draft(tmux, pane.pane_id):
+            drafts.append(pane.session)  # C-u would wipe it, or (folded long text) /exit would be sent with it
+            continue
         if dry_run:
             out(f"[dry-run] {pane.session}：送 {EXIT_TEXT[lc.agent]}")
             continue
@@ -723,6 +772,13 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
         sent.append((pane, lc))
     waiting = {lc.pid: (pane, lc) for pane, lc in sent}
     done, waited = [], 0
+
+    def _answer_dialog(pid, pane):  # /exit met a schedule or background work: Claude asks, sampan answers Stay and says so
+        res = _stay_out(tmux, pane.pane_id, sleep)
+        if res is not None:
+            waiting.pop(pid)
+            (stayed if res == "stayed" else dialog_open).append(pane.session)
+
     while waiting and waited < timeout:
         sleep(2)
         waited += 2
@@ -735,24 +791,30 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
             # choice deletes the branch's commits: never answer it, leave it at the question for the user
             if _in_worktree(lc) and _worktree_question(tmux.capture(pane.pane_id)):
                 worktrees.append(waiting.pop(pid)[0].session)
+            elif lc.agent == "claude":
+                _answer_dialog(pid, pane)
         if waiting and waited % 10 == 0:
             still = "、".join(sorted(p.session for p, _lc in waiting.values()))
             out(f"  … 還在等 {still}（{waited}／{timeout} 秒）")
     for pid, (pane, lc) in list(waiting.items()):  # the question may have come up after the last look
         if _in_worktree(lc) and _worktree_question(tmux.capture(pane.pane_id)):
             worktrees.append(waiting.pop(pid)[0].session)
+        elif lc.agent == "claude":
+            _answer_dialog(pid, pane)
     timed_out = list(waiting.values())
     if stopped is not None:
         stopped.extend(done)
     if left is not None:
-        left.extend(busy_names + worktrees + blind + multi_hit + unknown + skipped_self
+        left.extend(busy_names + worktrees + blind + multi_hit + unknown + skipped_self + drafts + stayed + dialog_open
                     + [p.session for p, _lc in timed_out])
-    if timed is not None:
-        timed.extend(p.session for p, _lc in timed_out)
+    if timed is not None:  # /exit may still be in the box, or the question is still open: nothing may be pasted meanwhile
+        timed.extend([p.session for p, _lc in timed_out] + dialog_open)
     if why is not None:
         why.update({s: "忙碌中" for s in busy_names} | {s: "在問要不要保留 worktree" for s in worktrees}
                    | {s: "同一個 tmux session 有多個 agent" for s in multi_hit} | {s: "無法判斷是否閒置" for s in unknown}
                    | {s: "sampan 自己所在的 pane" for s in skipped_self} | {s: "worktree，讀不到畫面" for s in blind}
+                   | {s: "輸入框有還沒送出的字，沒送 /exit（免得清掉它，或連它一起送出）" for s in drafts}
+                   | {s: BG_STAYED for s in stayed} | {s: BG_OPEN for s in dialog_open}
                    | {p.session: f"{timeout} 秒內沒結束" for p, _lc in timed_out})
     closed, kept = _close_sessions(tmux, done) if done and not keep_tmux else ([], [])
     if done:
@@ -786,11 +848,17 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
         out(f"  ✂ {s}：同一個 tmux session 有多個 agent，沒動它；{SPLIT_HINT}")
     for s in unknown:
         out(f"  ? {s}：有 claude 但沒有 session 檔，無法判斷是否閒置，沒動它")
+    for s in drafts:
+        out(f"  ✎ {s}：輸入框有還沒送出的字，沒送 /exit；先送出或清掉它再停")
+    for s in stayed:
+        out(f"  ⏸ {s}：{BG_STAYED}。要停請先取消預約（或進去自己選）")
+    for s in dialog_open:
+        out(f"  ⚠ {s}：{BG_OPEN}")
     for pane, _lc in timed_out:
         out(f"  ⌛ {pane.session}：{timeout} 秒內沒結束{'' if force else '，可加 --force'}")
     for s in skipped_self:
         out(f"  ↷ {s}：這是執行 sampan 的 pane（自己），跳過；完整關機請在一般終端機執行")
-    return 1 if busy or unknown or timed_out or worktrees or blind or multi_hit else 0
+    return 1 if busy or unknown or timed_out or worktrees or blind or multi_hit or drafts or stayed or dialog_open else 0
 
 
 def in_worktree(agent, cwd):
@@ -962,6 +1030,9 @@ def cmd_move(cfg, run, out, name, dest, *, dry_run=False, sleep=time.sleep, time
         if agent == "claude" and lc.profile != row.profile:
             out(f"❌ {name}：登記的是 profile {row.profile}，pane 裡的 claude 是 {lc.profile}；先 sampan save")
             return 1
+        if agent == "claude" and has_draft(tmux, pane.pane_id):
+            out(f"❌ {name}：輸入框有還沒送出的字，不動（結束它會清掉字，或把字連 /exit 一起送出）；先送出或清掉再{'換' if switching else '搬'}")
+            return 1
         session_id, exit_pid = lc.session_id, lc.pid
     elif proc is not None:
         # a claude without a session file: its state is only known when it is "stopped at the old directory's trust prompt" (Esc = do not trust and exit; no conversation is running yet)
@@ -1020,6 +1091,12 @@ def cmd_move(cfg, run, out, name, dest, *, dry_run=False, sleep=time.sleep, time
         waited = 0
         out(f"▶ {name}：等待 {agent} 結束…")
         while _alive(list_procs(run), exit_pid, agent):
+            if agent == "claude" and not escape:
+                res = _stay_out(tmux, pane.pane_id, sleep)
+                if res is not None:
+                    out(f"❌ {name}：{BG_STAYED if res == 'stayed' else BG_OPEN}；沒有{where_to}啟動")
+                    gate.give_back()
+                    return 1
             if waited >= timeout:
                 out(f"❌ {name}：{timeout} 秒內 {agent} 沒結束，沒有{where_to}啟動")
                 if switching:

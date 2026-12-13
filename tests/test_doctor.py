@@ -56,7 +56,7 @@ class ClaudeVersionTest(unittest.TestCase):
     def test_a_newer_version_warns_and_says_what_it_means(self):
         out, _ = self.checks([("alice", "2.1.311"), ("work", "2.1.999")])
         self.assertEqual([c.level for c in out], ["ok", "warn"])
-        self.assertIn("2.1.999（1 個 session 在跑）比 sampan 查證過的版本（最新 2.1.330）新", out[1].title)
+        self.assertIn("2.1.999（1 個 session 在跑）比 sampan 查證過的版本（最新 2.1.332）新", out[1].title)
         self.assertIn("不按鍵、不貼", out[1].detail)
         self.assertIn("sampan update", out[1].detail)
 

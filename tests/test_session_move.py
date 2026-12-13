@@ -1060,3 +1060,44 @@ class StepsTest(MoveFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MoveBackgroundQuestionTest(MoveFixture):
+    """0.37.1: /exit that meets Claude's background-work question is answered Stay, and a typed draft stops the move."""
+
+    def run_move(self, screen, closes):
+        self.exits_on_exit = False
+        self.screen = screen
+        r = self.runner()
+
+        def keys(args):
+            if args[5:] == ["3"] and closes:
+                self.screen = ""
+            return self.send(args)
+        r.on(["tmux", "-u", "send-keys"], keys)
+        rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=lambda _: None,
+                      proc_root=NO_PROC)
+        return rc, r
+
+    def test_the_question_is_answered_stay_and_nothing_is_started(self):
+        rc, _r = self.run_move((Path(__file__).parent / "fixtures" / "claude_background_dialog.txt").read_text(), closes=True)
+        self.assertEqual(rc, 1)
+        self.assertIn(["3"], self.keys)
+        self.assertNotIn(["1"], self.keys)
+        self.assertNotIn(["2"], self.keys)
+        self.assertTrue(any("Stay" in m and "沒有在新目錄啟動" in m for m in self.msgs), self.msgs)
+        self.assertFalse(self.started)
+
+    def test_an_open_question_is_not_answered_again_and_nothing_is_started(self):
+        rc, _r = self.run_move((Path(__file__).parent / "fixtures" / "claude_background_dialog.txt").read_text(), closes=False)
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.keys.count(["3"]), 1)
+        self.assertTrue(any("沒能選 Stay" in m for m in self.msgs), self.msgs)
+        self.assertFalse(self.started)
+
+    def test_a_draft_in_the_input_box_stops_the_move_before_any_key(self):
+        self.screen = (Path(__file__).parent / "fixtures" / "claude_draft.ansi").read_text()
+        self.assertEqual(self.move(), 1)
+        self.assertEqual(self.keys, [])
+        self.assertTrue(any("輸入框有還沒送出的字" in m for m in self.msgs), self.msgs)
+        self.assertFalse(self.started)
