@@ -211,6 +211,12 @@ class HelperTest(GateBase):
         self.assertNotIn("畫面停在什麼不明", reason)
         self.assertNotIn("stopping", self.runtime().targets.get(S2, {}))  # the question is closed: nothing left to protect
 
+    def test_a_possible_question_keeps_the_mark_too(self):
+        from sampan.session_run import BG_MAYBE
+        self.assertEqual(self.go(stop_fn=self.stop_fn(ok=False, why=BG_MAYBE)), 2)
+        self.assertNotIn("畫面停在什麼不明", self.record().reason)
+        self.assertIn("stopping", self.runtime().targets.get(S2, {}))
+
     def test_a_question_that_stays_open_keeps_the_mark_and_says_so_once(self):
         from sampan.session_run import BG_OPEN
         self.assertEqual(self.go(stop_fn=self.stop_fn(ok=False, why=BG_OPEN)), 2)

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sampan.session_run import BG_STAYED, cmd_stop
+from sampan.session_run import BG_MAYBE, BG_OPEN, BG_STAYED, cmd_stop
 from tests.fakes import FakeRunner, cp, pane_line, ps_line
 from tests.helpers import make_env
 from tests.test_claude_state import write_session
@@ -12,7 +12,18 @@ FIXTURES = Path(__file__).parent / "fixtures"
 DIALOG = (FIXTURES / "claude_background_dialog.txt").read_text()
 QUOTED = DIALOG + "\n" + (FIXTURES / "claude_empty_placeholder.ansi").read_text()  # the words in the conversation, above the prompt
 DRAFT = (FIXTURES / "claude_draft.ansi").read_text()
+STATUS_DIALOG = (FIXTURES / "claude_background_dialog_status.txt").read_text()  # a hint line and a two-row status line under it
 EMPTY = (FIXTURES / "claude_empty_placeholder.ansi").read_text()
+
+
+def tall(tasks):
+    """The question with that many scheduled-task lines under its title."""
+    lines = DIALOG.splitlines()
+    i = next(n for n, ln in enumerate(lines) if "scheduled task" in ln)
+    more = [f" scheduled task · every {n} minutes · do thing number {n}" for n in range(tasks)]
+    return "\n".join(lines[:i] + more + lines[i + 1:]) + "\n"
+
+
 A = "aaaaaaaa-0000-4000-8000-000000000001"
 B = "bbbbbbbb-0000-4000-8000-000000000002"
 C = "cccccccc-0000-4000-8000-000000000003"
@@ -235,7 +246,7 @@ class StopTest(unittest.TestCase):
 
         def send_keys(args):
             if args[-1] == "3" and closes:
-                self.screens["%1"] = ""
+                self.screens["%1"] = EMPTY
             return cp()
         r.on(["tmux", "-u", "send-keys"], send_keys)
         return r
@@ -264,14 +275,95 @@ class StopTest(unittest.TestCase):
         self.assertEqual(self.killed, [])  # nothing is killed under an open question, --force or not
         self.assertEqual(sum(k[-1] == "3" for k in r.sent_keys()), 1)  # one answer, not a stream of keys
 
-    def test_a_question_without_a_readable_stay_option_gets_no_key(self):
+    def test_a_question_whose_options_cannot_be_read_gets_no_key_no_exit_and_no_sigterm(self):
         self.exit_on_keys = False
         self.screens["%1"] = "Background work is running\n  1. Exit and stop tasks\n  2. Move to background and exit\n"
         r = self.runner()
         left, why, timed = [], {}, []
-        self.stop(r, names=("a",), left=left, why=why, timed=timed, timeout=4)
-        self.assertEqual(timed, ["a"])
-        self.assertEqual([k[-1] for k in r.sent_keys() if k[-1] in ("1", "2", "3", "Escape")], [])
+        rc = self.stop(r, names=("a",), left=left, why=why, timed=timed, force=True, timeout=4)
+        self.assertEqual((rc, left, timed), (1, ["a"], []))
+        self.assertEqual(why["a"], BG_MAYBE)
+        self.assertEqual(r.sent_keys(), [])  # not even /exit
+        self.assertEqual(self.killed, [])
+
+    def test_a_tall_question_is_still_answered_stay_and_a_taller_one_is_only_held_back(self):
+        from sampan.session_run import background_dialog, background_maybe
+        self.assertEqual(background_dialog(tall(7)), "3")
+        self.assertEqual(background_dialog(STATUS_DIALOG), "3")  # the hint line and a status line below it
+        very = tall(25)  # the title is out of the strict window now, but within the loose one
+        self.assertIsNone(background_dialog(very))
+        self.assertTrue(background_maybe(very))
+        self.screens["%1"] = very
+        r = self.runner()
+        left, why = [], {}
+        self.assertEqual(self.stop(r, names=("a",), left=left, why=why, force=True), 1)
+        self.assertEqual((left, why["a"], r.sent_keys()), (["a"], BG_MAYBE, []))
+        self.assertEqual(self.killed, [])
+
+    def test_a_tall_question_that_opens_after_exit_gets_no_sigterm_either(self):
+        self.exit_on_keys = False
+        r = self.runner()
+
+        def send_keys(args):
+            if args[-2:] == ["/exit", "Enter"] and args[4] == "%1":
+                self.screens["%1"] = tall(25)
+            return cp()
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+        left, why, timed = [], {}, []
+        self.assertEqual(self.stop(r, names=("a",), left=left, why=why, timed=timed, force=True, timeout=6), 1)
+        self.assertEqual((left, why["a"], timed), (["a"], BG_MAYBE, []))
+        self.assertEqual(self.killed, [])
+        self.assertEqual([k[-1] for k in r.sent_keys() if k[-1] in ("1", "2", "3")], [])
+
+    def test_the_words_inside_a_line_or_with_a_prefix_of_text_are_not_the_question(self):
+        from sampan.session_run import background_dialog, background_maybe
+        logged = ("2026-12-13 10:00 log: Background work is running\n2026-12-13 10:00 log: 1. Exit and stop tasks\n"
+                  "2026-12-13 10:00 log: 2. Move to background and exit\n2026-12-13 10:00 log: 3. Stay\n")
+        self.assertIsNone(background_dialog(logged))
+        self.assertFalse(background_maybe(logged))
+        said = "⏺ The dialog says it: Background work is running\n"
+        self.assertFalse(background_maybe(said))
+
+    def test_a_screen_that_cannot_be_read_after_the_key_is_not_taken_for_closed(self):
+        r = self.dialog_runner()  # the key empties the screen completely
+        self.screens.clear()
+
+        def send_keys(args):
+            if args[-1] == "3":
+                self.screens["%1"] = ""
+            return cp()
+        self.screens["%1"] = DIALOG
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+        left, why, timed = [], {}, []
+        self.stop(r, names=("a",), left=left, why=why, timed=timed)
+        self.assertEqual((left, why["a"], timed), (["a"], BG_OPEN, []))
+
+    def test_a_draft_is_refused_in_a_dry_run_too_and_no_key_is_pressed(self):
+        self.screens["%1"] = DRAFT
+        r = self.runner()
+        self.assertEqual(self.stop(r, names=("a",), dry_run=True), 1)
+        self.assertEqual(r.sent_keys(), [])
+        self.assertFalse(any("[dry-run]" in m for m in self.msgs), self.msgs)
+
+    def test_the_question_that_opens_on_the_last_wait_is_still_answered(self):
+        self.exit_on_keys = False
+        r = self.runner()
+        sleeps = []
+
+        def sleep(_s):
+            sleeps.append(1)
+            if len(sleeps) == 2:  # timeout=4: the second and last 2-second wait
+                self.screens["%1"] = DIALOG
+
+        def send_keys(args):
+            if args[-1] == "3":
+                self.screens["%1"] = EMPTY
+            return cp()
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+        left, why = [], {}
+        kw = {"own_pane": "%3", "names": ("a",), "timeout": 4, "left": left, "why": why}
+        rc = cmd_stop(self.cfg, r, self.msgs.append, sleep=sleep, proc_root=NO_PROC, kill=lambda *_: None, **kw)
+        self.assertEqual((rc, why["a"]), (1, BG_STAYED))
 
     def test_the_words_in_the_scrollback_alone_are_no_question(self):
         self.exit_on_keys = False
@@ -305,7 +397,7 @@ class StopTest(unittest.TestCase):
             if args[-2:] == ["/exit", "Enter"] and args[4] == pane:
                 self.screens[pane] = DIALOG
             elif args[-1] == "3" and closes:
-                self.screens[pane] = ""
+                self.screens[pane] = EMPTY
             return cp()
         r.on(["tmux", "-u", "send-keys"], send_keys)
         return r
@@ -345,35 +437,6 @@ class StopTest(unittest.TestCase):
         self.assertEqual((left, why["a"]), (["a"], BG_STAYED))
         self.assertTrue(any("Stay" in m for m in self.msgs))
 
-    def test_the_last_look_after_the_wait_still_answers_stay(self):
-        def run(from_capture):
-            self.exit_on_keys = False
-            self.screens = {}
-            r = self.runner()
-            n = []
-
-            def cap(a):
-                if a[a.index("-t") + 1] != "%1":
-                    return cp()
-                n.append(1)
-                return cp(out=DIALOG if from_capture is not None and len(n) >= from_capture else "")
-            r.on(["tmux", "-u", "capture-pane"], cap)
-
-            def send_keys(args):
-                if args[-1] == "3":
-                    n.append("key")
-                return cp()
-            r.on(["tmux", "-u", "send-keys"], send_keys)
-            left, why = [], {}
-            self.stop(r, names=("a",), timeout=2, left=left, why=why)
-            return r, n, left, why
-        _r, n, _left, _why = run(None)
-        total = sum(1 for x in n if x == 1)
-        r, n, left, why = run(total)  # only the very last capture shows the question
-        self.assertIn(["-t", "%1", "3"], r.sent_keys())
-        self.assertEqual(left, ["a"])
-        self.assertNotIn("秒內沒結束", why["a"])
-
     def test_a_mixed_stop_reports_each_session_on_its_own(self):
         write_session(self.cfg, "work", 201, sid=B, tmux="b:@2.%2", status="idle")
         r = self.exit_opens_question(pane="%2")
@@ -385,7 +448,7 @@ class StopTest(unittest.TestCase):
                 elif args[4] == "%2":
                     self.screens["%2"] = DIALOG
             elif args[-1] == "3":
-                self.screens["%2"] = ""
+                self.screens["%2"] = EMPTY
             return cp()
         r.on(["tmux", "-u", "send-keys"], send_keys)
         stopped, left, why, timed = [], [], {}, []

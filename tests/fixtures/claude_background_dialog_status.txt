@@ -1,0 +1,14 @@
+ ❯ /exit
+
+────────────────────────────────────────────────────────────────────────────
+ Background work is running
+ The following will stop when you exit:
+ scheduled task · every 3 minutes · reply with just the word TICK
+
+ ❯ 1. Exit and stop tasks
+   2. Move to background and exit
+   3. Stay
+
+ Enter to confirm · Esc to cancel
+ ~/work/project  main  ctx 12%
+ auto mode on (shift+tab to cycle)

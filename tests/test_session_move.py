@@ -18,6 +18,7 @@ CODEX_UPDATE = ("  ✨ Update available! 0.147.0 -> 0.163.0\n\n"
                 "  Press enter to continue\n")
 CODEX_HOOKS = ("  Hooks need review\n  2 hooks are new or changed.\n\n› 1. Review hooks\n  2. Trust all and continue\n"
                "  3. Continue without trusting (hooks won't run)\n\n  Press enter to confirm or esc to go back\n")
+EMPTY_PROMPT = (Path(__file__).parent / "fixtures" / "claude_empty_placeholder.ansi").read_text()
 NO_PROC = Path("/nonexistent-proc-root")
 TRUST_YES = (" Accessing workspace:\n\n {path}\n\n Quick safety check: Is this a project you created or one you trust?\n"
              "   No, exit\n ❯ Yes, I trust this folder\n Enter to confirm · Esc to cancel\n")
@@ -1068,7 +1069,7 @@ class MoveBackgroundQuestionTest(MoveFixture):
 
         def keys(args):
             if args[5:] == ["3"] and closes:
-                self.screen = ""
+                self.screen = EMPTY_PROMPT
             return self.send(args)
         r.on(["tmux", "-u", "send-keys"], keys)
         rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=lambda _: None,
@@ -1126,33 +1127,36 @@ class MoveBackgroundQuestionTest(MoveFixture):
         self.assertIn(["3"], self.keys)
         self.assertTrue(any("Stay" in m for m in self.msgs), self.msgs)
 
-    def test_the_last_look_at_the_timeout_answers_stay(self):
+    def test_the_question_that_opens_on_the_last_wait_is_still_answered(self):
         self.exits_on_exit = False
         dialog = (Path(__file__).parent / "fixtures" / "claude_background_dialog.txt").read_text()
         r = self.runner()
-        n = []
+        slept = []
 
-        def cap(a):
-            n.append(1)
-            return cp(out="")
-        r.on(["tmux", "-u", "capture-pane"], cap)
-        cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=lambda _: None,
-                 proc_root=NO_PROC, timeout=3)
-        total = len(n)
-        self.keys.clear()
-        self.msgs.clear()
-        n.clear()
-
-        def cap2(a):
-            n.append(1)
-            return cp(out=dialog if len(n) >= total else "")
-        r.on(["tmux", "-u", "capture-pane"], cap2)
-        rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=lambda _: None,
+        def sleep(_s):
+            slept.append(1)
+            if len(slept) == 3:  # timeout=3: the third and last wait
+                self.screen = dialog
+        rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=sleep,
                       proc_root=NO_PROC, timeout=3)
         self.assertEqual(rc, 1)
         self.assertIn(["3"], self.keys)
         self.assertFalse(any("秒內" in m for m in self.msgs), self.msgs)
 
+    def test_a_tall_question_is_not_sent_exit_and_nothing_is_created(self):
+        from tests.test_session_stop import tall
+        self.exits_on_exit = False
+        self.screen = tall(25)
+        self.assertEqual(self.move(), 1)
+        self.assertEqual(self.keys, [])
+        self.assertTrue(any("認不出" in m for m in self.msgs), self.msgs)
+        self.assertFalse(self.dest.exists())
+
+    def test_stay_leaves_no_empty_folder_behind(self):
+        self.exits_on_exit = False
+        self.screen = (Path(__file__).parent / "fixtures" / "claude_background_dialog.txt").read_text()
+        self.assertEqual(self.move(), 1)
+        self.assertFalse(self.dest.exists())
 
 
 if __name__ == "__main__":

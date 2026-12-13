@@ -150,6 +150,15 @@ class RetireTest(Base):
         self.assertFalse(any("SIGTERM" in m for m in self.msgs), self.msgs)
         self.assertNotEqual({x.tmux: x for x in load_rows(self.cfg.registry_path)}["a"].state, "retired")
 
+    def test_a_schedule_question_says_to_cancel_the_schedule_not_to_wait(self):
+        from tests.test_session_stop import DIALOG
+        r = self.runner()
+        r.on(["tmux", "-u", "capture-pane"], lambda a: cp(out=DIALOG if a[a.index("-t") + 1] == "%1" else "➜  ~\n"))
+        self.assertEqual(self.retire(r, "a"), 1)
+        text = "\n".join(self.msgs)
+        self.assertIn("取消預約", text)
+        self.assertNotIn("等它閒了再 retire", text)
+
     def test_force_that_does_not_end_the_agent_does_not_mark(self):
         self.exit_on_keys = False
         self.sigterm_works = False

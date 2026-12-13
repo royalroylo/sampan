@@ -186,7 +186,7 @@ Claude Code supplies the 5h / weekly quota only in the input of a status-line co
 the same conversation and takes you in.
 
 **Shutting down or rebooting**: before shutting down you can run `sampan stop` (every idle agent exits normally; busy ones
-are left alone and reported). After the reboot type `sampan`, press `R`, confirm the checked ones, and the original
+are left alone and reported, and so are sessions with typed text in the input box or a `/loop` schedule, each with its reason; the schedule is not lost). After the reboot type `sampan`, press `R`, confirm the checked ones, and the original
 conversations come back one by one. sampan **never resumes on its own**; you always press the key. On macOS a
 Claude login can exist twice: in the keychain and in `.credentials.json`. Claude uses the keychain copy (filed under
 your user name) and the file only when the keychain cannot be opened, renewing whichever it used. A newer file is
@@ -249,7 +249,7 @@ Every action also has a command, for scripts or when you prefer typing commands 
 | New session | `sampan new <name> <claude:profile｜profile｜codex> <dir>` (no `.`, `:`, newline or control character in the name, and not 「終端機」 or starting with 「未登記的 session」; `rename` and `adopt` follow the same rule) |
 | Open claude / codex with an account | `sampan claude [profile] [claude args…]` (without a profile it lists a menu; a first word that is neither a profile nor starts with `-` is an error, not sent as a prompt), `sampan codex` |
 | Record each session's conversation id | `sampan save` (the schedule also runs it every 5 minutes) |
-| End agents normally (put away; `restore` brings them back) | `sampan stop [name…] [--profile <p>] [--force] [--keep-tmux] [-v]`: (the save it runs first gives the stopped sessions as one count line and warnings in full; `-v` lists each one) afterwards, if that tmux session has only this one pane left, it is closed too; with other windows or panes it is kept |
+| End agents normally (put away; `restore` brings them back) | `sampan stop [name…] [--profile <p>] [--force] [--keep-tmux] [-v]`: (the save it runs first gives the stopped sessions as one count line and warnings in full; `-v` lists each one) afterwards, if that tmux session has only this one pane left, it is closed too; with other windows or panes it is kept. A Claude input box with typed text is refused (not cleared); when `/exit` meets "Background work is running" (a `/loop` schedule is set) sampan answers Stay and that stop fails, the schedule intact (also for `restart`, `switch`, `move` and `retire`) |
 | Restart named sessions | `sampan restart <name…>`: idle ones are stopped and then reattached to the same conversation in the background (you are not taken into them); stopped ones are just reattached. Busy ones, the pane sampan itself runs in and retired ones are skipped and listed with their reason at the end. Exits 1 when nothing could be restarted |
 | Correct only the Remote Control name of running sessions | `sampan rc <name…>`, `--all`, `--profile <p>`, `--dry-run`, `--yes`: Claude is not restarted; busy ones, stopped ones, Codex, profiles without Remote Control and sampan's own pane are skipped and listed with their reason; exits 1 when any failed |
 | Resume after a reboot | `sampan restore [name…] [--all] [--dry-run] [--over-limit]` |

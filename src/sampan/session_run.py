@@ -34,7 +34,8 @@ from .tmux import SHELLS, Tmux, TmuxUnreadable
 WORKTREE_MARK = "/.claude/worktrees/"
 EXIT_TEXT = {"claude": "/exit", "codex": "/quit"}
 BG_STAYED = "有 /loop 預約或背景工作（Claude 問「Background work is running」）；sampan 已選 Stay，沒停，預約還在"
-BG_OPEN = "Claude 問「Background work is running」，sampan 沒能選 Stay，問題還開著；請進去看，不要按 1 或 2"
+BG_OPEN = "Claude 問「Background work is running」，sampan 沒能選 Stay（問題還開著，或按完讀不到畫面）；請進去看，不要按 1 或 2"
+BG_MAYBE = "畫面下方有「Background work is running」但 sampan 認不出完整的問題，沒送 /exit、沒 SIGTERM；請進去看，不要按 1 或 2"
 
 
 def _agents(cfg, run, panes, procs, proc_root=PROC_ROOT):
@@ -64,20 +65,31 @@ def _quit(tmux, pane_id, agent, sleep):
 
 
 _BG_TITLE_RE = re.compile(r"^\W*Background work is running\s*$")
+_BG_TITLE_AT_START = re.compile(r"^\W*Background work is running")
 _BG_OPTIONS = (re.compile(r"^\W*(\d+)\.\s+Exit and stop tasks"), re.compile(r"^\W*(\d+)\.\s+Move to background"),
                re.compile(r"^\W*(\d+)\.\s+Stay\b"))
-_BG_TAIL = 12  # non-empty lines looked at
-_BG_FOOTER = 2  # lines that may follow the last option (a hint line)
+_BG_TAIL = 20  # non-empty lines the strict reading looks at (a list of tasks makes the question tall)
+_BG_FOOTER = 4  # lines that may follow the last option (a hint line and a status line of a few rows)
+_BG_NEAR = 30  # non-empty lines the loose reading looks at
+# Known limits: the reading is of the text on the screen, so a very narrow pane (wrapped lines), a very long task list, a
+# changed wording, or a draft that is typed to look like the question defeat it. The loose reading catches the first two
+# when the title is still within _BG_NEAR lines; text quoted at the start of a line within those lines also trips it (the
+# stop then does not go ahead and says why).
+
+
+def _screen_lines(screen, n):
+    lines = [ANSI_RE.sub("", ln).strip() for ln in screen.splitlines()]
+    return [ln for ln in lines if ln][-n:]
 
 
 def background_dialog(screen):
-    """Claude's /exit question when a /loop schedule or other background work would stop with it ("Background work is
-    running": 1 Exit and stop tasks, 2 Move to background and exit, 3 Stay): the key of its Stay option when the question
-    is what the bottom of the pane shows now, else None. Anchored like _worktree_question: only the last non-empty lines
-    count, the title and the three numbered options must each start a line, in that order, and (almost) nothing may
-    follow them, so the same words quoted in the conversation, a diff or a document above the prompt do not count."""
-    lines = [ANSI_RE.sub("", ln).strip() for ln in screen.splitlines()]
-    lines = [ln for ln in lines if ln][-_BG_TAIL:]
+    """Strict reading, the only one that makes sampan press a key. Claude's /exit question when a /loop schedule or other
+    background work would stop with it ("Background work is running": 1 Exit and stop tasks, 2 Move to background and
+    exit, 3 Stay): the key of its Stay option when the question is what the bottom of the pane shows now, else None.
+    Anchored like _worktree_question: only the last non-empty lines count, the title and the three numbered options must
+    each start a line, in that order, and (almost) nothing may follow them, so the same words quoted in the conversation,
+    a diff or a document above the prompt do not count."""
+    lines = _screen_lines(screen, _BG_TAIL)
     title = max((i for i, ln in enumerate(lines) if _BG_TITLE_RE.match(ln)), default=None)
     if title is None:
         return None
@@ -93,16 +105,29 @@ def background_dialog(screen):
     return keys[2]
 
 
+def background_maybe(screen):
+    """Loose reading, never a reason to press a key: the question's title starts a line within the bottom _BG_NEAR lines
+    and the input box is not an ordinary one (the screen needs its colour codes for that), so the question may be open although the strict reading does not recognise it (a long task list, a changed layout).
+    It only keeps sampan from sending /exit or SIGTERM and says why."""
+    if not any(_BG_TITLE_AT_START.match(ln) for ln in _screen_lines(screen, _BG_NEAR)):
+        return False
+    # the question replaces the input box: the same words above a box that reads as an ordinary prompt are quoted text
+    return claude_input_state(screen) == "blocked"
+
+
 def _stay_out(tmux, pane_id, sleep):
     """If the pane shows the background-work question, answer Stay (the only answer that loses nothing) and look
-    again. None: no such question; "stayed": answered and it is gone; "open": it is still there (the key did not close
-    it): nobody has chosen, the pane is left as it is."""
-    key = background_dialog(tmux.capture(pane_id))
+    again. None: no such question. "stayed": answered, and the next screen is readable and no longer shows it. "open":
+    the key did not close it, or the screen could not be read afterwards (nothing is taken for done that was not seen).
+    "maybe": the title is near the bottom but the strict reading does not know the question: no key is pressed."""
+    screen = tmux.capture(pane_id, escapes=True)
+    key = background_dialog(screen)
     if key is None:
-        return None
+        return "maybe" if background_maybe(screen) else None
     tmux.send_keys(pane_id, key)
     sleep(1)
-    return "open" if background_dialog(tmux.capture(pane_id)) is not None else "stayed"
+    after = tmux.capture(pane_id, escapes=True)
+    return "open" if not after.strip() or background_dialog(after) is not None else "stayed"
 
 
 def has_draft(tmux, pane_id):
@@ -490,6 +515,9 @@ def cmd_retire(cfg, run, out, name, *, no_stop=False, dry_run=False, force=False
         if why.get(name) == "無法判斷是否閒置":  # a claude with no session file yet: usually at the trust prompt
             out(f"❌ {name} 沒有停下來，沒標成 retired：它可能停在信任提示（sampan 不替你回答）：tmux attach -t {name} 進去選 No, exit，"
                 f"再 sampan retire {name}；或 sampan retire {name} --no-stop 只標記（之後它還在跑，要自己停）")
+        elif why.get(name) in (BG_STAYED, BG_OPEN, BG_MAYBE):
+            out(f"❌ {name} 沒有停下來，沒標成 retired：它有 /loop 預約或背景工作（等它閒了也一樣），要先取消預約或進去自己回答那個問題，"
+                f"再 sampan retire {name}；或 sampan retire {name} --no-stop 只標記（之後它還在跑，預約也還在）")
         else:
             out(f"❌ {name} 沒有停下來，沒標成 retired：等它閒了再 retire；或 sampan retire {name} --no-stop 只標記"
                 f"（之後它還在跑，sampan doctor 會提醒，要自己 sampan stop {name}）")
@@ -744,7 +772,10 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
         return (not names or session in names) and (not profile or prof is None or prof == profile)
 
     busy, busy_names, sent, skipped_self, unknown, worktrees, blind = [], [], [], [], [], [], []
-    drafts, stayed, dialog_open = [], [], []
+    drafts, stayed, dialog_open, dialog_maybe = [], [], [], []
+
+    def _bg_lists(res):
+        return {"stayed": stayed, "open": dialog_open, "maybe": dialog_maybe}[res]
     multi_hit = sorted(s for s in multi if wanted(s, None))
     for pane in panes:
         if pane.session in multi:
@@ -773,16 +804,16 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
             if _worktree_question(screen):
                 worktrees.append(pane.session)
                 continue
+        if lc.agent == "claude" and has_draft(tmux, pane.pane_id):
+            drafts.append(pane.session)  # C-u would wipe it, or (folded long text) /exit would be sent with it
+            continue
         if dry_run:
             out(f"[dry-run] {pane.session}：送 {EXIT_TEXT[lc.agent]}")
             continue
         if lc.agent == "claude":
             res = _stay_out(tmux, pane.pane_id, sleep)  # the question is already open: Enter would confirm its default, Exit
             if res is not None:
-                (stayed if res == "stayed" else dialog_open).append(pane.session)
-                continue
-            if has_draft(tmux, pane.pane_id):
-                drafts.append(pane.session)  # C-u would wipe it, or (folded long text) /exit would be sent with it
+                _bg_lists(res).append(pane.session)
                 continue
         _quit(tmux, pane.pane_id, lc.agent, sleep)
         out(f"▶ {pane.session}：已送出 {EXIT_TEXT[lc.agent]}，等待結束…")
@@ -794,7 +825,7 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
         res = _stay_out(tmux, pane.pane_id, sleep)
         if res is not None:
             waiting.pop(pid)
-            (stayed if res == "stayed" else dialog_open).append(pane.session)
+            _bg_lists(res).append(pane.session)
 
     while waiting and waited < timeout:
         sleep(2)
@@ -816,13 +847,11 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
     for pid, (pane, lc) in list(waiting.items()):  # the question may have come up after the last look
         if _in_worktree(lc) and _worktree_question(tmux.capture(pane.pane_id)):
             worktrees.append(waiting.pop(pid)[0].session)
-        elif lc.agent == "claude":
-            _answer_dialog(pid, pane)
     timed_out = list(waiting.values())
     if stopped is not None:
         stopped.extend(done)
     if left is not None:
-        left.extend(busy_names + worktrees + blind + multi_hit + unknown + skipped_self + drafts + stayed + dialog_open
+        left.extend(busy_names + worktrees + blind + multi_hit + unknown + skipped_self + drafts + stayed + dialog_open + dialog_maybe
                     + [p.session for p, _lc in timed_out])
     if timed is not None:
         timed.extend(p.session for p, _lc in timed_out)
@@ -831,7 +860,7 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
                    | {s: "同一個 tmux session 有多個 agent" for s in multi_hit} | {s: "無法判斷是否閒置" for s in unknown}
                    | {s: "sampan 自己所在的 pane" for s in skipped_self} | {s: "worktree，讀不到畫面" for s in blind}
                    | {s: "輸入框有還沒送出的字，沒送 /exit（免得清掉它，或連它一起送出）" for s in drafts}
-                   | {s: BG_STAYED for s in stayed} | {s: BG_OPEN for s in dialog_open}
+                   | {s: BG_STAYED for s in stayed} | {s: BG_OPEN for s in dialog_open} | {s: BG_MAYBE for s in dialog_maybe}
                    | {p.session: f"{timeout} 秒內沒結束" for p, _lc in timed_out})
     closed, kept = _close_sessions(tmux, done) if done and not keep_tmux else ([], [])
     if done:
@@ -852,7 +881,8 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
     out(f"sampan stop：已結束 {len(done)}、忙碌中略過 {len(busy)}、worktree {len(worktrees) + len(blind)}、"
         f"多個 agent {len(multi_hit)}、無法判斷 {len(unknown)}、逾時 {len(timed_out)}"
         f"{f'、輸入框有字 {len(drafts)}' if drafts else ''}{f'、預約問題已選 Stay {len(stayed)}' if stayed else ''}"
-        f"{f'、預約問題還開著 {len(dialog_open)}' if dialog_open else ''}")
+        f"{f'、預約問題還開著 {len(dialog_open)}' if dialog_open else ''}"
+        f"{f'、疑似預約問題 {len(dialog_maybe)}' if dialog_maybe else ''}")
     for s in closed:
         out(f"  ✔ {s}：已結束，tmux session 已關閉（sampan restore {s} 可接回）")
     for s in kept:
@@ -873,11 +903,13 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
         out(f"  ⏸ {s}：{BG_STAYED}。要停請先取消預約（或進去自己選）")
     for s in dialog_open:
         out(f"  ⚠ {s}：{BG_OPEN}")
+    for s in dialog_maybe:
+        out(f"  ⚠ {s}：{BG_MAYBE}")
     for pane, _lc in timed_out:
         out(f"  ⌛ {pane.session}：{timeout} 秒內沒結束{'' if force else '，可加 --force'}")
     for s in skipped_self:
         out(f"  ↷ {s}：這是執行 sampan 的 pane（自己），跳過；完整關機請在一般終端機執行")
-    return 1 if busy or unknown or timed_out or worktrees or blind or multi_hit or drafts or stayed or dialog_open else 0
+    return 1 if busy or unknown or timed_out or worktrees or blind or multi_hit or drafts or stayed or dialog_open or dialog_maybe else 0
 
 
 def in_worktree(agent, cwd):
@@ -1099,20 +1131,20 @@ def cmd_move(cfg, run, out, name, dest, *, dry_run=False, sleep=time.sleep, time
         moved = f"搬逐字稿到 {new_prof} → " if carry else ""
         out(f"[dry-run] {name}：{f'結束 {agent} → ' if exit_pid else ''}{moved}{cmd}{made}")
         return 0
+    def bg_question():  # Claude's background-work question: answered Stay, or reported; True = the move ends here
+        res = _stay_out(tmux, pane.pane_id, sleep) if exit_pid is not None and agent == "claude" and not escape else None
+        if res is None:
+            return False
+        out(f"❌ {name}：{ {'stayed': BG_STAYED, 'open': BG_OPEN, 'maybe': BG_MAYBE}[res] }；沒有{where_to}啟動")
+        gate.give_back()
+        return True
+
+    if bg_question():  # already open: C-u + /exit + Enter would confirm its default, Exit (nothing is created before this)
+        return 1
     if not target.is_dir():
         target.mkdir(parents=True)
         out(f"已建立 {target}")
     if exit_pid is not None:
-        def bg_question():  # Claude's background-work question: answered Stay, or reported open; True = the move ends here
-            res = _stay_out(tmux, pane.pane_id, sleep) if agent == "claude" and not escape else None
-            if res is None:
-                return False
-            out(f"❌ {name}：{BG_STAYED if res == 'stayed' else BG_OPEN}；沒有{where_to}啟動")
-            gate.give_back()
-            return True
-
-        if bg_question():  # already open: C-u + /exit + Enter would confirm its default, Exit
-            return 1
         if escape:
             tmux.send_keys(pane.pane_id, "Escape")
         else:
@@ -1121,8 +1153,6 @@ def cmd_move(cfg, run, out, name, dest, *, dry_run=False, sleep=time.sleep, time
         out(f"▶ {name}：等待 {agent} 結束…")
         while _alive(list_procs(run), exit_pid, agent):
             if waited >= timeout:
-                if bg_question():  # it may have come up after the last look
-                    return 1
                 out(f"❌ {name}：{timeout} 秒內 {agent} 沒結束，沒有{where_to}啟動")
                 if switching:
                     out(f"  可能停在額度或其他選單：請進去按 Esc 再打 /exit，claude 結束後再按一次 P（或 sampan switch {name} {new_prof}）")

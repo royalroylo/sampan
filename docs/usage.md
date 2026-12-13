@@ -171,7 +171,7 @@ Claude Code 只在狀態列指令的輸入裡提供 5h／週額度，所以要�
 
 **做到一半想先收起來**：在清單上按 `s`。之後要繼續，移到那一列按 Enter，會接回同一段對話並進去。
 
-**關機或重開機**：關機前可以先 `sampan stop`（所有閒置的 agent 正常結束；忙碌中的不動，會告訴你）。重開機後打 `sampan`，按 `R`，確認勾選的，就一個個接回原本的對話。sampan **不會自己接回**，一定要你按。macOS 上，Claude 的登入資訊可能同時有兩份：鑰匙圈一份、`.credentials.json` 一份。Claude 先用鑰匙圈那份（帳號是你的使用者名稱），鑰匙圈打不開時才用檔案那份，用到哪份就更新哪份。所以檔案比較新是正常的：在 SSH 的 shell 裡跑 claude（包括 sampan 的 doctor、plugins 指令）就會更新檔案那份。要擔心的是鑰匙圈那份很久沒人用：它可能已經失效，用到它時那個 profile 就會變成未登入（Remote Control 也連不上）。`sampan doctor` 看到同一個 profile 有兩份時，鑰匙圈那份超過 7 天沒更新才出 ⚠（7 天是推估值，Claude 沒有公開登入閒置多久會失效），處理方法是在桌面開的終端機、不進 tmux，跑 `sampan claude <profile>` 再 `/login`；其他情況只出 ℹ️。鑰匙圈裡同名、但帳號不是你的那份（例如用別的使用者身分跑過 Claude 留下的），Claude 不會用，doctor 不拿它判斷，只用 ℹ️ 列出來並附上刪除指令，要不要刪由你決定。sampan 不讀登入內容，只看鑰匙圈項目的屬性和兩份的修改時間。
+**關機或重開機**：關機前可以先 `sampan stop`（所有閒置的 agent 正常結束；忙碌中的不動，會告訴你；輸入框有字的、有 `/loop` 預約的也不停，會說原因，預約不會被丟掉）。重開機後打 `sampan`，按 `R`，確認勾選的，就一個個接回原本的對話。sampan **不會自己接回**，一定要你按。macOS 上，Claude 的登入資訊可能同時有兩份：鑰匙圈一份、`.credentials.json` 一份。Claude 先用鑰匙圈那份（帳號是你的使用者名稱），鑰匙圈打不開時才用檔案那份，用到哪份就更新哪份。所以檔案比較新是正常的：在 SSH 的 shell 裡跑 claude（包括 sampan 的 doctor、plugins 指令）就會更新檔案那份。要擔心的是鑰匙圈那份很久沒人用：它可能已經失效，用到它時那個 profile 就會變成未登入（Remote Control 也連不上）。`sampan doctor` 看到同一個 profile 有兩份時，鑰匙圈那份超過 7 天沒更新才出 ⚠（7 天是推估值，Claude 沒有公開登入閒置多久會失效），處理方法是在桌面開的終端機、不進 tmux，跑 `sampan claude <profile>` 再 `/login`；其他情況只出 ℹ️。鑰匙圈裡同名、但帳號不是你的那份（例如用別的使用者身分跑過 Claude 留下的），Claude 不會用，doctor 不拿它判斷，只用 ℹ️ 列出來並附上刪除指令，要不要刪由你決定。sampan 不讀登入內容，只看鑰匙圈項目的屬性和兩份的修改時間。
 
 **在 tmux 外的終端機（任何終端機程式）開了好幾個 Claude，想統一管理**：打 `sampan`，按 `A`。
 
@@ -212,7 +212,7 @@ Claude Code 只在狀態列指令的輸入裡提供 5h／週額度，所以要�
 | 開新的工作視窗 | `sampan new <名稱> <claude:profile｜profile｜codex> <目錄>`（名稱不要用 `.`、`:`、換行或控制字元，也不能是「終端機」或以「未登記的 session」開頭；`rename`、`adopt` 同規則） |
 | 以某個帳號開 claude／開 codex | `sampan claude [profile] [claude 參數…]`（不帶 profile 會列選單；第一個字不是 profile 也不是 `-` 開頭會報錯，不會當成提示詞送出）、`sampan codex` |
 | 存下目前每個 session 的對話 id | `sampan save`（排程每 5 分鐘也會跑） |
-| 讓 agent 正常結束（先收起來，要用時再 restore） | `sampan stop [名稱…] [--profile <p>] [--force] [--keep-tmux] [-v]`：結束後若那個 tmux session 只剩這一個 pane，就一起關掉；有其他視窗或 pane 則保留。停之前會先存檔，已停止的只給數量（`存檔：已停止 7（-v 看清單）`），警告照樣全部列出；`-v` 列出每一個 |
+| 讓 agent 正常結束（先收起來，要用時再 restore） | `sampan stop [名稱…] [--profile <p>] [--force] [--keep-tmux] [-v]`：結束後若那個 tmux session 只剩這一個 pane，就一起關掉；有其他視窗或 pane 則保留。停之前會先存檔，已停止的只給數量（`存檔：已停止 7（-v 看清單）`），警告照樣全部列出；`-v` 列出每一個。Claude 的輸入框有還沒送出的字會拒絕（不清掉它）；session 有 `/loop` 預約、`/exit` 遇到「Background work is running」時，sampan 選 Stay 並讓這次停止失敗，預約還在（`restart`、`switch`、`move`、`retire` 同樣） |
 | 重開指定的 session | `sampan restart <名稱…>`：閒置的先停再背景接回原對話（不會把你帶進去），已停止的直接接回；忙碌中的、sampan 自己所在的 pane、retired 的略過，並在最後列出名稱與原因。全部都不能重開時回傳 1 |
 | 只校正執行中 session 的 Remote Control 名稱 | `sampan rc <名稱…>`、`--all`、`--profile <p>`、`--dry-run`、`--yes`：不重開 Claude；忙的、已停止的、Codex、沒開 Remote Control 的、sampan 自己的 pane 略過並列出原因；有失敗結束碼 1 |
 | 重開機後接回 | `sampan restore [名稱…] [--all] [--dry-run] [--over-limit]` |
