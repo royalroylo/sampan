@@ -37,10 +37,7 @@ class Entry:
     parent: str = ""  # Row.id of the parent, "" = none
     set_at: str = ""
     set_by: str = ""  # "human" or "new_session:<Row.id>"
-    stopped_by: object = None  # 0.37 and later write these four; 0.36 only keeps them
-    stopped_by_root_at: object = None
-    stopping: object = None
-    events: list = field(default_factory=list)
+    confirmed_at: str = ""  # when a person confirmed a parent that new_session recorded (0.37; until then it grants nothing)
     extra: dict = field(default_factory=dict)  # keys this version does not know, written back as found
 
     def is_empty(self):
@@ -87,6 +84,25 @@ class Tree:
         return new_parent == child or self.descends_from(new_parent, child)
 
 
+def effective_parent(tree, id_):
+    """The parent that grants anything (0.37): one a person set, or one `new_session` recorded and a person confirmed.
+    An unconfirmed `new_session` parent is only what the session claims, so it is "" here. The displays and doctor keep
+    reading the raw parent; "is there still something running under it" counts the raw children (the cautious side)."""
+    e = tree.get(id_)
+    if not e.parent:
+        return ""
+    if e.set_by == "human":
+        return e.parent
+    if e.set_by.startswith("new_session:") and e.confirmed_at:
+        return e.parent
+    return ""
+
+
+def effective_children(tree, id_):
+    """Ids whose effective parent is id_."""
+    return sorted(k for k in tree.entries if effective_parent(tree, k) == id_)
+
+
 def same_owner(a, b, mode):
     """The one test for "the same person". Two empty owners count as the same only in single mode (one person's machine)."""
     return a == b and (a != "" or mode == "single")
@@ -129,20 +145,16 @@ def _parse(text):
             if not isinstance(raw, dict):
                 continue
             known = {k: raw[k] for k in _ENTRY_FIELDS if k in raw}
-            for key in ("owner", "parent", "set_at", "set_by"):
+            for key in ("owner", "parent", "set_at", "set_by", "confirmed_at"):
                 if key in known and not isinstance(known[key], str):
                     del known[key]
-            if "events" in known and not isinstance(known["events"], list):
-                del known["events"]
             out.entries[id_] = Entry(**known, extra={k: v for k, v in raw.items() if k not in _ENTRY_FIELDS})
             continue
         if not isinstance(raw, dict):
             raise _bad(f"{id_[:8]} 的項目不是物件")
-        for key in ("owner", "parent"):
+        for key in ("owner", "parent", "confirmed_at"):
             if not isinstance(raw.get(key, ""), str):
                 raise _bad(f"{id_[:8]} 的 {key} 不是字串")
-        if not isinstance(raw.get("events", []), list):
-            raise _bad(f"{id_[:8]} 的 events 不是清單")
         known = {k: raw[k] for k in _ENTRY_FIELDS if k in raw}
         out.entries[id_] = Entry(**known, extra={k: v for k, v in raw.items() if k not in _ENTRY_FIELDS})
     return out
@@ -282,3 +294,191 @@ class View:
 def view(cfg, rows):
     """A View when the config has a [tree] section, else None."""
     return View(cfg, rows) if cfg.tree.explicit else None
+
+
+# ---- tree-runtime.json (0.37) -----------------------------------------------------------------------------------------------------------------
+# What changes while the tree is in use: a stop in progress, who stopped a session, and the recent actions the rate limit
+# and the cooldowns count. Not a setting, so it is not backed up and a person may delete it (`sampan tree prune --runtime`).
+# It shares tree.lock with tree.json (the same innermost lock). It is only written by the tools of a tree that was switched
+# on, and only read by what has to look (the key points, the displays): a missing file is never created by a read.
+
+RUNTIME_FILE = "tree-runtime.json"
+RUNTIME_VERSION = 1
+EVENT_KEEP_S = 24 * 3600  # events older than this are dropped on every write
+STOPPING_S = 120  # a `stopping` mark older than this is as good as none (the helper died)
+
+
+@dataclass
+class Runtime:
+    """targets: {Row.id: {"stopping": {...}, "stopped_by": {...}, "events": [{"kind", "at"}]}} (about the session acted on);
+    callers: {Row.id: {"events": [{"kind", "at"}]}} (what a parent session did; the rate limit counts these).
+    stopped_by_root_at is a 0.38 field: its format is reserved, 0.37 neither writes nor reads it (it survives in extra)."""
+    targets: dict = field(default_factory=dict)
+    callers: dict = field(default_factory=dict)
+    extra: dict = field(default_factory=dict)
+    newer: bool = False
+
+    def target(self, id_):
+        return self.targets.setdefault(id_, {})
+
+    def caller(self, id_):
+        return self.callers.setdefault(id_, {})
+
+    def events_of(self, kind_of, id_, kind=None):
+        """The events of a target ("target") or caller ("caller"), optionally of one kind."""
+        src = self.targets if kind_of == "target" else self.callers
+        return [e for e in (src.get(id_) or {}).get("events", []) if kind is None or e.get("kind") == kind]
+
+    def add_event(self, kind_of, id_, kind, now, **more):
+        holder = self.target(id_) if kind_of == "target" else self.caller(id_)
+        holder.setdefault("events", []).append({"kind": kind, "at": now.isoformat(timespec="seconds"), **more})
+
+    def prune(self, now):
+        """Drop events older than EVENT_KEEP_S and every empty holder."""
+        cutoff = now.timestamp() - EVENT_KEEP_S
+        for group in (self.targets, self.callers):
+            for id_ in list(group):
+                holder = group[id_]
+                kept = [e for e in holder.get("events", []) if _event_time(e) is None or _event_time(e) >= cutoff]
+                if kept:
+                    holder["events"] = kept
+                else:
+                    holder.pop("events", None)
+                if not holder:
+                    del group[id_]
+
+
+def _event_time(e):
+    at = clock.parse_iso(e.get("at")) if isinstance(e, dict) else None
+    return at.timestamp() if at is not None else None
+
+
+def _runtime_bad(why):
+    return TreeError(f"{RUNTIME_FILE} 讀不出：{why}；它只放運作中的記錄（停止中、誰停的、頻率），可以用 sampan tree prune --runtime 清掉重來")
+
+
+def _parse_runtime(text):
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise _runtime_bad(e) from e
+    if not isinstance(data, dict):
+        raise _runtime_bad("最上層不是物件")
+    version = data.get("version", RUNTIME_VERSION)
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise _runtime_bad(f"version 不對（{version!r}）")
+    newer = version > RUNTIME_VERSION
+    out = Runtime(extra={k: v for k, v in data.items() if k not in ("version", "targets", "callers")}, newer=newer)
+    for key, dest in (("targets", out.targets), ("callers", out.callers)):
+        raw = data.get(key, {})
+        if not isinstance(raw, dict):
+            if newer:
+                continue
+            raise _runtime_bad(f"{key} 不是物件")
+        for id_, holder in raw.items():
+            if not isinstance(holder, dict):
+                if newer:
+                    continue
+                raise _runtime_bad(f"{key} 的 {id_[:8]} 不是物件")
+            if not isinstance(holder.get("events", []), list) and not newer:
+                raise _runtime_bad(f"{id_[:8]} 的 events 不是清單")
+            dest[id_] = holder
+    return out
+
+
+def _runtime_text(rt):
+    return json.dumps({**rt.extra, "version": RUNTIME_VERSION, "targets": rt.targets, "callers": rt.callers},
+                      ensure_ascii=False, indent=2) + "\n"
+
+
+def runtime_exists(state_dir):
+    """Whether tree-runtime.json is there (a stat, nothing is read or parsed)."""
+    try:
+        return (Path(state_dir) / RUNTIME_FILE).exists()
+    except OSError:
+        return False
+
+
+def load_runtime(state_dir):
+    """The runtime file as it is on disk, read without a lock; no file = empty (none is created). A broken file raises
+    TreeError: what writes, and the rate limit, refuse then."""
+    path = Path(state_dir) / RUNTIME_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return Runtime()
+    except (OSError, UnicodeDecodeError) as e:
+        raise _runtime_bad(e) from e
+    return _parse_runtime(text)
+
+
+def read_runtime(state_dir):
+    """(Runtime, error): load_runtime for what only looks (displays, key points): a file that cannot be read is empty
+    here, and the reason comes back as the second value."""
+    try:
+        return load_runtime(state_dir), ""
+    except TreeError as e:
+        return Runtime(), str(e)
+
+
+def edit_runtime(state_dir, fn, *, now, wait=TREE_LOCK_WAIT_S):
+    """Under tree.lock: read tree-runtime.json (a broken or later-version file refuses), run fn(runtime) (raise to cancel),
+    drop old events and write it (private, no backup). No change = no write, and a missing file stays missing. Returns
+    the runtime as written. fn may read the state it needs and decide in the same hold of the lock (the rate limit does)."""
+    state_dir = Path(state_dir)
+    path = state_dir / RUNTIME_FILE
+    with TreeLock(state_dir, wait):
+        rt = load_runtime(state_dir)
+        if rt.newer:
+            raise TreeError(f"{RUNTIME_FILE} 是較新版本的 sampan 寫的，請升級 sampan 再改")
+        fn(rt)
+        rt.prune(now)
+        text = _runtime_text(rt)
+        try:
+            old = path.read_text(encoding="utf-8") if path.exists() else None
+            if old == text or (old is None and not rt.targets and not rt.callers):
+                return rt
+            fsutil.atomic_write(path, text, mode=fsutil.PRIVATE_FILE, encoding="utf-8")
+        except OSError as e:
+            raise TreeError(f"{RUNTIME_FILE} 寫不進去（{e}），沒有改") from e
+    return rt
+
+
+def stopping_of(rt, target_id, now):
+    """The live `stopping` mark of a target (a dict) or None: absent, unreadable, or older than STOPPING_S is none."""
+    mark = (rt.targets.get(target_id) or {}).get("stopping")
+    if not isinstance(mark, dict):
+        return None
+    at = clock.parse_iso(mark.get("at"))
+    if at is None or not 0 <= now.timestamp() - at.timestamp() <= STOPPING_S:
+        return None
+    return mark
+
+
+def is_stopping(state_dir, target_id, now):
+    """Whether a stop of this session is in progress, for the places that would press a key in its pane. A missing file
+    is answered by a stat alone (nothing is parsed, [tree] enabled is not asked: a mark written before the switch was
+    turned off still counts); a file that cannot be read counts as none (spec 3.1)."""
+    if not runtime_exists(state_dir):
+        return False
+    rt, _err = read_runtime(state_dir)
+    return stopping_of(rt, target_id, now) is not None
+
+
+def clear_target(state_dir, target_id, *, now):
+    """Forget `stopping` and `stopped_by` of a session that is no longer stopped by a tree action (it was stopped by
+    hand, or started again). Does nothing when the file is not there (no file is created). The events stay: the rate
+    limit and the cooldowns count them. Returns the reason when it could not be cleared, else "" - the caller logs it
+    and goes on: a stop or a restore never fails because of this."""
+    if not runtime_exists(state_dir):
+        return ""
+    def fn(rt):
+        holder = rt.targets.get(target_id)
+        if holder:
+            holder.pop("stopping", None)
+            holder.pop("stopped_by", None)
+    try:
+        edit_runtime(state_dir, fn, now=clock.now_dt())
+    except (TreeError, OSError) as e:
+        return str(e)
+    return ""

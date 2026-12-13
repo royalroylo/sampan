@@ -21,7 +21,7 @@ def _hammer(state, key, n):
     for _ in range(n):
         def bump(t):
             e = t.ensure(key)
-            e.events.append(len(e.events))
+            e.extra["n"] = e.extra.get("n", 0) + 1
         tree.edit(state, bump)
 
 
@@ -64,7 +64,7 @@ class LoadTest(TreeBase):
         t = tree.load(self.state)
         self.assertEqual(t.entries["a"], Entry(parent="b"))
         self.assertEqual(t.entries["a"].owner, "")
-        self.assertIsNone(t.entries["a"].stopped_by)
+        self.assertEqual(t.entries["a"].confirmed_at, "")
 
     def test_unknown_fields_survive_a_rewrite(self):
         self.state.mkdir()
@@ -121,7 +121,7 @@ class NewerFileTest(TreeBase):
         self.put({"version": 2, "sessions": {"a": {"owner": 5, "parent": "b", "events": "x", "set_at": ["t"]}, "b": "odd", "c": {"owner": "bob"}}})
         t = tree.load(self.state)
         self.assertTrue(t.newer)
-        self.assertEqual((t.get("a").owner, t.get("a").parent, t.get("a").events), ("", "b", []))
+        self.assertEqual((t.get("a").owner, t.get("a").parent, t.get("a").extra["events"]), ("", "b", "x"))
         self.assertEqual(t.get("c").owner, "bob")
         self.put({"version": 2, "sessions": ["list now"]})
         self.assertEqual(tree.load(self.state).entries, {})
@@ -130,8 +130,7 @@ class NewerFileTest(TreeBase):
         self.assertEqual(json.loads(self.path.read_text())["version"], 2)
 
     def test_version_one_stays_strict(self):
-        for data in ({"version": 1, "sessions": {"a": {"owner": 5}}}, {"version": 1, "sessions": {"a": "x"}}, {"version": 1, "sessions": []},
-                     {"version": 1, "sessions": {"a": {"events": "x"}}}):
+        for data in ({"version": 1, "sessions": {"a": {"owner": 5}}}, {"version": 1, "sessions": {"a": "x"}}, {"version": 1, "sessions": []}):
             with self.subTest(data=data):
                 self.put(data)
                 with self.assertRaises(TreeError):
@@ -180,7 +179,7 @@ class EditTest(TreeBase):
     def test_entry_with_other_data_is_kept(self):
         def fn(t):
             e = t.ensure("a")
-            e.stopped_by = "human"
+            e.confirmed_at = "2026-12-13T00:00:00+00:00"
         tree.edit(self.state, fn)
         self.assertIn("a", json.loads(self.path.read_text())["sessions"])
 
@@ -268,7 +267,7 @@ class ConcurrencyTest(TreeBase):
             p.join(120)
             self.assertEqual(p.exitcode, 0)
         t = tree.load(self.state)
-        self.assertEqual((len(t.entries["a"].events), len(t.entries["b"].events)), (100, 100))
+        self.assertEqual((t.entries["a"].extra["n"], t.entries["b"].extra["n"]), (100, 100))
 
     def test_opposite_links_cannot_both_win(self):
         ctx = multiprocessing.get_context("spawn")

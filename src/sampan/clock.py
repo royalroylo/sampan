@@ -32,3 +32,8 @@ def to_local(s):
 def fmt_local(dt):
     """'%m/%d %H:%M' in machine-local time ('-' for None)."""
     return dt.astimezone().strftime("%m/%d %H:%M") if dt else "-"
+
+
+def now_dt():
+    """The current time as an aware UTC datetime (what the tree runtime file compares against)."""
+    return datetime.now(timezone.utc)

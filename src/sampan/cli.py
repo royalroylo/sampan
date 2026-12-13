@@ -230,9 +230,9 @@ def build_parser():
     fd.add_argument("action", choices=["list", "add", "rename", "rm", "move"])
     fd.add_argument("args", nargs="*", help=argparse.SUPPRESS)
     fd.add_argument("--merge", action="store_true", help="同名的資料夾已存在時合併進去")
-    tr = sub.add_parser("tree", usage="sampan tree show [session] [--json] | parent <session> <parent|--none> | owner <session> <owner> | root [session]",
-                        help="上下級：show 看、parent 設上級、owner 設負責人、root 看 [tree] root（只有你自己在一般終端機能改；這版只有欄位與顯示，沒有總開關）")
-    tr.add_argument("action", choices=["show", "parent", "owner", "root"])
+    tr = sub.add_parser("tree", usage="sampan tree show [session] [--json] | parent <session> <parent|--none> | owner <session> <owner> | root [session] | confirm <session>",
+                        help="上下級：show 看、parent 設上級、owner 設負責人、root 看 [tree] root、confirm 確認 session 開 session 時記下的上級（只有你自己在一般終端機能改；這版只有欄位與顯示，沒有總開關）")
+    tr.add_argument("action", choices=["show", "parent", "owner", "root", "confirm"])
     tr.add_argument("args", nargs="*", help=argparse.SUPPRESS)
     tr.add_argument("--none", action="store_true", help="parent：清掉上級")
     tr.add_argument("--json", action="store_true", help="show：給機器讀的 JSON")

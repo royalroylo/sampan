@@ -22,6 +22,7 @@ USAGE = {
     "parent": "sampan tree parent <session> <parent|--none>",
     "owner": "sampan tree owner <session> <owner>",
     "root": "sampan tree root [session]",
+    "confirm": "sampan tree confirm <session>",
 }
 SET_NOTICE = "設定在你確認的時候被改了，請重新執行"
 SET_OWNER_HINT = "先設 [limits.owners] 或 [tree] owner"
@@ -180,7 +181,7 @@ def cmd_tree(cfg, run, out, action, args, *, none=False, as_json=False, ask=inpu
         return _show(cfg, out, args, as_json)
     if action == "root":
         return _root(cfg, out, args)
-    want = {"parent": 1 if none else 2, "owner": 2}[action]
+    want = {"parent": 1 if none else 2, "owner": 2, "confirm": 1}[action]
     if len(args) != want:
         out(f"❌ 用法：{USAGE[action]}")
         return 2
@@ -195,6 +196,8 @@ def cmd_tree(cfg, run, out, action, args, *, none=False, as_json=False, ask=inpu
         return 2
     if action == "parent":
         return _parent(cfg, out, rows, args, none, ask, now, context)
+    if action == "confirm":
+        return _confirm(cfg, out, rows, args, ask, now, context)
     return _owner(cfg, out, rows, args, ask, now, context)
 
 
@@ -246,12 +249,80 @@ def _parent(cfg, out, rows, args, none, ask, now, context):
             return
         e = t.ensure(child.id)
         e.parent = parent_id
+        e.confirmed_at = ""  # a person set it: it needs no confirmation
         if parent_id or e.owner:
             e.set_at, e.set_by = now(), "human"
         else:
             e.set_at, e.set_by = "", ""  # nothing explicit left: the entry becomes empty and is dropped
     return _finish(cfg, out, apply, result, f"tree parent {where}", tail,
                    f"✔ {child.tmux} 的上級是 {parent.tmux}" if parent else f"✔ 已清掉 {child.tmux} 的上級")
+
+
+def confirm_verdict(cfg, rows, tr, child_id):
+    """(OK | NOOP | REFUSE, message) for confirming the parent `new_session` recorded for child_id."""
+    by_id = _by_id(rows)
+    child, problem = _usable(by_id, child_id, " session")
+    if problem:
+        return REFUSE, problem
+    e = tr.get(child_id)
+    if not e.parent:
+        return REFUSE, f"{child.tmux} 沒有上級，沒有東西要確認"
+    if not e.set_by.startswith("new_session:"):
+        return NOOP, f"{child.tmux} 的上級是你自己設的，不用確認"
+    if e.confirmed_at:
+        return NOOP, f"{child.tmux} 的上級已經確認過了（{e.confirmed_at}）"
+    parent, problem = _usable(by_id, e.parent, "上級 session")
+    if problem:
+        return REFUSE, problem
+    root = cfg.tree.root
+    oc, _ = effective_owner(cfg, tr, child)
+    op, _ = effective_owner(cfg, tr, parent)
+    if not same_owner(oc, op, cfg.tree.mode) and not (root and e.parent == root):
+        return REFUSE, f"{child.tmux} 和上級 {parent.tmux} 現在不是同一個 owner（{oc or '沒有'}／{op or '沒有'}），不確認；先 sampan tree parent {child.tmux} --none"
+    return OK, None
+
+
+def _confirm(cfg, out, rows, args, ask, now, context):
+    row = _resolve(rows, args[0], out)
+    if row is None:
+        _log(cfg, f"tree confirm {_typed(args[0])} 結果=拒絕：找不到 session {context}")
+        return 2
+    tr = _tree_or_refuse(cfg, out)
+    if tr is None:
+        _log(cfg, f"tree confirm {_label(row)} 結果=拒絕：tree.json 讀不出 {context}")
+        return 2
+    by_id = _by_id(rows)
+    e = tr.get(row.id)
+    parent = by_id.get(e.parent)
+    opener = by_id.get(e.set_by.split(":", 1)[1]) if e.set_by.startswith("new_session:") else None
+    head = f"tree confirm {_label(row)} → {_label(parent) if parent else (e.parent[:8] or '（無）')}"
+    tail = f"{context} owner={effective_owner(cfg, tr, row)[0]}"
+    verdict, msg = confirm_verdict(cfg, rows, tr, row.id)
+    if verdict != OK:
+        out(f"❌ {msg}" if verdict == REFUSE else f"✔ {msg}")
+        _log(cfg, f"{head} 結果={'拒絕：' + msg if verdict == REFUSE else '無變更'} {tail}")
+        return 2 if verdict == REFUSE else 0
+    by = f"，是 {opener.tmux} 開 session 時記下的" if opener else ""
+    if not _yes(ask, f"確認 {parent.tmux} 是 {row.tmux} 的上級{by}？確認後它可以對 {row.tmux} 下指令 [y/N] "):
+        out("沒有確認")
+        _log(cfg, f"{head} 結果=取消 {tail}")
+        return 0
+    before = (e.parent, e.set_by)
+    result = []
+
+    def apply(t):
+        fresh = load_rows(cfg.registry_path, codex_profile=cfg.codex.profile)
+        cur = t.get(row.id)
+        if (cur.parent, cur.set_by) != before:
+            raise _Refused(SET_NOTICE)
+        v, m = confirm_verdict(cfg, fresh, t, row.id)
+        if v == REFUSE:
+            raise _Refused(m)
+        if v == NOOP:
+            result.append(m)
+            return
+        cur.confirmed_at = now()
+    return _finish(cfg, out, apply, result, head, tail, f"✔ 已確認 {parent.tmux} 是 {row.tmux} 的上級")
 
 
 def _owner(cfg, out, rows, args, ask, now, context):
@@ -326,7 +397,9 @@ def _entries(cfg, rows, tr):
         owner, src = effective_owner(cfg, tr, r)
         out.append({"name": r.tmux, "id": r.id, "owner": owner, "owner_from": src,
                     "parent": by_id[e.parent].tmux if e.parent in by_id else "", "parent_id": e.parent,
-                    "children": [by_id[k].tmux for k in kids if k in by_id], "set_at": e.set_at, "set_by": e.set_by})
+                    "children": [by_id[k].tmux for k in kids if k in by_id], "set_at": e.set_at, "set_by": e.set_by,
+                    "confirmed_at": e.confirmed_at,
+                    "pending": bool(e.parent) and e.set_by.startswith("new_session:") and not e.confirmed_at})
     return out
 
 
@@ -360,7 +433,8 @@ def _show(cfg, out, args, as_json):
         owner = f"{x['owner']}（{x['owner_from']}）" if x["owner"] else "（沒有 owner）"
         parent = x["parent"] or (f"{x['parent_id'][:8]}（登記表裡沒有）" if x["parent_id"] else "（無）")
         marks = f"  {x['set_at']} {x['set_by']}".rstrip() if x["set_at"] or x["set_by"] else ""
-        out(f"{x['name']}  owner {owner}  上級 {parent}{marks}")
+        pending = "（待確認）" if x["pending"] else ""
+        out(f"{x['name']}  owner {owner}  上級 {parent}{pending}{marks}")
     return 0
 
 
@@ -436,6 +510,7 @@ def record_new_session(cfg, child_id, caller_id, *, skip="", kind="session", now
                 return
             e = t.ensure(child_id)  # only the parent: an owner written here would pin it and block a later `switch`
             e.parent, e.set_at, e.set_by = caller_id, now(), f"new_session:{caller_id}"
+            e.confirmed_at = ""  # what the session claims grants nothing until a person confirms it (tree confirm)
         tree.edit(cfg.state_dir, apply)
     except _Refused as e:
         _log(cfg, f"tree new_session {where} 結果=拒絕：{e} {stamp}")
