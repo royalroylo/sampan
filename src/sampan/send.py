@@ -28,6 +28,7 @@ from . import (
     send_restore,
     steps,
     store,
+    tree,
 )
 from . import hubproto as hp
 from . import restore as restore_mod
@@ -61,6 +62,7 @@ REASON_AGENT_CHANGED = "對方的 agent 換了"
 REASON_PASTED = "已貼進輸入框但沒按到 Enter（請自己到那個 session 確認）"
 REASON_SENDING = "送出中"  # written before any key is pressed: if sampan dies now, the dispatch is never sent again
 REASON_STARTING = "對方 session 還在啟動"
+REASON_STOPPING = "對方正在被停止，稍後再送"  # a stop of it is in progress (tree-runtime.json): no key is pressed into its pane
 REASON_SKIPPED = "對方沒回這則就換了下一則"
 REASON_NO_TEXT_YET = "對方閒著，但還沒看到回覆文字"
 REASON_NO_TEXT = "對方這輪結束了，但沒有回覆文字"
@@ -746,6 +748,9 @@ def _deliver(cfg, run, d, row, sleep, now, save, items, work=None):
         doorbell.give_up_if_old(items.conn, d.to_id or d.to_name, rung, now, lambda line: _log(cfg, "send", line))
     if dispatch.from_channel(d) and _channel_blocked(cfg, run, items, d, row, now):
         return
+    if _stopping(cfg, (row.id if row is not None else "") or d.to_id, now):  # nothing is pasted, rung or pressed into it
+        d.reason = REASON_STOPPING
+        return
     if d.extra.get(send_restore.RESTORE) and row is not None and _restoring(cfg, d, row, now, save, items, work, run):
         return
     if row is None or row.state in GONE:
@@ -1109,9 +1114,16 @@ def _next_group(items, d, row, may_go=lambda x: True):
     return group
 
 
+def _stopping(cfg, target_id, now):
+    """Whether a stop of this session is in progress (tree.is_stopping: a stat when there is no runtime file)."""
+    return bool(target_id) and tree.is_stopping(cfg.state_dir, target_id, now)
+
+
 def _settle_ring(cfg, run, items, row, now, sleep, keys=True):
-    """Judge the target's ringing ring on everyone's behalf (its messages' own watchers may never look again)."""
+    """Judge the target's ringing ring on everyone's behalf (its messages' own watchers may never look again).
+    keys: may press Enter into the target's pane; never while a stop of it is in progress."""
     target = row.id or row.name
+    keys = keys and not _stopping(cfg, row.id, now)
     for x in [x for x in items if x.state == "queued" and x.status == "rung" and dispatch.from_channel(x) and _for_target(x, row)]:
         _channel_blocked(cfg, run, items, x, row, now)
     rung = [x for x in items if x.state == "queued" and x.status == "rung" and _for_target(x, row)]
@@ -1563,6 +1575,8 @@ def _notify(cfg, run, d, owers, members, text, what, sleep, rows, snapshot_fn, s
     if row.state != State.RUNNING or (row.agent == "codex" and not row.sid):
         return False
     if row.agent != "codex" and (row.agent_status not in READY or row.pane is None):
+        return False
+    if _stopping(cfg, row.id, _utcnow()):  # the notice waits (not marked as given): it is tried again later
         return False
     mark(notified=True)
     if save is not None:

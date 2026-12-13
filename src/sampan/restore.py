@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import actionlog, codex_daemon, limits, steps
+from . import actionlog, codex_daemon, limits, steps, treemarks
 from .claude_state import NO_TRANSCRIPT, transcript_problem
 from .codex_state import _is_codex, codex_pid_in_pane, find_rollout
 from .observe import agent_sessions, live_by_pane
@@ -229,6 +229,7 @@ def _launch(cfg, tmux, row, live, out, sleep, dry_run):
     if row.id:
         tmux.set_session_id(row.tmux, row.id)
     steps.launch(cfg, tmux, target, row, cwd=cwd, sleep=sleep, clear=pane is not None)
+    treemarks.clear(cfg, rows=[row])  # it runs again: whoever stopped it, that record is over
     out(f"▶ {row.tmux}（{row.agent}{'：' + row.profile if row.profile else ''}，{row.session_id[:8]}）")
     return target
 

@@ -81,7 +81,7 @@ def replied_at(items):
     """{target session: done_at of its latest done dispatch, from any sender}."""
     out = {}
     for d in items:
-        if d.state != "done":
+        if d.state != "done" or d.extra.get("tree_op") or d.extra.get("wake"):  # sampan's own records are no reply
             continue
         at = parse_iso(d.done_at)
         if at is not None and (d.to_name not in out or at > out[d.to_name]):

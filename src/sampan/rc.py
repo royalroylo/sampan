@@ -6,7 +6,7 @@ turn, because the plan may be minutes old."""
 import time
 from dataclasses import dataclass
 
-from . import actionlog, steps
+from . import actionlog, clock, steps, tree
 from .registry import display_name
 from .restart import BUSY, NOT_FOUND, _other_state
 from .status import State, status_rows
@@ -27,6 +27,8 @@ def skip_reason(cfg, row, own_pane=None):
     if row.state is State.RUNNING:
         if own_pane and row.pane == own_pane:
             return "sampan 就在這個 pane"
+        if row.id and tree.is_stopping(cfg.state_dir, row.id, clock.now_dt()):
+            return "正在被停止"
         if row.agent != "claude":
             return "Codex 沒有 Remote Control" if row.agent == "codex" else "不是 Claude"
         if not steps.rc_wanted(cfg, row):

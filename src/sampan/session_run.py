@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import actionlog, folder_cmd, folders, ids, limits, steps
+from . import actionlog, folder_cmd, folders, ids, limits, steps, treemarks
 from .claude_state import move_transcript, transcript_carry, transcript_problem
 from .clock import now_iso
 from .codex_state import _is_codex, codex_pid_in_pane, find_rollout
@@ -756,6 +756,7 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
                    | {p.session: f"{timeout} 秒內沒結束" for p, _lc in timed_out})
     closed, kept = _close_sessions(tmux, done) if done and not keep_tmux else ([], [])
     if done:
+        treemarks.clear(cfg, names=done)  # a person stopped it: no agent's stop record is true of it any more
         # save again, so the ones just stopped are not among those the last save saw running (restore's default
         # after a reboot); with nothing left running this save sees no agent and changes no seen_at
         cmd_save(cfg, run, lambda _line: None, quiet=True, proc_root=proc_root)
@@ -1038,6 +1039,7 @@ def cmd_move(cfg, run, out, name, dest, *, dry_run=False, sleep=time.sleep, time
         # registry and transcript must agree before anything is launched: if the relaunch then fails (e.g. the new
         # account is not logged in), restore and switch still find the conversation under the new profile
         out(f"⚠ {name}：登記表沒能改成 {new_prof}；之後 sampan save 會依實際狀態更新")
+    treemarks.clear(cfg, rows=[row])  # started again by a move or a switch
     steps.launch(cfg, tmux, pane.pane_id, launched, profile=new_prof, cwd=str(target), sleep=sleep)
     out(f"▶ {name}：{f'用 {new_prof}' if switching else f'在 {target}'} 接回 {session_id[:8]}")
     trusted, announced, redraw_left = False, False, None
