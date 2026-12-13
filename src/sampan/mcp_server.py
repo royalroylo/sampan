@@ -193,6 +193,10 @@ TOOLS = [
                     "同一個 owner、不在 never_stop、閒著、沒有未完成的派工、底下沒有在跑的、沒有人接在上面）。不會逐次問使用者；"
                     "做的事在背景，回傳一個派工編號，用 dispatch_result 看結果、完成時會通知你。每小時有次數上限。",
      "inputSchema": {"type": "object", "properties": {"session": _str("要停的下級 session 的名稱或 id")}, "required": ["session"]}},
+    {"name": "restore_child",
+     "description": "接回你用 stop_child 停掉的下級 session（只接回你自己停的、停了之後沒有被別人動過的；對話太大、額度快滿、"
+                    "全機已滿都會拒絕）。只接回、不送訊息；回傳一個派工編號，用 dispatch_result 看結果。每小時次數和 stop_child 合計。",
+     "inputSchema": {"type": "object", "properties": {"session": _str("要接回的下級 session 的名稱或 id")}, "required": ["session"]}},
     {"name": "cancel_dispatch",
      "description": "取消一筆還沒送出的（排隊中）派工；已送出、等回覆的，改成不再等它的回覆（訊息已在對方那裡，收不回）。",
      "inputSchema": {"type": "object", "properties": {"id": _str("派工編號")}, "required": ["id"]}},
@@ -1171,6 +1175,36 @@ class Server:
         pid = treeop.spawn_helper(self.cfg, self.run, d.id)
         note = "已交給背景程序，用 dispatch_result 看結果；完成時會通知你" if pid else "背景程序沒有啟動，這筆會在半分鐘內失敗，沒有動作"
         return {"dispatch": d.id, "state": "sent", "session": target.tmux, "note": note}
+
+    def tool_restore_child(self, args):
+        ref = _arg_str(args, "session")
+
+        def check(w, caller_id, target_id):
+            v = treegate.gate_restore(w, caller_id, target_id)
+            if not v.ok:
+                return v
+            target = w.by_id[target_id]
+            try:
+                room = limits.check(self.cfg, self.run, name=target.tmux, profile=target.profile or self.cfg.codex.profile, write=False,
+                                    block=True)
+            except Exception as e:  # noqa: BLE001  block mode: not knowing is a no
+                return treegate.deny(f"無法確認額度（{type(e).__name__}），不接回", treegate.TRANSIENT)
+            if not room.ok:
+                names = treegate.stoppable(w, caller_id)
+                hint = f"；你現在可以停的下級：{'、'.join(names)}" if names else "；你現在沒有可以停的下級"
+                return treegate.deny(f"全機已滿，沒有位置（{room.verdict.reason}）{hint}", treegate.TRANSIENT)
+            return treegate.OK
+        caller, target, _charge, w = self._tree_gate("restore", ref, check)
+        try:
+            d = treeop.create_restore(self.cfg, w.by_id[caller.id], target, self.now_fn())
+        except treeop.Conflict as e:
+            raise ToolError(str(e)) from e
+        except (dispatch.DispatchError, OSError) as e:
+            raise ToolError(f"記不了這次接回：{e}") from e
+        self.mine.add(d.id)
+        pid = treeop.spawn_helper(self.cfg, self.run, d.id)
+        note = "已交給背景程序，用 dispatch_result 看結果" if pid else "背景程序沒有啟動，之後由 watcher 繼續推進"
+        return {"dispatch": d.id, "state": d.state, "session": target.tmux, "note": note}
 
     def tool_cancel_dispatch(self, args):
         did = _arg_str(args, "id")

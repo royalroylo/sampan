@@ -312,6 +312,12 @@ class ToolTest(mcp.Base, GateBase):
             self.assertIn("忙碌", mcp.tool_text(r))
         self.assertEqual(len(tree.load_runtime(self.cfg.state_dir).events_of("caller", S1, "call")), 0)
 
+    def test_restore_child_refuses_what_the_caller_did_not_stop(self):
+        out = self.serve(mcp.Client([mcp.init(1), mcp.call(2, "restore_child", {"session": "w1"})]), run=FakeRunner(strict=True),
+                         caller=self.caller, resolve=lambda: self.caller).response(2)
+        self.assertTrue(out["result"]["isError"])
+        self.assertEqual(self.spawned, [])
+
 
 def mcp_tools():
     from sampan import mcp_server
@@ -320,3 +326,58 @@ def mcp_tools():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RestoreRecordTest(GateBase):
+    def setUp(self):
+        super().setUp()
+        write_rows(self.cfg.registry_path, rows(), "t", self.cfg.history_dir)
+        self.lead, self.w1 = rows()[0], rows()[1]
+
+    def test_the_wake_record_is_an_ordinary_reattach_marked_as_a_tree_wake(self):
+        d = treeop.create_restore(self.cfg, self.lead, self.w1, NOW)
+        got = dispatch.load(self.cfg.state_dir)[0]
+        self.assertEqual((got.state, got.from_id, got.to_id, got.raw), ("queued", S1, S2, True))
+        self.assertTrue(got.extra["restore"] and got.extra["wake"] and got.extra["tree"])
+        self.assertEqual(got.id, d.id)
+
+    def test_a_second_call_for_the_same_target_is_a_conflict(self):
+        treeop.create_restore(self.cfg, self.lead, self.w1, NOW)
+        with self.assertRaises(treeop.Conflict):
+            treeop.create_restore(self.cfg, self.lead, self.w1, NOW)
+
+    def test_a_persons_reattach_already_waiting_is_not_doubled(self):
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            did = dispatch.new_id(items.ids)
+            dispatch.write_outbox(self.cfg.state_dir, did, "hi")
+            items.append(dispatch.Dispatch(did, "p", "", "claude", "w1", "claude", "", "hi", "queued", "2026-12-13T00:00:00",
+                                           to_id=S2, from_kind="session", extra={"restore": True}))
+        with self.assertRaises(treeop.Conflict):
+            treeop.create_restore(self.cfg, self.lead, self.w1, NOW)
+
+    def test_a_wake_is_not_inbox_mail_and_not_part_of_a_line(self):
+        d = treeop.create_restore(self.cfg, self.lead, self.w1, NOW)
+        from sampan import inbox
+        items = dispatch.load(self.cfg.state_dir)
+        self.assertEqual(send._next_group(items, items[0], replace(self.w1_row(), agent="claude")), [])
+
+    def w1_row(self):
+        return status_row("w1", State.RUNNING, id=S2, agent_status="idle", sid="x", pane="%2")
+
+    def test_a_running_target_finishes_the_wake_without_pasting(self):
+        d = treeop.create_restore(self.cfg, self.lead, self.w1, NOW)
+        run = FakeRunner(strict=True)
+        got = send.advance(self.cfg, run, d.id, sleep=lambda s: None, now=NOW,
+                           status_fn=lambda c, r, snapshot_fn=None: [self.w1_row()])
+        self.assertEqual(got.state, "done")
+        self.assertIn("已接回", got.reply)
+        self.assertEqual([c for c in run.calls if "send-keys" in c["args"] or "paste-buffer" in c["args"]], [])
+
+
+class LimitsBlockTest(unittest.TestCase):
+    def test_block_turns_a_count_warning_into_a_refusal(self):
+        from sampan import limits
+        cnt = mock.Mock(total=5, by_owner={})
+        lim = mock.Mock(count_mode="warn", owners=(), pressure_guard=False)
+        self.assertEqual(limits.decide(cnt, lim, 5, "x", 1, False).kind, "warn")
+        self.assertEqual(limits.decide(cnt, lim, 5, "x", 1, False, block=True).kind, "refuse")

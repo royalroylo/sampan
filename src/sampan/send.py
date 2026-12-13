@@ -760,6 +760,12 @@ def _deliver(cfg, run, d, row, sleep, now, save, items, work=None):
         return
     if d.extra.get(send_restore.RESTORE) and row is not None and _restoring(cfg, d, row, now, save, items, work, run):
         return
+    if d.extra.get("wake") and row is not None and row.state == State.RUNNING and row.agent == d.to_agent:
+        # restore_child: only the reattach was asked for. It is done the moment the target is up; nothing is pasted, rung
+        # or waited for (a busy or prompting target after that is nobody's business here)
+        _finish(d, "done", now, "", f"已接回，{d.to_name} 已就緒")
+        d.status = "replied"
+        return
     if row is None or row.state in GONE:
         d.reason = REASON_NOT_RUNNING
         return
@@ -910,7 +916,8 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
     held = {x.to_id or x.to_name for x in items if x.state == "queued"
             and x.extra.get(send_restore.PHASE) in send_restore.ACTIVE and not _for_target(x, row)
             and not _orphan(x, now)}
-    over = None if run is None else (lambda: limits.room_hint(cfg, run, row, items))
+    tree_ids = tuple(x.id for x in group if x.extra.get("tree"))  # restore_child's own: judged by the final Gate alone, in block mode
+    over = None if run is None or tree_ids else (lambda: limits.room_hint(cfg, run, row, items))
     step = send_restore.decide(row, phase, age, others_active=len(held), rc=steps.rc_wanted(cfg, row), over_limit=over)
     if step.kind == "wait" and step.reason.startswith(send_restore.REASON_LIMIT[:5]):
         for x in group:  # the queue limit counts from the first time it had to wait for room
@@ -941,7 +948,7 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
         group = _context_recheck(cfg, group, row, now)  # an agent's reattach of a big conversation: once, here
         if not group:
             return True
-        warn = limits.hint_warning(cfg, row)  # over the count limit and only warned: said beside the reason
+        warn = "" if tree_ids else limits.hint_warning(cfg, row)  # over the count limit and only warned: said beside the reason
         _set_phase(group, send_restore.LAUNCHING, now, send_restore.REASON_RESTORING + (f"（{warn}）" if warn else ""))
         for x in group:
             x.extra = {**x.extra, send_restore.LAUNCHES: n + 1}
@@ -951,7 +958,7 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
     profile = next((x.extra[send_restore.PROFILE] for x in group if x.extra.get(send_restore.PROFILE)), "")
     if step.kind == "launch" and n:  # a second launch (up, down again): the row may have been moved by hand since
         profile = ""
-    work.append((step.kind, row.name, row.id, [x.id for x in group], profile))
+    work.append((step.kind, row.name, row.id, [x.id for x in group], profile, tree_ids))
     _log(cfg, "send", f"派工 {'、'.join(x.id for x in group)}：{send_restore.REASON_RESTORING if step.kind == 'launch' else send_restore.REASON_RC}（{row.name}）")
     return True
 
@@ -981,7 +988,8 @@ def _restore_work(cfg, run, job, *, sleep, snapshot_fn, status_fn, now):
     the result in a short transaction of its own. kind: launch → phase starting (the next looks wait for the target to
     come up and be idle), or the dispatches fail with why; rc → phase ready (the reset never fails a dispatch: it only
     logs what it could not do)."""
-    kind, name, target_id, ids, profile = job
+    kind, name, target_id, ids, profile, *rest = job
+    tree_ids = set(rest[0]) if rest else set()  # the dispatches of restore_child: their launch check is a block-mode Gate
     why = None
     began = time.monotonic()
     try:
@@ -996,9 +1004,13 @@ def _restore_work(cfg, run, job, *, sleep, snapshot_fn, status_fn, now):
     gate = None
     try:
         if kind == "launch":
-            gate = _launch_gate(cfg, run, name, target_id, profile)
+            gate = _launch_gate(cfg, run, name, target_id, profile, block=bool(tree_ids))
             if gate is not None and not gate.passed:  # no room after all: back in line, not a failed start
-                _back_to_waiting(cfg, ids, gate, now)
+                plain = [i for i in ids if i not in tree_ids]
+                if tree_ids:  # 0.37 has no queue for a tree reattach: it fails, and the others of the group wait as before
+                    _fail_tree(cfg, [i for i in ids if i in tree_ids], gate, now)
+                if plain:
+                    _back_to_waiting(cfg, plain, gate, now)
                 return
             try:
                 why = restore_mod.start_one(cfg, run, name, sleep=sleep, target_id=target_id, profile=profile)
@@ -1032,7 +1044,21 @@ def _restore_work(cfg, run, job, *, sleep, snapshot_fn, status_fn, now):
         _log(cfg, "send", f"派工 {'、'.join(ids)}：接回的結果寫不進去：{e}")
 
 
-def _launch_gate(cfg, run, name, target_id, profile):
+def _fail_tree(cfg, ids, gate, now):
+    """restore_child's reattach found no room (or could not tell) at the last check: it fails with why, never queues."""
+    why = gate.outcome.verdict.reason if gate.outcome is not None else "無法確認額度"
+    text = f"全機已滿，沒有位置，沒有接回（{why}）；請等有位置、或先停掉別的 session"
+    try:
+        with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=ids) as items:
+            for x in items:
+                if x.id in ids and x.state == "queued":
+                    _finish(x, "failed", now, text)
+        _log(cfg, "send", f"派工 {'、'.join(ids)}：{text}")
+    except (dispatch.DispatchError, OSError) as e:
+        _log(cfg, "send", f"派工 {'、'.join(ids)}：沒有額度，狀態寫不回去：{e}")
+
+
+def _launch_gate(cfg, run, name, target_id, profile, block=False):
     """The last check before the launch line goes out, in the reservation lock (never inside the dispatches lock):
     limits.Gate for the target. None when the registry cannot say who it is (the launch then fails by its own reasons)."""
     try:
@@ -1042,7 +1068,7 @@ def _launch_gate(cfg, run, name, target_id, profile):
         return None
     if reg is None:
         return None
-    return limits.Gate(cfg, run, lambda _l: None, reg.tmux, profile or reg.profile or cfg.codex.profile)
+    return limits.Gate(cfg, run, lambda _l: None, reg.tmux, profile or reg.profile or cfg.codex.profile, block=block)
 
 
 def _back_to_waiting(cfg, ids, gate, now):
@@ -1106,7 +1132,7 @@ def _next_group(items, d, row, may_go=lambda x: True):
     created, up to (not including) the first direct send, whoever sent it; a direct send alone when it is first.
     It may not contain d (d is behind it), and is empty when nothing is queued (d is rung: it waits for a take)."""
     line = sorted((x for x in items if x.state == "queued" and (x.status or "queued") == "queued"
-                   and x.to_agent == row.agent and _for_target(x, row)), key=_created_key)
+                   and x.to_agent == row.agent and _for_target(x, row) and not x.extra.get("wake")), key=_created_key)
     theirs = [x for x in line if dispatch.from_channel(x)]
     line = [x for x in line if not dispatch.from_channel(x)]
     if not line:  # one's own messages first, always; one from another person only alone, and one that may not go is passed over

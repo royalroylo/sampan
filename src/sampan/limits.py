@@ -139,8 +139,8 @@ class Verdict:
     over: bool = False  # the count is above the limit (warn or refuse)
 
 
-def decide(cnt, limits, maxn, owner, adds, red, *, reasons=()):
-    """Pure. cnt: Count without the agent(s) being started; adds: how many this call adds (a replacement is 0)."""
+def decide(cnt, limits, maxn, owner, adds, red, *, reasons=(), block=False):
+    """Pure. block: count the limit as `block` whatever [limits] count_mode says (a warning becomes a refusal). cnt: Count without the agent(s) being started; adds: how many this call adds (a replacement is 0)."""
     if adds <= 0:
         return Verdict("ok")
     total = cnt.total
@@ -161,14 +161,15 @@ def decide(cnt, limits, maxn, owner, adds, red, *, reasons=()):
     if maxn is None:
         return Verdict("ok")
     over = total + adds > maxn
-    if not over and limits.count_mode == "block" and limits.owners:
+    mode = "block" if block else limits.count_mode
+    if not over and mode == "block" and limits.owners:
         others = sum(max(0, limits.reserve_per_owner - cnt.by_owner.get(o, 0))
                      for o in (n for n, _ in limits.owners) if o != owner)
         if total + adds + others > maxn:
             return Verdict("refuse", f"執行中 {total}／上限 {maxn}；其他人還有 {others} 個保底名額沒用", "owner", True)
     if over:
         text = f"執行中 {total}／上限 {maxn}"
-        if limits.count_mode == "block":
+        if mode == "block":
             return Verdict("refuse", text, "count", True)
         return Verdict("warn", f"已超過上限（{total + adds}／{maxn}）", "count", True)
     return Verdict("ok")
@@ -361,10 +362,11 @@ class Outcome:
 
 def check(cfg, run, *, name, profile, adds=1, replacing=False, over_limit=False, ttl=None, write=True,
           now=None, clock=time.time, probe=True, sleep=time.sleep, platform=None, env=None, log=None,
-          reserve_name=True):
+          reserve_name=True, block=False):
     """The one check for a new agent called `name` under `profile`. replacing: this call stopped it itself a moment ago
     (it adds nothing, and the memory light does not stop it). Returns an Outcome; ok means go ahead (a reservation
-    was written when write). Nothing here ever refuses because a reading is missing."""
+    was written when write). Nothing here ever refuses because a reading is missing, except with block (the session tree's
+    reattach): a lock that cannot be taken is then a refusal, the count limit is always `block`, over_limit is not heard."""
     lim = cfg.limits
     now = clock() if now is None else now
     owner = lim.owner_of(profile)
@@ -376,6 +378,8 @@ def check(cfg, run, *, name, profile, adds=1, replacing=False, over_limit=False,
     try:
         rows = load_rows(cfg.registry_path, codex_profile=cfg.codex.profile)
     except RegistryError:
+        if block:
+            raise
         rows = []
     snap = cl = None
     if lim.pressure_guard or lim.max_sessions == "auto":
@@ -394,8 +398,10 @@ def check(cfg, run, *, name, profile, adds=1, replacing=False, over_limit=False,
         live = base.running_names
         cnt = count(cfg, procs, panes, rows, valid_reservations(res, now, live), phase_names(cfg), exclude=(name,))
         red = cl.red if cl is not None else False
-        verdict = decide(cnt, lim, maxn, owner, adds, red, reasons=cl.reasons if cl is not None else ())
-        override = verdict.kind == "refuse" and over_limit
+        verdict = decide(cnt, lim, maxn, owner, adds, red, reasons=cl.reasons if cl is not None else (), block=block)
+        if block and not lk.held:
+            verdict = Verdict("refuse", "無法確認額度（limits.lock 拿不到），不接回", "lock")
+        override = verdict.kind == "refuse" and over_limit and not block
         reserved = None
         if write and lk.held and reserve_name and (verdict.kind != "refuse" or override) and (adds > 0 or replacing):
             kept = [r for r in res if r["name"] != name and r["expires"] > now]
@@ -428,16 +434,20 @@ def gate(cfg, run, out, **kw):
 
 
 def _gate(cfg, run, out, *, name, profile, adds=1, replacing=False, over_limit=False, ask=None, dry_run=False,
-          ttl=None, check_fn=None, **kw):
+          ttl=None, check_fn=None, block=False, **kw):
     """check + the words. True = go ahead (a reservation is written unless dry_run), False = refused (said why, with the
     sessions that could be stopped). ask(question) -> bool: a person at a screen who may say yes to a refusal."""
     check_fn = check_fn or check
+    if block:  # the session tree's reattach: no over_limit, and the answer must be a real one
+        kw["block"], over_limit, ask = True, False, None
     try:
         o = check_fn(cfg, run, name=name, profile=profile, adds=adds, replacing=replacing, over_limit=over_limit,
                      write=not dry_run, ttl=ttl, **kw)
     except Exception as e:  # noqa: BLE001  a broken reading must never stop sampan from starting a session
-        actionlog.append(cfg, "limits", [f"{name}：檢查上限時出錯（{type(e).__name__}: {e}），這次不擋"])
-        return True
+        actionlog.append(cfg, "limits", [f"{name}：檢查上限時出錯（{type(e).__name__}: {e}），這次{'不接回' if block else '不擋'}"])
+        if block:
+            out(f"❌ 無法確認額度（{type(e).__name__}），不接回 {name}")
+        return not block
     if o.verdict.kind == "ok":
         return True
     lines = o.lines(name)
@@ -483,13 +493,13 @@ class Gate:
 _HINT = {}  # (state dir) -> (monotonic time, answer): room_hint is looked at by every watcher, so it is cached for 5 s
 
 
-def room_hint(cfg, run, row, items, *, clock=time.monotonic):
+def room_hint(cfg, run, row, items, *, clock=time.monotonic, block=False):
     """Why a stopped target may not be reattached right now ("" = there is room), for the first judgement of
     `send --restore`. Called inside the dispatches lock, so it takes no limits.lock and runs no tmux: only one `ps`,
     the memory reading, the reservation file and the phases of the messages already loaded. Without panes every agent
     counts under no owner, so it is a hint: the authoritative check is the one right before the launch (Gate). While
     it says there is room, the warning the check would give is kept in hint_warning()."""
-    key = (str(cfg.state_dir), row.name)
+    key = (str(cfg.state_dir), row.name, block)
     hit = _HINT.get(key)
     if hit is not None and clock() - hit[0] < 5:
         return hit[1]
@@ -506,7 +516,7 @@ def room_hint(cfg, run, row, items, *, clock=time.monotonic):
         cnt = count(cfg, procs, None, rows, held, phases, exclude=(row.name,))
         reg = next((r for r in rows if r.tmux == row.name), None)
         prof = reg.profile if reg is not None else ""
-        v = decide(cnt, lim, effective_max(lim, snap.ram), lim.owner_of(prof), 1, cl.red, reasons=cl.reasons)
+        v = decide(cnt, lim, effective_max(lim, snap.ram), lim.owner_of(prof), 1, cl.red, reasons=cl.reasons, block=block)
         if v.kind == "refuse":
             why = v.reason
         elif v.kind == "warn":
@@ -517,9 +527,9 @@ def room_hint(cfg, run, row, items, *, clock=time.monotonic):
     return why
 
 
-def hint_warning(cfg, row):
+def hint_warning(cfg, row, block=False):
     """The count warning room_hint last saw for this target (\"\" = none)."""
-    hit = _HINT.get((str(cfg.state_dir), row.name))
+    hit = _HINT.get((str(cfg.state_dir), row.name, block))
     return hit[2] if hit else ""
 
 

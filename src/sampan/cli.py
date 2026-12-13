@@ -1104,7 +1104,7 @@ def _dispatch(cfg, args):
         return cmd_dispatches(cfg, out, all_=args.all, by_target=args.by_target)
     if cmd == "tree-op":
         from . import treeop
-        return treeop.run_stop(cfg, run, args.id, out)
+        return treeop.run(cfg, run, args.id, out)
     if cmd == "tree":
         from .treecmd import cmd_tree
         return cmd_tree(cfg, run, out, args.action, list(args.args), none=args.none, as_json=args.json, ask=input,

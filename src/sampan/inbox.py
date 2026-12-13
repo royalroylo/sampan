@@ -43,7 +43,8 @@ def take(cfg, caller, *, rows, now, run=None):
     cursor = _transcript_size(cfg, row)  # before the lock: the take's own result is written after it
     with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items, dispatch._sqlite_errors(cfg.state_dir):
         conn = items.conn
-        line = sorted((x for x in items if x.to_id == caller.id and x.state == "queued"), key=send._created_key)
+        line = sorted((x for x in items if x.to_id == caller.id and x.state == "queued"
+                       and not x.extra.get("wake") and not x.extra.get("tree_op")), key=send._created_key)
         ring = doorbell.ringing(conn, caller.id)
         rung = set(doorbell._ids(ring)) if ring is not None else set()
         theirs = [x for x in line if dispatch.from_channel(x)]

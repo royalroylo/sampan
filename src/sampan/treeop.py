@@ -264,3 +264,81 @@ def _unmark(cfg, target_id, now_fn):
         tree.edit_runtime(cfg.state_dir, fn, now=now_fn())
     except Exception:  # noqa: BLE001  it expires by itself after tree.STOPPING_S
         pass
+
+
+# ---- restore_child ------------------------------------------------------------------------------------------------------------------------------
+# Not a tree_op: it is an ordinary reattach dispatch (restore + wake + tree flags) that the existing machinery moves, so there is one
+# queue, one phase and one count of "reattaching now" for it and for a person's `send --restore`. The helper only keeps pushing it
+# along (the parent may end first), for at most RESTORE_HELPER_S, and leaves the record to the watchers after that.
+
+RESTORE_HELPER_S = 300
+
+
+class Conflict(Exception):
+    pass
+
+
+def create_restore(cfg, caller, target, now):
+    """The wake record, written only when no ordinary reattach of the target waits and this caller has none under way (both
+    checked in the same transaction that writes it: two calls at once cannot both pass). Raises Conflict."""
+    from . import send_restore
+    with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
+        for x in items:
+            if x.to_id != target.id or x.state not in ("queued", "sent") or not x.extra.get(send_restore.RESTORE):
+                continue
+            if x.extra.get("wake") and x.from_id == caller.id:
+                raise Conflict(f"你已經在接回 {target.tmux}（派工 {x.id}），等它結束")
+            if not x.extra.get("wake") and x.state == "queued":
+                raise Conflict(f"{target.tmux} 已經有一個接回在排隊（派工 {x.id}），不重複")
+        did = dispatch.new_id(items.ids)
+        dispatch.write_outbox(cfg.state_dir, did, "喚醒")
+        d = dispatch.Dispatch(did, caller.tmux, caller.profile, caller.agent, target.tmux, target.agent, target.profile, "喚醒",
+                              "queued", _iso(now), notify=True, from_kind="session", to_id=target.id, from_id=caller.id, raw=True,
+                              status="queued", extra={send_restore.RESTORE: True, "tree": True, "wake": True})
+        items.append(d)
+        return replace(d)
+
+
+def run_restore(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, monotonic=time.monotonic):
+    """The helper of a restore_child record: advance it until it is over or RESTORE_HELPER_S has passed. 0 when it ended done."""
+    from . import send
+    me = os.getpid()
+    with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
+        d = next((x for x in items if x.id == did), None)
+        if d is None or not (d.extra.get("wake") and d.extra.get("tree")):
+            out("❌ 不是接回的派工紀錄")
+            return 2
+        made = clock.parse_iso(d.created)
+        if d.state != "queued" or made is None or (now_fn() - made).total_seconds() > START_S:
+            out("❌ 這筆已經結束或太舊，不執行")
+            return 2
+        have = d.extra.get(HELPER)
+        if have and have.get("pid") != me and helper_alive(run, have):
+            out("❌ 已經有別的 helper 認領了")
+            return 2
+        d.extra = {**d.extra, HELPER: {"pid": me, "start": procs.start_time(me, run)}}
+    start = monotonic()
+    while True:
+        d = send.advance(cfg, run, did, sleep=sleep, now=now_fn())
+        if d.state != "queued" and d.state != "sent":
+            break
+        if monotonic() - start >= RESTORE_HELPER_S:
+            out("接回還沒結束，留給 watcher 繼續")
+            return 2
+        sleep(send.POLL_S)
+    if d.state == "done":
+        from . import treegate
+        try:
+            treegate.record_target_event(cfg, d.to_id, "restore", now_fn())  # the regrace counts from here
+        except Exception:  # noqa: BLE001  only the regrace is lost
+            pass
+    _log(cfg, f"tree restore_child {d.to_name}#{d.to_id[:8]} 結果={'ok' if d.state == 'done' else '失敗：' + (d.reason or d.state)}")
+    return 0 if d.state == "done" else 2
+
+
+def run(cfg, run_, did, out, **kw):
+    """`sampan tree-op run <id>`: whichever op the record is."""
+    rec = next((x for x in dispatch.load(cfg.state_dir, ids=[did]) if x.id == did), None)
+    if rec is not None and rec.extra.get("wake") and rec.extra.get("tree"):
+        return run_restore(cfg, run_, did, out, **kw)
+    return run_stop(cfg, run_, did, out, **kw)
