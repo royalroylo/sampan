@@ -450,3 +450,26 @@ class ConcurrentStopTest(GateBase):
         tree.edit_runtime(self.cfg.state_dir, lambda rt: rt.target(S2).__setitem__("stopping", mine), now=NOW)
         treeop._unmark(self.cfg, S2, lambda: NOW)
         self.assertNotIn("stopping", tree.load_runtime(self.cfg.state_dir).targets.get(S2, {}))
+
+
+class HeartbeatTest(GateBase):
+    def test_a_beat_renews_only_this_processs_mark(self):
+        old = (NOW - timedelta(seconds=100)).isoformat()
+        mine = {"pid": os.getpid(), "start": "x", "at": old, "op": "stop"}
+        tree.edit_runtime(self.cfg.state_dir, lambda rt: rt.target(S2).__setitem__("stopping", mine), now=NOW)
+        treeop._Heartbeat(self.cfg, S2, lambda: NOW).beat()
+        self.assertEqual(tree.load_runtime(self.cfg.state_dir).targets[S2]["stopping"]["at"], NOW.astimezone(__import__("datetime").timezone.utc).isoformat(timespec="seconds"))
+        other = {**mine, "pid": os.getpid() + 1}
+        tree.edit_runtime(self.cfg.state_dir, lambda rt: rt.target(S2).__setitem__("stopping", other), now=NOW)
+        treeop._Heartbeat(self.cfg, S2, lambda: NOW).beat()
+        self.assertEqual(tree.load_runtime(self.cfg.state_dir).targets[S2]["stopping"]["at"], old)
+
+    def test_the_thread_beats_until_stopped(self):
+        import time as t
+        mine = {"pid": os.getpid(), "start": "x", "at": (NOW - timedelta(seconds=100)).isoformat(), "op": "stop"}
+        tree.edit_runtime(self.cfg.state_dir, lambda rt: rt.target(S2).__setitem__("stopping", mine), now=NOW)
+        hb = treeop._Heartbeat(self.cfg, S2, lambda: NOW, every=0.05)
+        hb.start()
+        t.sleep(0.3)
+        hb.stop()
+        self.assertNotEqual(tree.load_runtime(self.cfg.state_dir).targets[S2]["stopping"]["at"], mine["at"])

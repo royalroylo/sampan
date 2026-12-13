@@ -52,7 +52,7 @@ class Base(unittest.TestCase):
             e.parent, e.set_by, e.set_at, e.confirmed_at = S1, "human", NOW.isoformat(), NOW.isoformat()
 
     def stamp(self, **over):
-        base = {"at": clock.now_iso(), "by": "human", "version": "0.37.0", "root": self.cfg.tree.root, "mode": self.cfg.tree.mode,
+        base = {"at": clock.now_iso(), "by": "human", "version": "0.37.0", "y10_checked": True, "root": self.cfg.tree.root, "mode": self.cfg.tree.mode,
                 "owner": self.cfg.tree.owner, "never_stop_hash": treegate.never_stop_hash(self.cfg.tree.never_stop)}
         tree.edit(self.cfg.state_dir, lambda t: t.extra.__setitem__(tree.STAMP_KEY, {**base, **over}))
 
@@ -283,13 +283,18 @@ class RestoreTest(Base):
         self.assertIn("負責人", v.reason)
         self.assertTrue(self.restore(tokens=250_000).ok)
 
-    def test_codex_needs_codex_restore(self):
+    def test_an_agent_never_reattaches_codex_even_with_codex_restore(self):
         rs = rows()
         rs[1] = replace(rs[1], agent="codex")
-        self.assertIn("codex_restore", self.restore(rows_=rs).reason)
+        self.assertIn("Codex", self.restore(rows_=rs).reason)
         self.make(SINGLE.replace("y10_checked = true", "y10_checked = true\ncodex_restore = true"))
         tree.edit_runtime(self.cfg.state_dir, lambda rt: rt.target(S2).__setitem__("stopped_by", self.record), now=NOW)
-        self.assertTrue(self.restore(rows_=rs).ok)
+        self.assertIn("Codex", self.restore(rows_=rs).reason)
+
+    def test_a_target_whose_status_cannot_be_read_is_not_reattached(self):
+        w = self.world(st={})
+        w.status.pop(S2, None)
+        self.assertIn("讀不到", treegate.gate_restore(w, S1, S2).reason)
 
     def test_the_usage_helper_reads_the_saved_windows(self):
         from sampan import usage

@@ -1,6 +1,6 @@
 # 上下級（owner／parent／root）與通知
 
-0.36 新增欄位與顯示；**0.37 加上總開關和兩個 agent 工具：`stop_child`、`restore_child`**。總開關關著（預設）時和 0.36 沒有差別：沒有任何工具會動作，`list_sessions`、`status`、畫面、健康時的 `doctor` 都一樣。打開後，agent 可以依下面的規則停掉、接回**自己的直屬下級**，不用每次問使用者；其他事仍然只有人能做。
+0.36 新增欄位與顯示；**0.37 加上總開關和兩個 agent 工具：`stop_child`、`restore_child`**。總開關關著（預設）時沒有任何工具會動作，也不會為它寫任何檔案；`list_sessions`、`status`、畫面和 0.36 一樣。有差別、而且不論開關都生效的：`doctor` 的字句、`tree show`（會標出還沒確認的上級；`--json` 多 `confirmed_at`、`pending` 兩個鍵）、`tree root`（多一行 `never_stop` 提示）、下面的 person-only 指令，以及大對話接回要帶 `context_k`。打開後，agent 可以依下面的規則停掉、接回**自己的直屬下級**，不用每次問使用者；其他事仍然只有人能做。
 
 English: [docs/en/tree.md](en/tree.md)
 
@@ -47,7 +47,7 @@ parent_rate = 6        # 其他上級每小時的次數
 floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 [limits] reserve_per_owner）
 ```
 
-`cross_owner_stop`、`owner_priority`、`rc_checked`、`codex_restore` 這版會讀但沒有作用（agent 不能停或接回 Codex session）。值不對會用預設值，`sampan doctor` 會說。
+`owner_priority`、`rc_checked` 這版會讀但沒有作用。`cross_owner_stop = true` 會讓 `tree enable` 不通過、讓既有的蓋章失效（跨 owner 的停止要到之後的版本）。`codex_restore` 會讀、要搭配 `y10_checked = true`，但沒有實際效果：agent 不能停 Codex session，所以不會有 agent 寫的 Codex 停止紀錄，`restore_child` 也直接拒絕 Codex。值不對會用預設值，`sampan doctor` 會說。
 
 ## 總開關
 
@@ -55,7 +55,11 @@ floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 
 
 ## y10_checked 要你確認什麼
 
-這個鍵名沿用 0.36。`tree enable` 要你讀完這一段、自己把它設成 `true` 才會通過：agent 用 `restore_child` 接回一個停掉的 session，那個 session 會重新讀完整段對話，花額度和時間（所以有 `soft_ctx`／`hard_ctx`）；接回時它的 Remote Control 連線可能斷掉（sampan 會重設，但之後請用 `sampan status` 看一下）；這個版本 agent 不接回 Codex session（`codex_restore` 沒有作用）。設成 `true` 表示你了解這些限制，同意 agent 在上面的上限內接回這類 session。
+這個鍵名沿用 0.36。`tree enable` 要你讀完這一段、自己把它設成 `true` 才會通過，蓋章也綁著它的值。這是**保守的代理條件，不是正式調查的結論**：下面是 sampan 能檢查的條件之外的盲點。
+
+接回（`restore_child`）：session 會重新讀完整段對話，花額度和時間（所以有 `soft_ctx`／`hard_ctx`）；接回時它的 Remote Control 連線可能斷掉（sampan 會重設，之後請用 `sampan status` 看一下）。這個版本 agent 不接回 Codex session。
+
+停止（`stop_child`）：「沒有人接在上面」只看 tmux attach。正在透過 Remote Control 看或用的 session，會被當成沒人在用，照樣可能被停。session 自己排的預約或背景工作（`/loop`、Monitor、排程喚醒）完全偵測不到，只能靠 `idle_min` 的閒置時間當代理；停掉 session，那些預約就沒了。設成 `true` 表示你了解這些限制，同意 agent 在上面的規則內停止、接回自己的下級。
 
 ## 工具
 
@@ -68,7 +72,7 @@ floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 
 
 以下不論 `[tree] enabled` 都生效：
 
-- agent 在 shell 裡執行 stop、retire、restore、restart、switch、move、forget、activate、`send --restore|--raw`、`dispatches resend` 會被拒絕（只有人在終端機能做）。
+- agent 在 shell 裡執行 stop、retire、restore、restart、switch、move、forget、rename、activate、`profile forget`、`send --restore|--raw`、`dispatches resend` 會被拒絕（只有人在終端機能做）。ps 查不出是誰在呼叫時這些也會被擋（人可以到一般終端機再試）。
 - agent 用 `send restore` 接回超過 `soft_ctx` 的對話要帶 `context_k`（它看過的千 tokens 數）；超過 `hard_ctx` 只有人能接回。
 - `tools/list` 多了 `stop_child`、`restore_child`（總開關關著時它們會拒絕）。
 - 人重送 agent 的接回派工，若對話超過 `hard_ctx`，會被告知先 `sampan restore`。

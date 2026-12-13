@@ -127,6 +127,8 @@ def stamp_problem(cfg, tr, installed_at=update.installed_at):
     version = update.base_version(str(stamp.get("version", "")))
     if version is None or version < MIN_VERSION or str(stamp.get("version", "")) != update.current_version():
         return f"enable 戳記是舊版寫的（{stamp.get('version') or '不明'}），要重新 sampan tree enable"
+    if stamp.get("y10_checked") is not True or not t.y10_checked:
+        return "[tree] y10_checked 要是 true，而且要和 enable 當時一樣，要重新 sampan tree enable"
     for key, now in (("root", t.root), ("mode", t.mode), ("owner", t.owner)):
         if stamp.get(key) != now:
             return f"[tree] {key} 和 enable 當時不同（{stamp.get(key)!r} → {now!r}），要重新 sampan tree enable"
@@ -386,12 +388,14 @@ def gate_restore(w, caller_id, target_id, *, tokens_fn=ctxcheck.context_tokens, 
     profile has quota and the conversation is small. The full-machine rule is the limits check the tool makes."""
     target, cfg = w.by_id[target_id], w.cfg
     st = w.status.get(target_id)
-    if st is not None and st.state is State.RUNNING:
+    if st is None:
+        return deny(f"讀不到 {target.tmux} 現在的狀態，不接回")
+    if st.state is State.RUNNING:
         return deny(f"{target.tmux} 已經在跑")
-    if st is not None and st.state not in (State.STOPPED,):
+    if st.state not in (State.STOPPED,):
         return deny(f"{target.tmux} 的狀態是 {st.display}，不接回")
-    if target.agent == "codex" and not cfg.tree.codex_restore:
-        return deny("Codex session 不開放接回（[tree] codex_restore 沒開）")
+    if target.agent == "codex":
+        return deny("0.37 的 agent 不接回 Codex session")
     record = (w.rt.targets.get(target_id) or {}).get("stopped_by")
     if not isinstance(record, dict) or record.get("by") != f"agent:{caller_id}":
         return deny(f"{target.tmux} 不是你用 stop_child 停的（人停的、別人停的、或記錄遺失），只有人能接回")

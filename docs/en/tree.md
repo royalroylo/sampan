@@ -1,6 +1,6 @@
 # Owner, parent, root and notifications
 
-New in 0.36 (fields and display); **0.37 adds a master switch and two agent tools, `stop_child` and `restore_child`**. With the switch off (the default) nothing differs from 0.36: no tool acts, and `list_sessions`, `status`, the screen and a healthy `doctor` print the same as before. With it on, an agent may stop and reattach **its own direct children** under the rules below, without asking the user each time; a person still does everything else.
+New in 0.36 (fields and display); **0.37 adds a master switch and two agent tools, `stop_child` and `restore_child`**. With the switch off (the default) no tool acts and nothing is written for it; `list_sessions`, `status` and the screen print as in 0.36. What does differ, whatever the switch says: `doctor` words, `tree show` (it marks a parent still waiting for confirmation; `--json` has two more keys, `confirmed_at` and `pending`), `tree root` (one more hint line about `never_stop`), the person-only commands below, and `context_k` for big reattaches. With it on, an agent may stop and reattach **its own direct children** under the rules below, without asking the user each time; a person still does everything else.
 
 中文：[docs/tree.md](../tree.md)
 
@@ -47,7 +47,7 @@ parent_rate = 6        # ... by any other parent
 floor_per_owner = 3    # read but inactive in 0.37 (the reattach count check uses [limits] reserve_per_owner)
 ```
 
-`cross_owner_stop`, `owner_priority`, `rc_checked` and `codex_restore` are read but do nothing in 0.37 (an agent cannot stop or reattach a Codex session). A wrong value falls back to the default and `sampan doctor` says so.
+`owner_priority` and `rc_checked` are read and do nothing in 0.37. `cross_owner_stop = true` makes `tree enable` refuse and invalidates an existing stamp (cross-owner stops come in a later version). `codex_restore` is read, needs `y10_checked = true`, and still changes nothing: an agent cannot stop a Codex session, so no agent-written stop record exists for one, and `restore_child` refuses Codex targets. A wrong value falls back to the default and `sampan doctor` says so.
 
 ## The master switch
 
@@ -55,7 +55,11 @@ floor_per_owner = 3    # read but inactive in 0.37 (the reattach count check use
 
 ## What `y10_checked` asks you to confirm
 
-The key name is kept from 0.36. `tree enable` refuses until you set it to `true` yourself, after reading this: an agent that reattaches a stopped session (`restore_child`) makes that session re-read its whole conversation, which costs quota and time (hence `soft_ctx` / `hard_ctx`); the session's Remote Control connection can drop on a reattach (sampan resets it, but check `sampan status` afterwards); and Codex sessions are not reattached by agents in this version (`codex_restore` stays inactive). Setting `true` says: you understand these limits and accept agents reattaching sessions of that kind within the limits above.
+The key name is kept from 0.36. `tree enable` refuses until you set it to `true` yourself after reading this, and the stamp is bound to its value. It is a **conservative proxy, not the result of a formal investigation**: these are the blind spots of the conditions sampan can check.
+
+Reattaching (`restore_child`): the session re-reads its whole conversation, which costs quota and time (hence `soft_ctx` / `hard_ctx`), and its Remote Control connection can drop on a reattach (sampan resets it; check `sampan status` afterwards). Agents do not reattach Codex sessions in this version.
+
+Stopping (`stop_child`): "nobody is attached" only looks at tmux attach. A session somebody is watching or using through Remote Control looks unused and can be stopped. Scheduled or background work the session started (`/loop`, a Monitor, a scheduled wake-up) cannot be seen at all; `idle_min` of inactivity is only a stand-in for it, and stopping the session ends that work for good. Setting `true` says you understand these limits and accept agents stopping and reattaching their own children within the rules above.
 
 ## The tools
 
@@ -68,7 +72,7 @@ Both are for an agent session (an MCP server started by an agent); the caller mu
 
 These apply whatever `[tree] enabled` says:
 
-- An agent's shell call of stop, retire, restore, restart, switch, move, forget, activate, `send --restore|--raw` or `dispatches resend` is refused (people at a terminal only).
+- An agent's shell call of stop, retire, restore, restart, switch, move, forget, rename, activate, `profile forget`, `send --restore|--raw` or `dispatches resend` is refused (people at a terminal only). When the process table cannot tell who is calling, these are refused too (a person can retry in a normal terminal).
 - An agent's `send restore` of a conversation over `soft_ctx` needs `context_k` (thousands of tokens it looked at); over `hard_ctx` only a person reattaches it.
 - `tools/list` now includes `stop_child` and `restore_child` (they refuse while the switch is off).
 - A person's resend of an agent's reattach dispatch that is over `hard_ctx` is told to `sampan restore` it first.
@@ -148,4 +152,4 @@ Run `sampan tree disable` first (it also marks any open `stop_child`/`restore_ch
 10. If the background helper dies in the middle, the record fails with "result unknown"; look at the session before trying again.
 11. A running session's MCP server reads `config.toml` when it starts: after changing `[tree]` there, run `sampan tree disable` (it takes effect at once) and restart the sessions.
 12. If someone types into a child's input box in the moment between the empty-box check and the `/exit` that `stop_child` sends, that text is cleared.
-13. When a watcher (not the background helper) finishes a `restore_child` reattach, no "recently reattached" event is recorded, so `regrace_min` does not protect that child.
+13. The "recently reattached" protection (`regrace_min`) starts when `restore_child` is called, not when the reattach is seen to finish.

@@ -334,6 +334,7 @@ class StampTest(Base):
                                   ("mode", GOOD.replace('mode = "single"', 'mode = "multi"'), "mode"),
                                   ("confirm", GOOD + "\n[mcp]\nconfirm = false\n", "confirm"),
                                   ("cross", GOOD.replace("enabled = true\n", "enabled = true\ncross_owner_stop = true\n"), "cross_owner_stop"),
+                                  ("y10", GOOD.replace("y10_checked = true", "y10_checked = false"), "y10_checked"),
                                   ("never_stop", GOOD.replace(S1, S2), "never_stop"),
                                   ("never_stop empty", GOOD.replace(f'never_stop = ["{S1}"]', "never_stop = []"), "never_stop")):
             with self.subTest(what):

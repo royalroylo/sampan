@@ -221,8 +221,13 @@ def run_stop(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, stop_
                   f"context={st.tokens or '?'} profile={st.profile} caller=session tty=無")
         stopped, left, why, timed = [], [], {}, []
         lines = []
-        stop_fn(cfg, run, lines.append, names=[name], timeout=limits.STOP_WAIT_S, stopped=stopped, left=left, why=why, timed=timed,
-                sleep=sleep)
+        beat = _Heartbeat(cfg, target_id, now_fn)  # cmd_stop saves first, which has no time limit: the mark must outlast it
+        beat.start()
+        try:
+            stop_fn(cfg, run, lines.append, names=[name], timeout=limits.STOP_WAIT_S, stopped=stopped, left=left, why=why,
+                    timed=timed, sleep=sleep)
+        finally:
+            beat.stop()
         finished = now_fn()
         if name not in stopped:
             reason = why.get(name) or "沒有停成"
@@ -258,6 +263,43 @@ def run_stop(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, stop_
     finally:
         if marked and not keep_mark:
             _unmark(cfg, target_id, now_fn)
+
+
+class _Heartbeat:
+    """Renews the `at` of this process's own stopping mark every BEAT_S while a stop runs, so tree.STOPPING_S never runs out
+    in the middle of it (a slow save). Stops when the stop ends; a mark that is not this process's is never touched."""
+    BEAT_S = 30
+
+    def __init__(self, cfg, target_id, now_fn, every=None):
+        import threading
+        self.cfg, self.target_id, self.now_fn = cfg, target_id, now_fn
+        self.every = self.BEAT_S if every is None else every
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._done.set()
+        self._thread.join(timeout=5)
+
+    def beat(self):
+        me = os.getpid()
+        now = self.now_fn()
+
+        def fn(rt):
+            mark = (rt.targets.get(self.target_id) or {}).get("stopping")
+            if isinstance(mark, dict) and mark.get("pid") == me:
+                mark["at"] = _iso(now)
+        try:
+            tree.edit_runtime(self.cfg.state_dir, fn, now=now)
+        except Exception:  # noqa: BLE001  the next beat tries again
+            pass
+
+    def _run(self):
+        while not self._done.wait(self.every):
+            self.beat()
 
 
 def _unmark(cfg, target_id, now_fn):

@@ -126,5 +126,5 @@ def stamp(cfg, rep, skipped, at):
     from . import treegate
     t = cfg.tree
     return {"at": at, "by": "human", "version": update.current_version(),
-            "root": t.root, "mode": t.mode, "owner": t.owner, "never_stop_hash": treegate.never_stop_hash(t.never_stop),
+            "y10_checked": bool(t.y10_checked), "root": t.root, "mode": t.mode, "owner": t.owner, "never_stop_hash": treegate.never_stop_hash(t.never_stop),
             "checks": list(rep.passed), "skipped": list(skipped)}

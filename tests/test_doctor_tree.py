@@ -234,11 +234,11 @@ class SectionTest(Base):
 
     def stamp(self, **over):
         from sampan import treegate
-        base = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "by": "human", "version": "0.37.0", "root": "",
+        base = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "by": "human", "version": "0.37.0", "y10_checked": True, "root": "",
                 "mode": "single", "owner": "alice", "never_stop_hash": treegate.never_stop_hash([S1])}
         tree.edit(self.state, lambda t: t.extra.__setitem__(tree.STAMP_KEY, {**base, **over}))
 
-    SWITCH = f'\n[tree]\nmode = "single"\nowner = "alice"\nnever_stop = ["{S1}"]\n'
+    SWITCH = f'\n[tree]\nmode = "single"\nowner = "alice"\nnever_stop = ["{S1}"]\ny10_checked = true\n'
 
     def test_enabled_without_a_stamp_is_a_warn_that_it_does_not_take_effect(self):
         self.make(self.SWITCH + "enabled = true\n")
