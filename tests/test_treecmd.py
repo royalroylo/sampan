@@ -236,6 +236,18 @@ class OwnerTest(Base):
         self.assertIn("tree owner", self.log()[-1])
         self.assertIn("結果=ok", self.log()[-1])
 
+    def test_setting_an_owner_does_not_confirm_a_new_session_parent(self):
+        self.make("")
+        def put(t):
+            e = t.ensure(S1)
+            e.parent, e.set_by, e.set_at = S2, f"new_session:{S2}", NOW.isoformat()
+            t.ensure(S2).owner = "alice"
+        tree.edit(self.state, put)
+        self.assertEqual(self.cmd("owner", "s1", "alice"), 0, self.text())
+        e = self.tree().get(S1)
+        self.assertEqual((e.owner, e.set_by, e.confirmed_at), ("alice", f"new_session:{S2}", ""))
+        self.assertEqual(tree.effective_parent(self.tree(), S1), "")
+
     def test_a_different_owner_than_the_current_one_is_refused(self):
         self.assertEqual(self.cmd("owner", "s1", "bob"), 2)
         self.assertIn("改成別的 owner 要身分驗證，這版不開放", self.text())

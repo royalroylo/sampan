@@ -33,6 +33,7 @@ command = ["/path/to/notify-script", "--to", "bob"]
 0.37 給工具用的鍵，都可以不寫：
 
 ```toml
+[tree]
 enabled = false        # 總開關；還要有 `sampan tree enable` 寫的蓋章才算開
 never_stop = ["<id>"]  # 任何 agent 都不能停的 session id（root、上級、總助理…）；要開啟就不能是空的
 y10_checked = false    # 你確認過 Y10 的調查；沒有的話 enable 會拒絕
@@ -43,7 +44,7 @@ regrace_min = 30       # 剛接回的下級這段時間內不停
 cooldown_min = 30      # 剛被停的下級這段時間內不接回
 root_rate = 12         # root 每小時 stop_child + restore_child 的次數
 parent_rate = 6        # 其他上級每小時的次數
-floor_per_owner = 3    # 接回會佔掉別的 owner 保底名額時拒絕
+floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 [limits] reserve_per_owner）
 ```
 
 `cross_owner_stop`、`owner_priority`、`rc_checked`、`codex_restore` 這版會讀但沒有作用（agent 不能停或接回 Codex session）。值不對會用預設值，`sampan doctor` 會說。
@@ -56,11 +57,16 @@ floor_per_owner = 3    # 接回會佔掉別的 owner 保底名額時拒絕
 
 兩個都給 agent session 用（agent 啟動的 MCP server），呼叫者要是登記過的 session，每次都重新查。它們不是「會動作」的工具，不會每次問使用者，所以下面的規則是唯一的關卡。每次呼叫都算進每小時次數（被拒的也算）；只因為忙或滿而拒絕的不算。
 
-- `stop_child(session)`：停呼叫者的**直屬下級**（上級由人設定或確認過）、同一個 owner、不在 `never_stop`、閒置超過 `idle_min`、沒有未完成的派工、底下沒有還在跑的、沒有人接在上面、不是 Codex、profile 用量沒超過八成。會寫一筆紀錄（派工，`dispatch_result` 看得到），由另一個背景程序用一般的 stop 去停；停之前會再檢查一次所有規則，輸入框有字不會清掉。結束時通知呼叫者。
+- `stop_child(session)`：停呼叫者的**直屬下級**（上級由人設定或確認過）、同一個 owner、不在 `never_stop`、閒置超過 `idle_min`、沒有未完成的派工、底下沒有還在跑的、沒有人接在上面、不是 Codex。會寫一筆紀錄（派工，`dispatch_result` 看得到），由另一個背景程序用一般的 stop 去停；停之前會再檢查一次所有規則，輸入框有字不會清掉。結束時通知呼叫者。
 - `restore_child(session)`：接回呼叫者**自己用 `stop_child` 停的**下級，要停了之後沒人動過（人去啟動它就算動過）、profile 有額度、對話沒超過 `soft_ctx`、過了 `cooldown_min`、機器上還有位置。這個工具的數量上限一律當成擋住（不管 `[limits] count_mode`），不能越過；滿的時候回答會列出你現在可以停的下級。只接回，不送訊息。
 
 ## 0.37 其他變動
 
+以下不論 `[tree] enabled` 都生效：
+
+- agent 在 shell 裡執行 stop、retire、restore、restart、switch、move、forget、activate、`send --restore|--raw`、`dispatches resend` 會被拒絕（只有人在終端機能做）。
+- agent 用 `send restore` 接回超過 `soft_ctx` 的對話要帶 `context_k`（它看過的千 tokens 數）；超過 `hard_ctx` 只有人能接回。
+- `tools/list` 多了 `stop_child`、`restore_child`（總開關關著時它們會拒絕）。
 - 人重送 agent 的接回派工，若對話超過 `hard_ctx`，會被告知先 `sampan restore`。
 - 純畫面列的 `sampan rename` 只有人能做。
 - `send_batch` 同一個 session 帶兩個不同的 `context_k` 會被拒絕。

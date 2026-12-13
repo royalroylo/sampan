@@ -187,6 +187,7 @@ def run_stop(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, stop_
         return 2
     caller_id, target_id = d.from_id, d.to_id
     marked = False
+    keep_mark = False
     try:
         try:
             with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
@@ -203,7 +204,7 @@ def run_stop(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, stop_
                 if not empty_fn(cfg, run, st):
                     raise Stop(f"{st.name} 的輸入框有還沒送出的字（或判斷不出來），不停，免得清掉它")
                 cur.extra = {**cur.extra, STATE: "committed"}
-                mark = {"pid": os.getpid(), "start": procs.start_time(os.getpid(), run), "at": _iso(now), "op": "stop"}
+                mark = {"pid": os.getpid(), "start": procs.start_time(os.getpid(), run), "at": _iso(now_fn()), "op": "stop"}
                 tree.edit_runtime(cfg.state_dir, lambda rt: rt.target(target_id).__setitem__("stopping", mark), now=now)
                 marked = True
         except (OSError, dispatch.DispatchError, tree.TreeError) as e:
@@ -219,6 +220,7 @@ def run_stop(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, stop_
         if name not in stopped:
             reason = why.get(name) or "沒有停成"
             if name in timed:
+                keep_mark = True  # /exit may still be in the box: the mark runs out by itself, nothing is pasted meanwhile
                 reason += "；/exit 可能還在對方的輸入框裡，sampan 沒有再按鍵，請 sampan status 看看或請人處理"
             raise Stop(f"{name} {reason}")
         note = ""
@@ -247,12 +249,8 @@ def run_stop(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, stop_
         _log(cfg, f"tree stop_child #{target_id[:8]} 結果=拒絕：意外 {type(e).__name__}")
         return 2
     finally:
-        if marked:
+        if marked and not keep_mark:
             _unmark(cfg, target_id, now_fn)
-
-
-def now_fn():
-    return now_fn()
 
 
 def _unmark(cfg, target_id, now_fn):
@@ -353,7 +351,7 @@ def run_restore(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, mo
     start = monotonic()
     while True:
         cur = next((x for x in dispatch.load(cfg.state_dir, ids=[did]) if x.id == did), None)
-        if cur is not None and cur.state == "queued":
+        if cur is not None and cur.state == "queued" and not cur.extra.get("restore_phase"):
             why = recheck_restore(cfg, run, cur, now_fn())
             if why:
                 fail_wake(cfg, did, why, now_fn())

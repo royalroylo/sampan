@@ -33,6 +33,7 @@ command = ["/path/to/notify-script", "--to", "bob"]
 Keys for the tools (0.37), all optional:
 
 ```toml
+[tree]
 enabled = false        # the master switch; also needs the stamp that `sampan tree enable` writes
 never_stop = ["<id>"]  # ids that no agent may stop (the root, the parents, the general assistant); must not be empty to enable
 y10_checked = false    # you confirm the Y10 investigation was read; enable refuses without it
@@ -43,7 +44,7 @@ regrace_min = 30       # a child that was just reattached is not stopped for thi
 cooldown_min = 30      # a child that was just stopped is not reattached for this long
 root_rate = 12         # calls per hour of stop_child + restore_child by the root
 parent_rate = 6        # ... by any other parent
-floor_per_owner = 3    # a reattach is refused when it would take a place another owner is entitled to
+floor_per_owner = 3    # read but inactive in 0.37 (the reattach count check uses [limits] reserve_per_owner)
 ```
 
 `cross_owner_stop`, `owner_priority`, `rc_checked` and `codex_restore` are read but do nothing in 0.37 (an agent cannot stop or reattach a Codex session). A wrong value falls back to the default and `sampan doctor` says so.
@@ -56,11 +57,16 @@ floor_per_owner = 3    # a reattach is refused when it would take a place anothe
 
 Both are for an agent session (an MCP server started by an agent); the caller must be a registered session, looked up again at each call. They are not "acting" tools: they do not ask the user each time, so the rules below are the only gate. Every call counts against the hourly limit (a refused one too); a refusal that only says busy or full is not counted.
 
-- `stop_child(session)`: stops a **direct child** of the caller (parent set or confirmed by a person), same owner, not in `never_stop`, idle for `idle_min`, no unfinished dispatch to or from it, none of its own children still running, nobody attached, not a Codex session, its profile not above 80% usage. A record (a dispatch; `dispatch_result` shows it) is written and a separate background process does the stop with the ordinary stop; it re-checks every rule first and never wipes an input box that has text. The caller is notified at the end.
+- `stop_child(session)`: stops a **direct child** of the caller (parent set or confirmed by a person), same owner, not in `never_stop`, idle for `idle_min`, no unfinished dispatch to or from it, none of its own children still running, nobody attached, not a Codex session. A record (a dispatch; `dispatch_result` shows it) is written and a separate background process does the stop with the ordinary stop; it re-checks every rule first and never wipes an input box that has text. The caller is notified at the end.
 - `restore_child(session)`: reattaches a child the **caller itself stopped** with `stop_child`, if nothing touched it since (a person starting it counts as touching), its profile has quota, its conversation is not over `soft_ctx`, `cooldown_min` has passed, and the machine has room. For this tool the count limit always blocks whatever `[limits] count_mode` says, there is no override, and a full-machine answer lists the children you could stop. Only the reattach is done; no message is sent.
 
 ## Other changes in 0.37
 
+These apply whatever `[tree] enabled` says:
+
+- An agent's shell call of stop, retire, restore, restart, switch, move, forget, activate, `send --restore|--raw` or `dispatches resend` is refused (people at a terminal only).
+- An agent's `send restore` of a conversation over `soft_ctx` needs `context_k` (thousands of tokens it looked at); over `hard_ctx` only a person reattaches it.
+- `tools/list` now includes `stop_child` and `restore_child` (they refuse while the switch is off).
 - A person's resend of an agent's reattach dispatch that is over `hard_ctx` is told to `sampan restore` it first.
 - `sampan rename` on a plain screen row is for people only.
 - `send_batch` refuses the same session twice with different `context_k`.

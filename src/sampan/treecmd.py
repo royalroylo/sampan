@@ -373,7 +373,10 @@ def _owner(cfg, out, rows, args, ask, now, context):
             result.append(m)
             return
         e = t.ensure(row.id)
-        e.owner, e.set_at, e.set_by = owner, now(), "human"
+        e.owner = owner
+        e.set_at = now()
+        if not (e.parent and e.set_by.startswith("new_session:") and not e.confirmed_at):  # an unconfirmed parent stays unconfirmed
+            e.set_by = "human"
     return _finish(cfg, out, apply, result, head, tail, f"✔ {row.tmux} 的 owner 是 {owner}")
 
 

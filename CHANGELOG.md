@@ -7,16 +7,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.37.0] - 2026-12-13
 
-Upgrading: machines only; the hub, its database and the wire protocol do not change. **Restart the sessions** (a running session's MCP server is the old one). With `[tree] enabled` off (the default) behaviour and output are the same as 0.36.0. See [docs/en/tree.md](docs/en/tree.md).
+Upgrading: machines only; the hub, its database and the wire protocol do not change. **Restart the sessions** (a running session's MCP server is the old one). With `[tree] enabled` off (the default) no tree tool acts and nothing is written for it; two changes below (person-only shell commands, `context_k` for big reattaches) and the longer `tools/list` apply regardless. See [docs/en/tree.md](docs/en/tree.md).
 
 ### Added
 - A master switch: `[tree] enabled` plus an **enable stamp** written by `sampan tree enable` (checks `[mcp] confirm`, root/owner, `never_stop`, owners, notifications, `y10_checked`, stale sampan processes; asks you to confirm recorded parents). A new sampan version, or a change of root, mode, owner, `[mcp] confirm` or `never_stop`, invalidates the stamp. `sampan tree disable`, `sampan tree prune [--dry-run] [--runtime]`, and `sampan tree confirm`.
 - MCP tools `stop_child` and `restore_child` for an agent's own direct children, under rules (same owner, human-set or confirmed parent, `never_stop`, idle, no unfinished dispatches, no running grandchildren, nobody attached, quota under 80%, hourly rate per caller with refunds for busy/full refusals, cooldowns, `soft_ctx`/`hard_ctx`). They are not "acting" tools: they do not ask the user each time.
 - `stop_child` writes a dispatch-shaped record and a detached helper does the stop (re-checking the rules, refusing a non-empty input box). `restore_child` is an ordinary restore + wake dispatch through the existing reattach queue; the machine-count limit always blocks for it and has no override.
-- New `[tree]` keys now take effect: `enabled`, `never_stop`, `y10_checked`, `soft_ctx`, `hard_ctx`, `idle_min`, `regrace_min`, `cooldown_min`, `root_rate`, `parent_rate`, `floor_per_owner`. `cross_owner_stop`, `owner_priority`, `rc_checked`, `codex_restore` are still read and do nothing.
+- New `[tree]` keys now take effect: `enabled`, `never_stop`, `y10_checked`, `soft_ctx`, `hard_ctx`, `idle_min`, `regrace_min`, `cooldown_min`, `root_rate`, `parent_rate` (`floor_per_owner` is read and inactive). `cross_owner_stop`, `owner_priority`, `rc_checked`, `codex_restore` are still read and do nothing.
 - `doctor` reports the switch and the stamp.
 
 ### Changed
+- Regardless of the switch: an agent's shell call of stop, retire, restore, restart, switch, move, forget, activate, `send --restore|--raw` or `dispatches resend` is refused; an agent's `send restore` of a conversation over `soft_ctx` needs `context_k`, over `hard_ctx` it is refused; `tools/list` includes the two new tools.
 - A person's resend of an agent's reattach dispatch that is over `hard_ctx` says to run `sampan restore` first (it no longer asks for `context_k`). A plain-screen `rename` is for people only. An MCP `resend` with an unreadable registry no longer errors. Tool descriptions no longer hard-code 250k/400k; limits that are not whole thousands are not rounded down; `send_batch` refuses a duplicate `context_k` key for one session.
 
 ### Known limits

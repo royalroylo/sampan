@@ -4,8 +4,9 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
-from sampan import clock, tree, treegate
+from sampan import clock, tree, treegate, update
 from sampan.dispatch import Dispatch
 from sampan.registry import Row
 from sampan.status import State
@@ -35,6 +36,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        p = mock.patch.object(update, "current_version", lambda: "0.37.0")
+        p.start()
+        self.addCleanup(p.stop)
         self.make(self.EXTRA)
 
     def make(self, extra):

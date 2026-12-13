@@ -125,7 +125,7 @@ def stamp_problem(cfg, tr, installed_at=update.installed_at):
     if stamp.get("by") != "human":
         return "enable 戳記不是人寫的"
     version = update.base_version(str(stamp.get("version", "")))
-    if version is None or version < MIN_VERSION:
+    if version is None or version < MIN_VERSION or str(stamp.get("version", "")) != update.current_version():
         return f"enable 戳記是舊版寫的（{stamp.get('version') or '不明'}），要重新 sampan tree enable"
     for key, now in (("root", t.root), ("mode", t.mode), ("owner", t.owner)):
         if stamp.get(key) != now:
@@ -144,7 +144,9 @@ def stamp_problem(cfg, tr, installed_at=update.installed_at):
     if at is None:
         return "enable 戳記的時間讀不出來"
     installed = installed_at() if callable(installed_at) else installed_at
-    if installed is not None and installed > at.timestamp() + INSTALL_SLACK_S:
+    if installed is None:
+        return "查不出 sampan 的安裝時間，無法確認 enable 之後沒有升版"
+    if installed > at.timestamp() + INSTALL_SLACK_S:
         return "sampan 在 enable 之後升過版或重裝過，要重新 sampan tree enable"
     return ""
 

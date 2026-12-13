@@ -6,7 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
-from sampan import dispatch, send, tree, treegate, treeop
+from sampan import dispatch, send, tree, treegate, treeop, update
 from sampan.registry import write_rows
 from sampan.send import Caller
 from sampan.status import State
@@ -198,7 +198,7 @@ class HelperTest(GateBase):
     def test_a_timeout_says_the_exit_may_still_be_in_the_input_box(self):
         self.assertEqual(self.go(stop_fn=self.stop_fn(ok=False, why="90 秒內沒結束", timed=True)), 2)
         self.assertIn("輸入框裡", self.record().reason)
-        self.assertNotIn("stopping", self.runtime().targets.get(S2, {}))
+        self.assertIn("stopping", self.runtime().targets.get(S2, {}))  # left to run out, nothing is pasted meanwhile
 
     def test_an_unexpected_error_still_fails_the_record_and_clears_the_mark(self):
         def boom(*a, **k):
@@ -230,6 +230,9 @@ class ToolTest(mcp.Base, GateBase):
     def setUp(self):
         mcp.Base.setUp(self)
         self.tmp = Path(self._tmp.name)
+        pv = mock.patch.object(update, "current_version", lambda: "0.37.0")
+        pv.start()
+        self.addCleanup(pv.stop)
         self.make(SINGLE)
         write_rows(self.cfg.registry_path, rows(), "t", self.cfg.history_dir)
         self.caller = Caller("lead", "alice", "claude", "%1", id=S1)

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from sampan import actionlog, doctor, tree
+from sampan import actionlog, doctor, tree, update
 from sampan.registry import Row, write_rows
 from tests.fakes import FakeRunner
 from tests.helpers import TOML, local_tz, make_env
@@ -26,6 +26,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        pv = mock.patch.object(update, "current_version", lambda: "0.37.0")
+        pv.start()
+        self.addCleanup(pv.stop)
         self.make("\n[tree]\n")  # most tests are about a machine that wrote [tree]; the quiet ones say make("")
 
     def make(self, extra, rows=None):

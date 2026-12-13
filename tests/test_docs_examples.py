@@ -35,6 +35,10 @@ class DocsExamplesTest(unittest.TestCase):
                 with self.subTest(doc=name, block=i):
                     cfg = load(BASE + block)
                     self.assertTrue(cfg.tree.explicit)
+                    if "[limits.owners]" not in block:  # the 0.37 keys block: only [tree], and no value may be wrong
+                        self.assertEqual(cfg.tree.problems, ())
+                        self.assertEqual(cfg.tree.unknown, ())
+                        continue
                     self.assertEqual(dict(cfg.limits.owners), {"alice": ("work-a",), "bob": ("work-b",)})
                     self.assertEqual(cfg.notify["alice"].command, ("/path/to/notify-script", "--to", "alice"))
                     self.assertEqual(cfg.notify["alice"].problems, ())

@@ -330,7 +330,7 @@ class StampTest(Base):
     def test_an_install_after_the_stamp_breaks_it(self):
         self.assertIn("升過版", self.problem(installed_at=NOW.timestamp() + 60))
         self.assertEqual(self.problem(installed_at=NOW.timestamp() + 1), "")  # within the slack of whole seconds
-        self.assertEqual(self.problem(installed_at=None), "")
+        self.assertIn("安裝時間", self.problem(installed_at=None))
 
     def test_an_old_version_or_a_foreign_writer_is_no_stamp(self):
         def put(**kw):
@@ -498,3 +498,4 @@ class StaleProcessesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
