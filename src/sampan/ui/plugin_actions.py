@@ -154,6 +154,7 @@ def restart_offer(cfg, run, out, ask, changed, getkey, *, own_pane=None, on_prom
     the hint and returns the key.
     fns: restart_fn (default restart_profiles) and anything else it takes (stop_fn, restore_fn)."""
     restart_fn = fns.pop("restart_fn", restart_profiles)
+    person_check = fns.pop("person_check", None)  # --plain: refuses an agent (None: a terminal drives)
     out = actionlog.tee(cfg, "重開", out)
     counts = running_counts(rows_fn(cfg, run), changed)
     if not counts:
@@ -163,6 +164,8 @@ def restart_offer(cfg, run, out, ask, changed, getkey, *, own_pane=None, on_prom
     key = getkey(hint)  # getkey shows the hint as its prompt: printing it as well showed it twice
     actionlog.append(cfg, "重開", [f"{hint} → {'R' if key == 'R' else '稍後'}"])
     if key == "R":
+        if person_check is not None and person_check("restart"):
+            return 1
         return restart_fn(cfg, run, out, ask, list(counts), own_pane=own_pane, on_prompt=on_prompt, **fns)
     for p in counts:
         out(f"稍後要生效：sampan stop --profile {p} 後 sampan restore")

@@ -413,6 +413,19 @@ def _plain_action(ask, out, rows, current, tree=None):
     return ({"s": "stop", "m": "move", "e": "rename", "l": "alias", "r": "retired", "a": "active"}[c], picked)
 
 
+# the --plain loop (no picker) is also what `sampan` runs when stdin is not a terminal: an agent can drive it. These actions
+# move sessions and are a person's; rename, alias, dispatches, new… are not (spec 10, advice 11).
+PERSON_ACTIONS = frozenset({"stop", "stop!", "restart", "restart!", "restore", "retired", "active", "forget", "move",
+                            "switch", "switch_many"})
+
+
+def person_only_here(cfg, run, out, what, caller_fn=None):
+    """True (after saying why) when an agent runs this plain-text screen. Only for the places that have no picker; the
+    curses screen needs a terminal and never calls this."""
+    from .. import person
+    return person.refuse(cfg, run, out, f"sampan ui（{what}）", caller_fn)
+
+
 UPDATED = object()  # second value of act(): update succeeded, sampan must be restarted
 RESUME_HERE = object()  # second value of act() (RESUME_HERE, command): sampan shuts down and runs the reattach command in place in its own pane
 
@@ -559,6 +572,8 @@ def cmd_ui(cfg, run, out, ask=input, *, current_session=None, own_pane=None, pic
             out(f"{name}：讀不到 tmux，不知道它有沒有在跑，不接回也不接上；tmux 恢復後再試")
             return 1, None
         if r is not None and r.state is State.STOPPED:
+            if picker_fn is None and person_only_here(cfg, run, out, "restore"):
+                return 1, None
             opened = []
             # only one reattached: go straight in once sent; the user answers any startup menu (trust, update…) inside tmux
             turned_away = []
@@ -607,11 +622,16 @@ def cmd_ui(cfg, run, out, ask=input, *, current_session=None, own_pane=None, pic
     def _switch_many_rows(names, rows, kw):
         return _switch_batch(cfg, run, out, ask, names, own_pane, switch_fn, rows_fn, kw), None
 
+    def _person_check():
+        """What the --plain menus call before they restart or forget something: None where a picker (a terminal) drives."""
+        return (lambda what: person_only_here(cfg, run, out, what)) if picker_fn is None else None
+
     def _plugins(names, rows, kw):
         if plugins_fn is not None:
             return plugins_fn(ask=ask, own_pane=own_pane, on_prompt=kw.get("on_prompt")), None
         from .plugin_actions import plain_plugins  # lazy: plugin_actions imports this module
-        return plain_plugins(cfg, run, out, ask, own_pane=own_pane, on_prompt=kw.get("on_prompt")), None
+        return plain_plugins(cfg, run, out, ask, own_pane=own_pane, on_prompt=kw.get("on_prompt"),
+                             person_check=_person_check()), None
 
     def _profiles(names, rows, kw):
         try:
@@ -619,7 +639,7 @@ def cmd_ui(cfg, run, out, ask=input, *, current_session=None, own_pane=None, pic
                 rc = profiles_fn(ask=ask)
             else:
                 from .profile_actions import plain_profiles
-                rc = plain_profiles(cfg, run, out, ask, rows_fn=rows_fn)
+                rc = plain_profiles(cfg, run, out, ask, rows_fn=rows_fn, person_check=_person_check())
         finally:
             _reload()
         return rc, None
@@ -686,6 +706,8 @@ def cmd_ui(cfg, run, out, ask=input, *, current_session=None, own_pane=None, pic
 
     def act(action, names, rows, kw):
         """Returns (rc, session to attach to, or None). kw is {"on_prompt": …} for the subcommands that start an agent (may be empty)."""
+        if picker_fn is None and action in PERSON_ACTIONS and person_only_here(cfg, run, out, action):
+            return 1, None
         try:
             handler = handlers[action]
         except KeyError:

@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 from . import paths
+from . import person as person_check
 from .config import ConfigError, bare_config, load_config
 from .update import current_version as version  # the single implementation, shared with doctor and ui
 
@@ -959,6 +960,10 @@ def _dispatch(cfg, args):
     if cmd == "migrate":
         from .migrate import cmd_migrate
         return cmd_migrate(cfg, out, dry_run=args.dry_run, revert=args.revert)
+    # commands that stop, restart, reattach or move sessions are a person's: refused before anything runs (person.py)
+    person_cmd = person_check.needs_person(cmd, args, cfg.mcp_confirm)
+    if person_cmd is not None and person_check.refuse(cfg, run, out, person_cmd):
+        return 2
     if cmd != "doctor":
         # every command that reads or writes state sees the new formats; a failed migration stops it (files as they
         # were). Dispatches (0.17) stop only the commands that use them: save, status, ui… go on after a revert.

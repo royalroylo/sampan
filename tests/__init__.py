@@ -62,3 +62,14 @@ def _finish():
 
 
 atexit.register(_finish)
+
+
+def _quiet_caller_lookup():
+    """The tests run under an agent themselves: the command-level check of who runs a command (person.py) answers
+    "a person at a terminal" unless a test swaps it for the agent it wants to try."""
+    from sampan import person
+    from sampan.send import TERMINAL
+    person.lookup = lambda cfg, run: TERMINAL
+
+
+_quiet_caller_lookup()

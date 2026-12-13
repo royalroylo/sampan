@@ -117,10 +117,12 @@ def toggle_flow(cfg, run, out, ask, name):
     return None
 
 
-def forget_flow(cfg, run, out, ask, name):
+def forget_flow(cfg, run, out, ask, name, person_check=None):
     p = cfg.all_profiles.get(name)
     if p is not None and not p.disabled:
         out("❌ 只有停用的 profile 能 forget；先按 d 停用")
+        return None
+    if person_check is not None and person_check("profile forget"):
         return None
     profile_ops.cmd_profile_forget(cfg, run, out, lambda prompt: _ask(ask, prompt), name)
     return None
@@ -167,14 +169,15 @@ def add_flow(cfg, run, out, ask, interactive=None, *, login_outside=True):
     return name if rc == 0 else None
 
 
-def profile_action(cfg, run, out, ask, kind, name, *, interactive=None, login_outside=True, sampan_path=None):
+def profile_action(cfg, run, out, ask, kind, name, *, interactive=None, login_outside=True, sampan_path=None,
+                   person_check=None):
     """One action of the profile screen (curses and --plain). Returns the profile to move the cursor to, or None."""
     if kind == "rename":
         return rename_flow(cfg, run, out, ask, name)
     if kind == "toggle":
         return toggle_flow(cfg, run, out, ask, name)
     if kind == "forget":
-        return forget_flow(cfg, run, out, ask, name)
+        return forget_flow(cfg, run, out, ask, name, person_check)
     if kind == "statusline":
         return statusline_flow(cfg, out, ask, name, sampan_path)
     if kind == "add":
@@ -193,7 +196,7 @@ def _plain_line(pr, usage):
 
 
 def plain_profiles(cfg, run, out, ask, *, rows_fn=status_rows, usage_fn=None, now_fn=None, sampan_path=None,
-                   interactive=None):
+                   interactive=None, person_check=None):
     """The --plain profile menu: a number picks a profile (its card, then r/d/f/i), a adds, q returns. Returns 0."""
     from datetime import datetime, timezone
     now_fn = now_fn or (lambda: datetime.now(timezone.utc))
@@ -216,7 +219,8 @@ def plain_profiles(cfg, run, out, ask, *, rows_fn=status_rows, usage_fn=None, no
                 out("  " + "".join(text for text, _style in line))
             key = _ask(ask, ROW_MENU)
             if key in PLAIN_KEYS:
-                profile_action(cfg, run, out, ask, PLAIN_KEYS[key], pr.name, sampan_path=sampan_path)
+                profile_action(cfg, run, out, ask, PLAIN_KEYS[key], pr.name, sampan_path=sampan_path,
+                              person_check=person_check)
             elif key not in (None, "", "q"):
                 out(f"無效選擇：{key}")
         elif raw.isdigit():
