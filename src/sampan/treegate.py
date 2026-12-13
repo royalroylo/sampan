@@ -18,11 +18,11 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from . import clock, ctxcheck, lights, send, tree, update, usage
+from .claude_state import find_transcript
+from .codex_state import find_rollout
 from .status import State
 from .tmux import Tmux
 from .tree import TreeError, effective_children, effective_owner, effective_parent, same_owner
-from .claude_state import find_transcript
-from .codex_state import find_rollout
 
 OPS = ("tree_op", "wake")  # extra keys of sampan's own records (a stop or a wake-up): never somebody's pending work
 
@@ -268,7 +268,8 @@ class World:
 def build_world(cfg, run, now, *, status_fn=None, items=None):
     """Read the machine for the rules. Raises on what cannot be read (the tool then refuses): registry, tree.json, the
     dispatches. A runtime file that cannot be read raises TreeError too (the rate limit would be blind)."""
-    from . import dispatch, status as status_mod
+    from . import dispatch
+    from . import status as status_mod
     from .registry import load_rows
     rows = load_rows(cfg.registry_path, codex_profile=cfg.codex.profile)
     tr = tree.load(cfg.state_dir)

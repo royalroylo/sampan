@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sampan import clock, dispatch, tree, treegate
+from sampan import clock, tree, treegate
 from sampan.dispatch import Dispatch
 from sampan.registry import Row
 from sampan.status import State

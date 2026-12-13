@@ -1,21 +1,20 @@
 """stop_child: the record, the helper that does the stop, the MCP tool (0.37 stage 7)."""
-import json
 import os
-import tempfile
 import unittest
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
-from sampan import clock, dispatch, send, tree, treegate, treeop
-from sampan.registry import Row, write_rows
+from sampan import dispatch, send, tree, treegate, treeop
+from sampan.registry import write_rows
 from sampan.send import Caller
 from sampan.status import State
 from tests import test_mcp_server as mcp
 from tests.fakes import FakeRunner, cp
-from tests.helpers import TOML, make_env, status_row
-from tests.test_treegate import LONG_AGO, NOW, S1, S2, S3, S4, SINGLE, Base as GateBase, rows
+from tests.helpers import status_row
+from tests.test_treegate import NOW, S1, S2, S3, S4, SINGLE, rows
+from tests.test_treegate import Base as GateBase
 
 
 class RecordTest(GateBase):
@@ -356,8 +355,7 @@ class RestoreRecordTest(GateBase):
             treeop.create_restore(self.cfg, self.lead, self.w1, NOW)
 
     def test_a_wake_is_not_inbox_mail_and_not_part_of_a_line(self):
-        d = treeop.create_restore(self.cfg, self.lead, self.w1, NOW)
-        from sampan import inbox
+        treeop.create_restore(self.cfg, self.lead, self.w1, NOW)
         items = dispatch.load(self.cfg.state_dir)
         self.assertEqual(send._next_group(items, items[0], replace(self.w1_row(), agent="claude")), [])
 

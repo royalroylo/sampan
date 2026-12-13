@@ -1,4 +1,3 @@
-from datetime import timezone
 """The dispatch-shaped record of a tree tool's action (stop_child, restore_child) and the helper that does the stop.
 
 A stop takes longer than a tool call may, and the parent that asked can end before it is over. So stop_child writes a
@@ -15,6 +14,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from datetime import timezone
 
 from . import actionlog, clock, dispatch, procs, tree
 from .screens import claude_input_state

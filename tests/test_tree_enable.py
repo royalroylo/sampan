@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from sampan import actionlog, clock, notify, tree, treecmd, treegate, update
+from sampan import actionlog, notify, tree, treecmd, treegate, update
 from sampan.registry import Row, write_rows
 from sampan.send import TERMINAL, Caller, CallerUnsure
 from tests.fakes import FakeRunner, cp, pane_line, ps_line
