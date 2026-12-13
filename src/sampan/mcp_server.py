@@ -1165,11 +1165,12 @@ class Server:
 
     def tool_stop_child(self, args):
         ref = _arg_str(args, "session")
-        caller, target, _charge, w = self._tree_gate("stop", ref, treegate.gate_stop)
+        caller, target, charge, w = self._tree_gate("stop", ref, treegate.gate_stop)
         row = w.by_id[caller.id]
         try:
             d = treeop.create(self.cfg, row, target, "stop", self.now_fn())
         except treeop.Conflict as e:
+            treegate.refund_call(self.cfg, caller.id, charge.charged, self.now_fn())  # lost a race: not counted
             raise ToolError(str(e)) from e
         except (dispatch.DispatchError, OSError) as e:
             raise ToolError(f"記不了這次停止：{e}") from e

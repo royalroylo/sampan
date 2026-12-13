@@ -411,7 +411,7 @@ def _tree_switch(cfg, tr, t, by_id):
         pending = sum(1 for i, e in tr.entries.items() if e.parent and not e.confirmed_at and i in by_id)
         text = f"總開關已開：戳記 {stamp.get('at', '?')}（版本 {stamp.get('version', '?')}）"
         if pending:
-            return [Check("info", text + f"；{pending} 個 new_session 記下的上級還沒確認（不生效）", "sampan tree confirm <session>")]
+            return [Check("info", text + f"；{pending} 個上級還沒確認（不生效）", "sampan tree confirm <session>")]
         return [Check("info", text)]
     if stamp is not None and not problem:
         return [Check("info", "有 enable 戳記但 [tree] enabled 不是 true：總開關沒開", "要用就把 config.toml 的 [tree] enabled 改成 true")]

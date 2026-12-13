@@ -257,6 +257,16 @@ class ConfirmTest(CmdBase):
         self.assertEqual(self.cmd("confirm", "s1"), 0)
         self.assertIn("已經確認過", self.text())
 
+    def test_tree_parent_with_the_same_parent_confirms_an_unconfirmed_one(self):
+        def fn(t):
+            e = t.ensure(S1)
+            e.parent, e.set_by, e.set_at = S2, "human", "2026-12-01T00:00:00+00:00"
+        tree.edit(self.state, fn)
+        self.assertEqual(self.cmd("parent", "s1", "s2"), 0, self.text())
+        self.assertEqual(tree.effective_parent(self.tree(), S1), S2)
+        self.assertEqual(self.cmd("parent", "s1", "s2"), 0)
+        self.assertIn("本來就是", self.text())
+
     def test_a_0_36_human_parent_without_confirmation_can_be_confirmed(self):
         def fn(t):
             e = t.ensure(S1)

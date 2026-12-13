@@ -269,11 +269,13 @@ class _Heartbeat:
     """Renews the `at` of this process's own stopping mark every BEAT_S while a stop runs, so tree.STOPPING_S never runs out
     in the middle of it (a slow save). Stops when the stop ends; a mark that is not this process's is never touched."""
     BEAT_S = 30
+    MAX_S = 600  # a stop that has not ended by now is stuck: the mark is left to run out
 
     def __init__(self, cfg, target_id, now_fn, every=None):
         import threading
         self.cfg, self.target_id, self.now_fn = cfg, target_id, now_fn
         self.every = self.BEAT_S if every is None else every
+        self._began = time.monotonic()
         self._done = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -299,6 +301,8 @@ class _Heartbeat:
 
     def _run(self):
         while not self._done.wait(self.every):
+            if time.monotonic() - self._began > self.MAX_S:
+                return
             self.beat()
 
 

@@ -99,7 +99,7 @@ def parent_verdict(cfg, rows, tr, child_id, parent_id):
         if oc == op or not oc or not op:
             return REFUSE, f"{child.tmux} 或 {parent.tmux} 沒有 owner，這個模式下空的 owner 不算同一人；{SET_OWNER_HINT}"
         return REFUSE, f"不同 owner 之間要身分驗證，這版不開放（{child.tmux} 是 {oc}，{parent.tmux} 是 {op}）"
-    if tr.get(child_id).parent == parent_id:
+    if tr.get(child_id).parent == parent_id and tr.get(child_id).confirmed_at:
         return NOOP, f"{child.tmux} 的上級本來就是 {parent.tmux}"
     return OK, None
 

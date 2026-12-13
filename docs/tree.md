@@ -51,7 +51,7 @@ floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 
 
 ## 總開關
 
-`sampan tree enable`（人在終端機執行）會檢查：`[mcp] confirm` 是 true；root／owner 和 `never_stop` 有設且存在；每個 session 都有 owner（multi）；各 owner 的通知 7 天內 `notify test` 過；`y10_checked` 是 true；沒有比安裝時間更舊的 sampan 行程（升版後要重開 session）。它會請你逐一確認 session 開新 session 時記下的上級（沒確認的不給任何權限），然後在 `tree.json` 寫一個**開啟蓋章**，綁定版本、root、mode、owner、`[mcp] confirm` 和 `never_stop`。要 `[tree] enabled = true` **而且**蓋章有效，工具才會動；上面任何一項改了（包括 sampan 升版）蓋章就失效，工具拒絕，直到重新 `tree enable`。`sampan tree disable` 清掉蓋章。`sampan tree prune [--dry-run] [--runtime]` 清掉已不存在的 session 的紀錄（`--runtime` 連停止標記和事件也清）。
+`sampan tree enable`（人在終端機執行）會檢查：`[mcp] confirm` 是 true；root／owner 和 `never_stop` 有設且存在；每個 session 都有 owner（multi）；各 owner 的通知 7 天內 `notify test` 過；`y10_checked` 是 true；沒有比安裝時間更舊的 sampan 行程（升版後要重開 session）。它會請你逐一確認所有還沒確認的上級：session 開新 session 時記下的、以及 0.36 留下或以前手動設的（沒確認的不給任何權限；從 0.36 升上來，既有的上級要在這裡確認一次；也可以隨時用 `sampan tree confirm <session>` 或 `sampan tree parent <session> <上級>` 確認一個），然後在 `tree.json` 寫一個**開啟蓋章**，綁定版本、root、mode、owner、`[mcp] confirm`、`y10_checked` 和 `never_stop`。要 `[tree] enabled = true` **而且**蓋章有效，工具才會動；上面任何一項改了（包括 sampan 升版）蓋章就失效，工具拒絕，直到重新 `tree enable`。`sampan tree disable` 清掉蓋章。`sampan tree prune [--dry-run] [--runtime]` 清掉已不存在的 session 的紀錄（`--runtime` 連停止標記和事件也清）。
 
 ## y10_checked 要你確認什麼
 
@@ -152,4 +152,4 @@ floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 
 10. 背景 helper 中途死掉時，紀錄會失敗並寫「結果不明」；再試之前先看一下那個 session。
 11. 已在跑的 session 的 MCP server 只在啟動時讀 `config.toml`：改了 `[tree]` 之後，請跑 `sampan tree disable`（立刻生效）並重開 session。
 12. 空輸入框檢查到 `stop_child` 送出 `/exit` 之間的瞬間，如果有人在那個下級的輸入框打字，那段字會被清掉。
-13. 「剛接回」的保護（`regrace_min`）從呼叫 `restore_child` 的時候開始算，不是看到接回完成的時候。
+13. 「剛接回」的保護（`regrace_min`）從呼叫 `restore_child` 時算起；背景 helper 完成接回時會再從完成時算一次。
