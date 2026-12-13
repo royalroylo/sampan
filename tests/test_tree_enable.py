@@ -1,4 +1,4 @@
-"""sampan tree enable | disable | prune, the enable stamp and the version check (0.37 stage 5)."""
+"""sampan tree enable | disable | prune, the enable stamp and the version check (0.37)."""
 import json
 import tempfile
 import unittest
@@ -199,10 +199,10 @@ class RefusedTest(Base):
         self.refused("notify.json")
 
     def test_a_stale_process_names_where_and_what_to_restart(self):
-        procs = [{"pid": 11, "command": "mcp serve", "where": "alpha-pm"}, {"pid": 12, "command": "ui", "where": ""},
+        procs = [{"pid": 11, "command": "mcp serve", "where": "alpha-a"}, {"pid": 12, "command": "ui", "where": ""},
                  {"pid": 13, "command": "mcp serve", "where": "codex"}]
         self.assertEqual(self.enable(ps=lambda run, installed_at=None: procs), 2)
-        self.assertIn("alpha-pm", self.text())
+        self.assertIn("alpha-a", self.text())
         self.assertIn("不在 tmux（pid 12）", self.text())
         self.assertIn("重開 Codex daemon", self.text())
 
@@ -506,7 +506,7 @@ class StaleProcessesTest(unittest.TestCase):
         ])
         r = FakeRunner(strict=True).on(["ps", "-A"], cp(out=procs + "\n"))
         r.on(["ps", "-o", "lstart="], lambda a: cp(out=starts.get(int(a[-1]), "")))
-        r.on(["tmux", "-u", "list-panes"], cp(out=pane_line("alpha-pm", "%1", 200, "claude", "/w") + "\n"
+        r.on(["tmux", "-u", "list-panes"], cp(out=pane_line("alpha-a", "%1", 200, "claude", "/w") + "\n"
                                                   + pane_line("beta-dev", "%2", 300, "claude", "/w") + "\n"))
         return r
 
@@ -514,7 +514,7 @@ class StaleProcessesTest(unittest.TestCase):
         starts = {202: self.OLD, 302: self.NEW, 401: self.OLD, 500: self.OLD, 602: self.OLD}
         got = update.stale_sampan_processes(self.runner(starts), installed_at=self.INSTALLED_AT, me=701)
         self.assertEqual(sorted((p["pid"], p["command"], p["where"]) for p in got),
-                         [(202, "mcp serve", "alpha-pm"), (401, "mcp serve", "codex"), (500, "ui", ""), (602, "tree-op run", "")])
+                         [(202, "mcp serve", "alpha-a"), (401, "mcp serve", "codex"), (500, "ui", ""), (602, "tree-op run", "")])
 
     def test_a_start_time_that_cannot_be_read_counts_as_old(self):
         got = update.stale_sampan_processes(self.runner({}), installed_at=self.INSTALLED_AT, me=701)

@@ -1,4 +1,4 @@
-"""The rules of stop_child / restore_child as functions of a World, the rate limit and the cooldowns (0.37 stage 6)."""
+"""The rules of stop_child / restore_child as functions of a World, the rate limit and the cooldowns (0.37)."""
 import tempfile
 import unittest
 from dataclasses import replace

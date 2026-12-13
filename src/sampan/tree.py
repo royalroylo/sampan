@@ -490,7 +490,7 @@ def stopping_of(rt, target_id, now):
 def is_stopping(state_dir, target_id, now):
     """Whether a stop of this session is in progress, for the places that would press a key in its pane. A missing file
     is answered by a stat alone (nothing is parsed, [tree] enabled is not asked: a mark written before the switch was
-    turned off still counts); a file that cannot be read counts as none (spec 3.1)."""
+    turned off still counts); a file that cannot be read counts as none."""
     if not runtime_exists(state_dir):
         return False
     rt, _err = read_runtime(state_dir)

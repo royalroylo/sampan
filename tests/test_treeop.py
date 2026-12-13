@@ -1,5 +1,6 @@
-"""stop_child: the record, the helper that does the stop, the MCP tool (0.37 stage 7)."""
+"""stop_child: the record, the helper that does the stop, the MCP tool (0.37)."""
 import os
+import tempfile
 import unittest
 from dataclasses import replace
 from datetime import timedelta
@@ -140,7 +141,7 @@ class HelperTest(GateBase):
         self.assertEqual(self.stops[0][0], ["w1"])
         self.assertTrue(self.stops[0][2])  # the mark was on while the stop ran
 
-    def test_the_calls_own_record_does_not_block_its_own_rule_7(self):
+    def test_the_calls_own_record_does_not_block_its_own_stop(self):
         self.assertEqual(self.go(world_fn=lambda cfg, run, now, items=None: self.world(items=items)), 0)
 
     def test_a_rule_that_stopped_holding_refuses_and_sends_nothing(self):
@@ -473,3 +474,145 @@ class HeartbeatTest(GateBase):
         t.sleep(0.3)
         hb.stop()
         self.assertNotEqual(tree.load_runtime(self.cfg.state_dir).targets[S2]["stopping"]["at"], mine["at"])
+
+
+class RunRestoreTest(GateBase):
+    def setUp(self):
+        super().setUp()
+        write_rows(self.cfg.registry_path, rows(), "t", self.cfg.history_dir)
+        self.d = treeop.create_restore(self.cfg, rows()[0], rows()[1], NOW)
+        self.msgs = []
+
+    def runner(self):
+        return FakeRunner(strict=True).on(["ps", "-o", "lstart="], cp(out="Sun Dec 13 12:00:00 2026\n"))
+
+    def go(self, did=None, now=NOW, ticks=None, **kw):
+        clock_ = iter(ticks) if ticks is not None else None
+        return treeop.run_restore(self.cfg, self.runner(), did or self.d.id, self.msgs.append, now_fn=lambda: now,
+                                  sleep=lambda s: None, monotonic=(lambda: next(clock_)) if clock_ else (lambda: 0.0), **kw)
+
+    def record(self):
+        return dispatch.load(self.cfg.state_dir)[0]
+
+    def advancing(self, final="done"):
+        def advance(cfg, run, did, **kw):
+            with dispatch.transaction(cfg.state_dir) as items:
+                x = next(i for i in items if i.id == did)
+                if final:
+                    x.state, x.reply = final, "已接回"
+                return replace(x)
+        return mock.patch.object(send, "advance", advance)
+
+    def test_not_a_wake_record_or_too_old_is_not_run(self):
+        self.assertEqual(self.go("zzzz"), 2)
+        self.assertEqual(self.go(now=NOW + timedelta(seconds=treeop.START_S + 5)), 2)
+        self.assertIn("太舊", "\n".join(self.msgs))
+
+    def test_a_rule_that_stopped_holding_fails_the_record_before_anything_is_advanced(self):
+        with mock.patch.object(treeop, "recheck_restore", lambda cfg, run, d, now: "不是你停的"), self.advancing():
+            self.assertEqual(self.go(), 2)
+        self.assertEqual((self.record().state, self.record().reason), ("failed", "不是你停的"))
+
+    def test_a_finished_reattach_returns_0_and_records_the_regrace_event(self):
+        with mock.patch.object(treeop, "recheck_restore", lambda cfg, run, d, now: ""), self.advancing("done"):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(len(tree.load_runtime(self.cfg.state_dir).events_of("target", S2, "restore")), 1)
+
+    def test_a_reattach_that_failed_returns_2_without_an_event(self):
+        with mock.patch.object(treeop, "recheck_restore", lambda cfg, run, d, now: ""), self.advancing("failed"):
+            self.assertEqual(self.go(), 2)
+        self.assertEqual(tree.load_runtime(self.cfg.state_dir).events_of("target", S2, "restore"), [])
+
+    def test_the_helper_gives_up_after_its_time_and_leaves_the_record_to_the_watchers(self):
+        with mock.patch.object(treeop, "recheck_restore", lambda cfg, run, d, now: ""), self.advancing(None):
+            self.assertEqual(self.go(ticks=[0.0, 1.0, treeop.RESTORE_HELPER_S + 1]), 2)
+        self.assertEqual(self.record().state, "queued")
+        self.assertIn("watcher", "\n".join(self.msgs))
+
+    def test_no_recheck_once_a_launch_is_under_way(self):
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            items[0].extra = {**items[0].extra, "restore_phase": "starting"}
+        calls = []
+        with mock.patch.object(treeop, "recheck_restore", lambda *a: calls.append(1) or "x"), self.advancing("done"):
+            self.assertEqual(self.go(), 0)
+        self.assertEqual(calls, [])
+
+
+class RestoreWorkTreeBranchTest(GateBase):
+    def setUp(self):
+        super().setUp()
+        write_rows(self.cfg.registry_path, rows(), "t", self.cfg.history_dir)
+        self.d = treeop.create_restore(self.cfg, rows()[0], rows()[1], NOW)
+        self.job = ("launch", "w1", S2, [self.d.id], "", (self.d.id,))
+
+    def work(self):
+        return send._restore_work(self.cfg, FakeRunner(strict=True), self.job, sleep=lambda s: None, snapshot_fn=None,
+                                  status_fn=lambda c, r, snapshot_fn=None: [], now=NOW)
+
+    def record(self):
+        return dispatch.load(self.cfg.state_dir)[0]
+
+    def test_the_rules_are_checked_again_right_before_the_launch(self):
+        started = []
+        with mock.patch.object(treeop, "recheck_restore", lambda cfg, run, d, now: "不是你停的"), \
+                mock.patch("sampan.restore.start_one", lambda *a, **k: started.append(1) or ""):
+            self.work()
+        self.assertEqual(started, [])
+        self.assertEqual((self.record().state, self.record().reason), ("failed", "不是你停的"))
+
+    def test_no_room_at_the_last_check_fails_the_tree_record_and_never_queues(self):
+        gate = mock.Mock(passed=False, outcome=mock.Mock(verdict=mock.Mock(reason="執行中 5／上限 5")))
+        seen = {}
+        def launch_gate(cfg, run, name, target_id, profile, block=False):
+            seen["block"] = block
+            return gate
+        with mock.patch.object(treeop, "recheck_restore", lambda cfg, run, d, now: ""), mock.patch.object(send, "_launch_gate", launch_gate), \
+                mock.patch("sampan.restore.start_one", lambda *a, **k: self.fail("must not start")):
+            self.work()
+        self.assertTrue(seen["block"])
+        self.assertEqual(self.record().state, "failed")
+        self.assertIn("全機已滿", self.record().reason)
+        self.assertEqual(self.record().extra.get("restore_phase", ""), "")
+
+    def test_a_plain_reattach_in_the_same_group_still_goes_back_to_waiting(self):
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            did = dispatch.new_id(items.ids)
+            dispatch.write_outbox(self.cfg.state_dir, did, "hi")
+            items.append(dispatch.Dispatch(did, "p", "", "claude", "w1", "claude", "", "hi", "queued", "2026-12-13T00:00:00", to_id=S2,
+                                           from_kind="session", extra={"restore": True}))
+        self.job = ("launch", "w1", S2, [self.d.id, did], "", (self.d.id,))
+        gate = mock.Mock(passed=False, outcome=mock.Mock(verdict=mock.Mock(reason="滿")))
+        with mock.patch.object(treeop, "recheck_restore", lambda cfg, run, d, now: ""), mock.patch.object(send, "_launch_gate", lambda *a, **k: gate):
+            self.work()
+        got = {x.id: x for x in dispatch.load(self.cfg.state_dir)}
+        self.assertEqual((got[self.d.id].state, got[did].state), ("failed", "queued"))
+
+
+class BlockModeGateTest(unittest.TestCase):
+    def cfg(self):
+        return mock.Mock(state_dir=Path(tempfile.mkdtemp()))
+
+    def test_a_refusal_in_block_mode_is_final_and_asks_nobody(self):
+        from sampan import limits
+        refusal = mock.Mock(ok=False, override=False, verdict=mock.Mock(kind="refuse", reason="滿"), lines=lambda name: ["滿"])
+        asked, calls = [], []
+
+        def check(*a, **k):
+            calls.append(k)
+            return refusal
+        out = []
+        ok = limits._gate(self.cfg(), None, out.append, name="w1", profile="p", block=True, ask=lambda q: asked.append(q) or True,
+                          over_limit=True, check_fn=check)
+        self.assertFalse(ok)
+        self.assertEqual(asked, [])
+        self.assertTrue(calls[0]["block"])
+        self.assertFalse(calls[0]["over_limit"])
+
+    def test_an_unreadable_state_in_block_mode_refuses_but_not_otherwise(self):
+        from sampan import limits
+
+        def boom(*a, **k):
+            raise OSError("x")
+        with mock.patch.object(limits.actionlog, "append", lambda *a, **k: None):
+            self.assertFalse(limits._gate(self.cfg(), None, lambda s: None, name="w1", profile="p", block=True, check_fn=boom))
+            self.assertTrue(limits._gate(self.cfg(), None, lambda s: None, name="w1", profile="p", check_fn=boom))

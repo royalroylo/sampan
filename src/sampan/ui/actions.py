@@ -414,7 +414,7 @@ def _plain_action(ask, out, rows, current, tree=None):
 
 
 # the --plain loop (no picker) is also what `sampan` runs when stdin is not a terminal: an agent can drive it. These actions
-# move sessions and are a person's (rename too: the command is a person's); alias, dispatches, new… are not (spec 10, advice 11).
+# move sessions and are a person's (rename too: the command is a person's); alias, dispatches, new… are not.
 PERSON_ACTIONS = frozenset({"stop", "stop!", "restart", "restart!", "restore", "retired", "active", "forget", "move",
                             "switch", "switch_many", "rename"})
 

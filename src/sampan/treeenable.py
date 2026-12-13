@@ -1,4 +1,4 @@
-"""`sampan tree enable`: what has to be true before the tree tools may act (0.37, spec 3.8 and 10.7).
+"""`sampan tree enable`: what has to be true before the tree tools may act (0.37).
 
 run_checks() judges; it changes nothing and asks nobody. A hard failure refuses the enable. Two things need the person
 instead: parent chains that do not reach the root (the person may skip them) and parents a session recorded when it opened

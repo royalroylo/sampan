@@ -1,4 +1,4 @@
-"""0.37 stage 4: while a stop of a session is in progress (the `stopping` mark in tree-runtime.json) no key is pressed
+"""0.37: while a stop of a session is in progress (the `stopping` mark in tree-runtime.json) no key is pressed
 into its pane by a delivery, a ring, a completion notice or `sampan rc`; the marks are forgotten when something else
 stops or starts the session; a stop record stays valid only while the conversation has not moved."""
 import ast

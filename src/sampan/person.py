@@ -9,7 +9,7 @@ Internal functions (session_run.*, restore.*, profile_ops.*) never look at this:
 tools call them, and a check there would refuse the person's own screen.
 
 A guard against accidents, not a security boundary: an agent that starts a command in a tmux pane of its own has a
-terminal and no agent above it (spec 8).
+terminal and no agent above it.
 """
 import os
 

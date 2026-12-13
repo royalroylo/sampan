@@ -562,7 +562,7 @@ def _over_limit(cfg, run, args, out):
     are ttys, as for the screen's y) and not an agent's shell call, so a command an agent detached (nohup, in the
     background) is refused too. Looks at who runs the command, not at [mcp] confirm. A guard against accidents, not a
     security boundary: a command an agent starts in a tmux pane of its own (`tmux run-shell`, a new window) has a
-    terminal and no agent above it, and goes through (spec 8)."""
+    terminal and no agent above it, and goes through."""
     if not getattr(args, "over_limit", False):
         return False
     if not _can_override(cfg, run):

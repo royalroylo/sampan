@@ -1,4 +1,4 @@
-"""0.37 stage 3 and 4 data layer: tree-runtime.json, the effective parent, `tree confirm`, the stopping mark."""
+"""0.37 data layer: tree-runtime.json, the effective parent, `tree confirm`, the stopping mark."""
 import json
 import os
 import stat

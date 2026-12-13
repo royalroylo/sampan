@@ -6,8 +6,8 @@ This module grows with the tools; it starts with the things the stopping marks a
   gate_common / gate_stop / gate_restore   the rules of stop_child and restore_child, as pure functions of a World
   switch_on         whether the tools may act at all: [tree] enabled AND a valid enable stamp (`sampan tree enable`)
 
-  pending_for       the unfinished dispatches that involve a session (rule 7: a session with any is not stopped)
-  stop_record_valid whether a `stopped_by` record still describes the session (rule 17: an agent may only reattach what an
+  pending_for       the unfinished dispatches that involve a session (a session with any is not stopped)
+  stop_record_valid whether a `stopped_by` record still describes the session (an agent may only reattach what an
                     agent stopped, and only if nothing has started it again since)
 
 Pure functions of what they are given where they can be; the conversation file is the one thing read from disk.
@@ -289,7 +289,7 @@ def build_world(cfg, run, now, *, status_fn=None, items=None):
 # ---- the rules --------------------------------------------------------------------------------------------------------------------------------
 
 def gate_common(w, caller_id, target_id):
-    """Rules 1-5 and the switch: the tool may act, the caller is a registered session of this machine, the target is its
+    """The switch and the common rules: the tool may act, the caller is a registered session of this machine, the target is its
     effective direct child of the same owner, and it is not on never_stop. (0.37: no root privilege, nothing across owners.)"""
     on, why = switch_on(w.cfg, w.tree)
     if not on:
@@ -325,7 +325,7 @@ def _stopped_within(w, target_id, kind, minutes):
 
 
 def gate_stop(w, caller_id, target_id, ignore=()):
-    """Rules 6-12 (and the regrace): only an idle, unwatched session with nothing pending and nothing running under it.
+    """The rules of a stop (and the regrace): only an idle, unwatched session with nothing pending and nothing running under it.
     ignore: dispatch ids that are not somebody else's work (the call's own record)."""
     target, cfg = w.by_id[target_id], w.cfg
     st = w.status.get(target_id)
@@ -374,7 +374,7 @@ def gate_stop(w, caller_id, target_id, ignore=()):
 
 
 def usage_hot(cfg, row, now):
-    """The usage windows of the target's profile that are at 80% or more (rule 13): [] when fine or unknown."""
+    """The usage windows of the target's profile that are at 80% or more: [] when fine or unknown."""
     p = cfg.all_profiles.get(row.profile)
     if row.agent == "codex":
         u = usage.codex_profile_usage(cfg, p) if p is not None else None
@@ -384,7 +384,7 @@ def usage_hot(cfg, row, now):
 
 
 def gate_restore(w, caller_id, target_id, *, tokens_fn=ctxcheck.context_tokens, hot_fn=usage_hot):
-    """Rules 13-17 and the cooldown: reattach only what this caller stopped itself and nobody started again, while the
+    """The rules of a reattach and the cooldown: reattach only what this caller stopped itself and nobody started again, while the
     profile has quota and the conversation is small. The full-machine rule is the limits check the tool makes."""
     target, cfg = w.by_id[target_id], w.cfg
     st = w.status.get(target_id)
