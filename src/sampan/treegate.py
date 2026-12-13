@@ -338,6 +338,11 @@ def gate_stop(w, caller_id, target_id, ignore=()):
     from .session_run import in_worktree
     if in_worktree(target.agent, target.cwd):
         return deny(f"{target.tmux} 是 worktree session，停的時候會問要不要刪 worktree，不由 agent 停")
+    if tree.stopping_of(w.rt, target_id, w.now) is not None:
+        return deny(f"{target.tmux} 正在被停止，等它結束", TRANSIENT)
+    busy_op = next((d for d in w.items if is_op(d) and d.id not in ignore and d.to_id == target_id and d.state in ("queued", "sent")), None)
+    if busy_op is not None:
+        return deny(f"{target.tmux} 已經有一個 stop_child／restore_child 在進行（派工 {busy_op.id}），等它結束", TRANSIENT)
     pending = pending_for(w.items, target_id, ignore)
     if pending:
         return deny(f"{target.tmux} 還有未完成的派工（{'、'.join(d.id for d in pending[:3])}），不停")

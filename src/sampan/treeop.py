@@ -36,6 +36,10 @@ def _iso(now):
     return now.isoformat(timespec="seconds")
 
 
+class Conflict(Exception):
+    """A second stop or reattach of a session that already has one open."""
+
+
 def _text(kind, target):
     return f"{'停止' if kind == 'stop' else '接回'} {target.tmux}"
 
@@ -43,6 +47,9 @@ def _text(kind, target):
 def create(cfg, caller, target, kind, now):
     """Record the op (state sent, nothing queued for delivery). `caller` is the registry Row of the parent. A copy of it."""
     with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
+        open_ = next((x for x in items if x.to_id == target.id and x.state in ("queued", "sent") and is_tree_op(x)), None)
+        if open_ is not None:  # checked in the transaction that writes: two calls at once cannot both pass
+            raise Conflict(f"{target.tmux} 已經有一個停止在進行（派工 {open_.id}），等它結束")
         did = dispatch.new_id(items.ids)
         text = _text(kind, target)
         dispatch.write_outbox(cfg.state_dir, did, text)
@@ -257,7 +264,8 @@ def _unmark(cfg, target_id, now_fn):
     """Drop `stopping` (only that: a stopped_by written a moment ago stays)."""
     def fn(rt):
         holder = rt.targets.get(target_id)
-        if holder:
+        mark = holder.get("stopping") if holder else None
+        if isinstance(mark, dict) and mark.get("pid") == os.getpid():  # only the one this process wrote
             holder.pop("stopping", None)
     try:
         tree.edit_runtime(cfg.state_dir, fn, now=now_fn())
@@ -271,10 +279,6 @@ def _unmark(cfg, target_id, now_fn):
 # along (the parent may end first), for at most RESTORE_HELPER_S, and leaves the record to the watchers after that.
 
 RESTORE_HELPER_S = 300
-
-
-class Conflict(Exception):
-    pass
 
 
 def create_restore(cfg, caller, target, now):

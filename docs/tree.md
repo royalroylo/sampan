@@ -148,4 +148,4 @@ floor_per_owner = 3    # 這版會讀但沒有作用（接回的數量檢查用 
 10. 背景 helper 中途死掉時，紀錄會失敗並寫「結果不明」；再試之前先看一下那個 session。
 11. 已在跑的 session 的 MCP server 只在啟動時讀 `config.toml`：改了 `[tree]` 之後，請跑 `sampan tree disable`（立刻生效）並重開 session。
 12. 空輸入框檢查到 `stop_child` 送出 `/exit` 之間的瞬間，如果有人在那個下級的輸入框打字，那段字會被清掉。
-13. `restore_child` 的接回如果是由 watcher（不是背景 helper）完成的，不會記「剛接回」事件，`regrace_min` 保護不到那個下級。
+13. 「剛接回」的保護（`regrace_min`）從呼叫 `restore_child` 的時候開始算，不是看到接回完成的時候。

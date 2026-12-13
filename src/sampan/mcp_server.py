@@ -1169,6 +1169,8 @@ class Server:
         row = w.by_id[caller.id]
         try:
             d = treeop.create(self.cfg, row, target, "stop", self.now_fn())
+        except treeop.Conflict as e:
+            raise ToolError(str(e)) from e
         except (dispatch.DispatchError, OSError) as e:
             raise ToolError(f"記不了這次停止：{e}") from e
         self.mine.add(d.id)
@@ -1202,6 +1204,10 @@ class Server:
         except (dispatch.DispatchError, OSError) as e:
             raise ToolError(f"記不了這次接回：{e}") from e
         self.mine.add(d.id)
+        try:  # the "recently reattached" mark starts with the request, so a watcher finishing it later needs nothing more
+            treegate.record_target_event(self.cfg, target.id, "restore", self.now_fn())
+        except Exception:  # noqa: BLE001  only the regrace is lost
+            pass
         pid = treeop.spawn_helper(self.cfg, self.run, d.id)
         note = "已交給背景程序，用 dispatch_result 看結果" if pid else "背景程序沒有啟動，之後由 watcher 繼續推進"
         return {"dispatch": d.id, "state": d.state, "session": target.tmux, "note": note}

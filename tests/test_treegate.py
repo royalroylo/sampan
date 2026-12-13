@@ -179,7 +179,8 @@ class StopTest(Base):
         self.assertTrue(self.stop(items=[dsp("aaab", S3, S2, "done", notify=False)]).ok)
         op = dsp("bbbb", S1, S2, "sent")
         op.extra["tree_op"] = "stop"
-        self.assertTrue(self.stop(items=[op]).ok)
+        self.assertIn("已經有一個", self.stop(items=[op]).reason)  # somebody else's open stop
+        self.assertTrue(treegate.gate_stop(self.world(items=[op]), S1, S2, ignore=("bbbb",)).ok)  # the call's own
         plain = dsp("cccc", S1, S2, "sent")
         self.assertFalse(self.stop(items=[plain]).ok)
         w = self.world(items=[plain])

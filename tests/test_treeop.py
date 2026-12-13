@@ -408,3 +408,45 @@ class RecheckTest(GateBase):
         treeop.fail_wake(self.cfg, self.d.id, "no", NOW)
         got = dispatch.load(self.cfg.state_dir)[0]
         self.assertEqual((got.state, got.reason), ("failed", "no"))
+
+
+class ConcurrentStopTest(GateBase):
+    def setUp(self):
+        super().setUp()
+        write_rows(self.cfg.registry_path, rows(), "t", self.cfg.history_dir)
+        self.lead, self.w1 = rows()[0], rows()[1]
+
+    def test_a_second_stop_record_for_the_same_target_is_refused(self):
+        treeop.create(self.cfg, self.lead, self.w1, "stop", NOW)
+        with self.assertRaises(treeop.Conflict):
+            treeop.create(self.cfg, self.lead, self.w1, "stop", NOW)
+        treeop.create(self.cfg, self.lead, rows()[2], "stop", NOW)  # another target is fine
+
+    def test_a_finished_stop_record_does_not_block_the_next(self):
+        d = treeop.create(self.cfg, self.lead, self.w1, "stop", NOW)
+        treeop._done(self.cfg, d.id, NOW, "ok")
+        treeop.create(self.cfg, self.lead, self.w1, "stop", NOW)
+
+    def test_gate_stop_refuses_while_a_stop_record_is_open_but_not_for_its_own(self):
+        d = treeop.create(self.cfg, self.lead, self.w1, "stop", NOW)
+        w = self.world(items=dispatch.load(self.cfg.state_dir))
+        self.assertIn("已經有一個", treegate.gate_stop(w, S1, S2).reason)
+        self.assertTrue(treegate.gate_stop(w, S1, S2, ignore=(d.id,)).ok)
+
+    def test_an_open_wake_record_counts_as_unfinished_work(self):
+        treeop.create_restore(self.cfg, self.lead, self.w1, NOW)
+        self.assertIn("已經有一個", treegate.gate_stop(self.world(items=dispatch.load(self.cfg.state_dir)), S1, S2).reason)
+
+    def test_gate_stop_refuses_while_a_stopping_mark_is_live(self):
+        tree.edit_runtime(self.cfg.state_dir, lambda rt: rt.target(S2).__setitem__("stopping", {"pid": 1, "start": "x", "at": NOW.isoformat(), "op": "stop"}), now=NOW)
+        self.assertIn("正在被停止", treegate.gate_stop(self.world(), S1, S2).reason)
+
+    def test_a_helper_clears_only_its_own_mark(self):
+        mark = {"pid": os.getpid() + 1, "start": "x", "at": NOW.isoformat(), "op": "stop"}
+        tree.edit_runtime(self.cfg.state_dir, lambda rt: rt.target(S2).__setitem__("stopping", mark), now=NOW)
+        treeop._unmark(self.cfg, S2, lambda: NOW)
+        self.assertEqual(tree.load_runtime(self.cfg.state_dir).targets[S2]["stopping"], mark)
+        mine = {**mark, "pid": os.getpid()}
+        tree.edit_runtime(self.cfg.state_dir, lambda rt: rt.target(S2).__setitem__("stopping", mine), now=NOW)
+        treeop._unmark(self.cfg, S2, lambda: NOW)
+        self.assertNotIn("stopping", tree.load_runtime(self.cfg.state_dir).targets.get(S2, {}))

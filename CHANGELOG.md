@@ -25,7 +25,7 @@ Upgrading: machines only; the hub, its database and the wire protocol do not cha
 2. Agents cannot stop or reattach Codex sessions in this version.
 3. If the helper dies in the middle, the record fails with "result unknown"; look at the session before trying again.
 4. The guards of 0.36 still apply (a background process outside the agent's tree is judged to be at a terminal, and so on).
-5. A running session's MCP server reads `config.toml` at start: after changing `[tree]`, run `sampan tree disable` and restart the sessions. Text typed into a child's input box between the empty-box check and the `/exit` is cleared. A reattach finished by a watcher (not the helper) records no "recently reattached" event, so `regrace_min` does not protect that child. These are left for a later version.
+5. A running session's MCP server reads `config.toml` at start: after changing `[tree]`, run `sampan tree disable` and restart the sessions. Text typed into a child's input box between the empty-box check and the `/exit` is cleared. These are left for a later version.
 
 ## [0.36.0] - 2026-12-12
 
