@@ -1,3 +1,4 @@
+from datetime import timezone
 """The dispatch-shaped record of a tree tool's action (stop_child, restore_child) and the helper that does the stop.
 
 A stop takes longer than a tool call may, and the parent that asked can end before it is over. So stop_child writes a
@@ -299,6 +300,38 @@ def create_restore(cfg, caller, target, now):
         return replace(d)
 
 
+WAKE_MAX_AGE_S = 600  # a wake record that waited longer is never launched (it was asked for a moment, not for later)
+
+
+def recheck_restore(cfg, run, d, now, *, world_fn=None):
+    """The rules of restore_child again, right before a launch (the helper and the watchers both use it): the switch and the
+    stamp, then gate_common and gate_restore on a fresh World that does not count the record itself. "" when it may go, else why not."""
+    from . import treegate
+    try:
+        on, why = treegate.switch_on(cfg, tree.load(cfg.state_dir))
+        if not on:
+            return why
+        if (now - clock.parse_iso(d.created)).total_seconds() > WAKE_MAX_AGE_S:
+            return "這個接回的要求已經放太久，不執行（請重新呼叫 restore_child）"
+        others = [x for x in dispatch.load(cfg.state_dir) if x.id != d.id]
+        w = (world_fn or treegate.build_world)(cfg, run, now, items=others)
+        if d.from_id not in w.by_id or d.to_id not in w.by_id:
+            return "呼叫者或目標已不在登記表"
+        v = treegate.gate_common(w, d.from_id, d.to_id)
+        if v.ok:
+            v = treegate.gate_restore(w, d.from_id, d.to_id)
+        return "" if v.ok else v.text()
+    except Exception as e:  # noqa: BLE001  not knowing is a no
+        return f"讀不到狀態（{type(e).__name__}），不接回"
+
+
+def fail_wake(cfg, did, why, now):
+    with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
+        for x in items:
+            if x.id == did and x.state == "queued":
+                x.state, x.done_at, x.reason, x.reply = "failed", now.astimezone(timezone.utc).isoformat(timespec="seconds"), why, None
+
+
 def run_restore(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, monotonic=time.monotonic):
     """The helper of a restore_child record: advance it until it is over or RESTORE_HELPER_S has passed. 0 when it ended done."""
     from . import send
@@ -319,6 +352,13 @@ def run_restore(cfg, run, did, out, *, now_fn=clock.now_dt, sleep=time.sleep, mo
         d.extra = {**d.extra, HELPER: {"pid": me, "start": procs.start_time(me, run)}}
     start = monotonic()
     while True:
+        cur = next((x for x in dispatch.load(cfg.state_dir, ids=[did]) if x.id == did), None)
+        if cur is not None and cur.state == "queued":
+            why = recheck_restore(cfg, run, cur, now_fn())
+            if why:
+                fail_wake(cfg, did, why, now_fn())
+                out(f"❌ {why}")
+                return 2
         d = send.advance(cfg, run, did, sleep=sleep, now=now_fn())
         if d.state != "queued" and d.state != "sent":
             break

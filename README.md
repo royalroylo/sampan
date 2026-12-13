@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/royalroylo/sampan/main/install.sh |
 或手動兩行：
 
 ```
-uv tool install git+https://github.com/royalroylo/sampan@v0.36.0
+uv tool install git+https://github.com/royalroylo/sampan@v0.37.0
 sampan init
 ```
 
@@ -80,7 +80,7 @@ sampan init
 - 重開機之後：`sampan`，按 `R` 確認要接回的。sampan 不會自己接回。
 - 腳本或很窄的終端機：`sampan ui --plain`，或直接用各個指令。
 
-- 上下級與通知（0.36，只有欄位與顯示，沒有總開關）：`sampan tree show|parent|owner|root` 看或設每個 session 的 owner 與上級，`sampan notify test|list` 測試與查看各 owner 的通知指令；設定與限制見 [docs/tree.md](docs/tree.md)。
+- 上下級與通知（0.36 欄位與顯示；0.37 加總開關與 `stop_child`／`restore_child` 工具）：`sampan tree show|parent|owner|root` 看或設每個 session 的 owner 與上級，`sampan notify test|list` 測試與查看各 owner 的通知指令；設定與限制見 [docs/tree.md](docs/tree.md)。
 
 完整的鍵位、指令、restore 的規則見[使用說明](docs/usage.md)。
 

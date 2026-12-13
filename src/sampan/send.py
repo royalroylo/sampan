@@ -990,6 +990,17 @@ def _restore_work(cfg, run, job, *, sleep, snapshot_fn, status_fn, now):
     logs what it could not do)."""
     kind, name, target_id, ids, profile, *rest = job
     tree_ids = set(rest[0]) if rest else set()  # the dispatches of restore_child: their launch check is a block-mode Gate
+    if tree_ids and kind == "launch":  # the rules of restore_child once more, right before the launch (a watcher may be the one here)
+        from . import treeop
+        for x in [x for x in dispatch.load(cfg.state_dir, ids=list(tree_ids)) if x.id in tree_ids and x.state == "queued"]:
+            why = treeop.recheck_restore(cfg, run, x, now)
+            if why:
+                treeop.fail_wake(cfg, x.id, why, now)
+                _log(cfg, "send", f"派工 {x.id}：{why}")
+                ids = [i for i in ids if i != x.id]
+                tree_ids.discard(x.id)
+        if not ids:
+            return
     why = None
     began = time.monotonic()
     try:

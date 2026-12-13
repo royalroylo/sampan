@@ -5,6 +5,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-13
+
+Upgrading: machines only; the hub, its database and the wire protocol do not change. **Restart the sessions** (a running session's MCP server is the old one). With `[tree] enabled` off (the default) behaviour and output are the same as 0.36.0. See [docs/en/tree.md](docs/en/tree.md).
+
+### Added
+- A master switch: `[tree] enabled` plus an **enable stamp** written by `sampan tree enable` (checks `[mcp] confirm`, root/owner, `never_stop`, owners, notifications, `y10_checked`, stale sampan processes; asks you to confirm recorded parents). A new sampan version, or a change of root, mode, owner, `[mcp] confirm` or `never_stop`, invalidates the stamp. `sampan tree disable`, `sampan tree prune [--dry-run] [--runtime]`, and `sampan tree confirm`.
+- MCP tools `stop_child` and `restore_child` for an agent's own direct children, under rules (same owner, human-set or confirmed parent, `never_stop`, idle, no unfinished dispatches, no running grandchildren, nobody attached, quota under 80%, hourly rate per caller with refunds for busy/full refusals, cooldowns, `soft_ctx`/`hard_ctx`). They are not "acting" tools: they do not ask the user each time.
+- `stop_child` writes a dispatch-shaped record and a detached helper does the stop (re-checking the rules, refusing a non-empty input box). `restore_child` is an ordinary restore + wake dispatch through the existing reattach queue; the machine-count limit always blocks for it and has no override.
+- New `[tree]` keys now take effect: `enabled`, `never_stop`, `y10_checked`, `soft_ctx`, `hard_ctx`, `idle_min`, `regrace_min`, `cooldown_min`, `root_rate`, `parent_rate`, `floor_per_owner`. `cross_owner_stop`, `owner_priority`, `rc_checked`, `codex_restore` are still read and do nothing.
+- `doctor` reports the switch and the stamp.
+
+### Changed
+- A person's resend of an agent's reattach dispatch that is over `hard_ctx` says to run `sampan restore` first (it no longer asks for `context_k`). A plain-screen `rename` is for people only. An MCP `resend` with an unreadable registry no longer errors. Tool descriptions no longer hard-code 250k/400k; limits that are not whole thousands are not rounded down; `send_batch` refuses a duplicate `context_k` key for one session.
+
+### Known limits
+1. The stamp is an accident guard, not a security boundary: an agent with Bash under the same system account could forge `tree.json`; the stamp's `by` field is self-declared.
+2. Agents cannot stop or reattach Codex sessions in this version.
+3. If the helper dies in the middle, the record fails with "result unknown"; look at the session before trying again.
+4. The guards of 0.36 still apply (a background process outside the agent's tree is judged to be at a terminal, and so on).
+
 ## [0.36.0] - 2026-12-12
 
 Upgrading: machines only; the hub, the hub database (still version 3) and the wire protocol do not change, and older machines keep working in both directions. **Restart the sessions** (a running session's MCP server is the old one). Nothing changes on a machine that writes no `[tree]` and no `[notify]` section: the answers of `list_sessions`, `status`, the screen and `doctor` (when healthy), and the answer of a successful `new_session`, are the same as in 0.34.3. Not covered by that: the logout reminder (its last words changed from a version number to "a later version"), `--help` that now lists `tree` and `notify`, and an error answer of `new_session` that now says why the parent was not recorded. See [docs/en/tree.md](docs/en/tree.md).

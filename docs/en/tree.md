@@ -1,6 +1,6 @@
 # Owner, parent, root and notifications
 
-New in 0.36. **This version has fields and display only: there is no master switch and an agent gains no new ability.** sampan does not stop, start, reattach or limit any session because of an owner or a parent. The fields are shown on screen and prepared for a later version. On a machine that writes no `[tree]` and no `[notify]`, `list_sessions`, `status`, the screen, a healthy `doctor` and the answer of a successful `new_session` are the same as in 0.34.3. The exceptions: the logout reminder (its last words no longer name a version), `--help` now lists `tree` and `notify`, and an error answer of `new_session` now says why the parent was not recorded.
+New in 0.36 (fields and display); **0.37 adds a master switch and two agent tools, `stop_child` and `restore_child`**. With the switch off (the default) nothing differs from 0.36: no tool acts, and `list_sessions`, `status`, the screen and a healthy `doctor` print the same as before. With it on, an agent may stop and reattach **its own direct children** under the rules below, without asking the user each time; a person still does everything else.
 
 中文：[docs/tree.md](../tree.md)
 
@@ -30,7 +30,41 @@ timeout_s = 20                                           # 1 to 120, default 20
 command = ["/path/to/notify-script", "--to", "bob"]
 ```
 
-The other `[tree]` keys (limits, cooldowns and so on) are read and kept in this version but **do nothing**; a wrong value falls back to the default and `sampan doctor` says so.
+Keys for the tools (0.37), all optional:
+
+```toml
+enabled = false        # the master switch; also needs the stamp that `sampan tree enable` writes
+never_stop = ["<id>"]  # ids that no agent may stop (the root, the parents, the general assistant); must not be empty to enable
+y10_checked = false    # you confirm the Y10 investigation was read; enable refuses without it
+soft_ctx = 250000      # above this an agent cannot reattach a child (a person decides)
+hard_ctx = 400000      # above this no agent restore of any kind
+idle_min = 30          # a child must have had no activity this long to be stopped
+regrace_min = 30       # a child that was just reattached is not stopped for this long
+cooldown_min = 30      # a child that was just stopped is not reattached for this long
+root_rate = 12         # calls per hour of stop_child + restore_child by the root
+parent_rate = 6        # ... by any other parent
+floor_per_owner = 3    # a reattach is refused when it would take a place another owner is entitled to
+```
+
+`cross_owner_stop`, `owner_priority`, `rc_checked` and `codex_restore` are read but do nothing in 0.37 (an agent cannot stop or reattach a Codex session). A wrong value falls back to the default and `sampan doctor` says so.
+
+## The master switch
+
+`sampan tree enable` (a person, at a terminal) checks: `[mcp] confirm` is true; root/owner and `never_stop` are set and exist; every session has an owner (multi mode); each owner's notification passed `notify test` in the last 7 days; `y10_checked` is true; no sampan process older than the install still runs (restart sessions after an upgrade). It asks you to confirm each parent a session recorded when it opened another one (an unconfirmed parent grants nothing). Then it writes an **enable stamp** into `tree.json`, bound to the version, root, mode, owner, `[mcp] confirm` and the `never_stop` list. The tools work only when `[tree] enabled = true` **and** the stamp is valid; changing any of those (a new sampan version too) invalidates it and the tools refuse until `tree enable` is run again. `sampan tree disable` clears the stamp. `sampan tree prune [--dry-run] [--runtime]` removes entries of sessions that no longer exist (`--runtime` also clears stop marks and events).
+
+## The tools
+
+Both are for an agent session (an MCP server started by an agent); the caller must be a registered session, looked up again at each call. They are not "acting" tools: they do not ask the user each time, so the rules below are the only gate. Every call counts against the hourly limit (a refused one too); a refusal that only says busy or full is not counted.
+
+- `stop_child(session)`: stops a **direct child** of the caller (parent set or confirmed by a person), same owner, not in `never_stop`, idle for `idle_min`, no unfinished dispatch to or from it, none of its own children still running, nobody attached, not a Codex session, its profile not above 80% usage. A record (a dispatch; `dispatch_result` shows it) is written and a separate background process does the stop with the ordinary stop; it re-checks every rule first and never wipes an input box that has text. The caller is notified at the end.
+- `restore_child(session)`: reattaches a child the **caller itself stopped** with `stop_child`, if nothing touched it since (a person starting it counts as touching), its profile has quota, its conversation is not over `soft_ctx`, `cooldown_min` has passed, and the machine has room. For this tool the count limit always blocks whatever `[limits] count_mode` says, there is no override, and a full-machine answer lists the children you could stop. Only the reattach is done; no message is sent.
+
+## Other changes in 0.37
+
+- A person's resend of an agent's reattach dispatch that is over `hard_ctx` is told to `sampan restore` it first.
+- `sampan rename` on a plain screen row is for people only.
+- `send_batch` refuses the same session twice with different `context_k`.
+
 
 ## The effective owner
 
@@ -79,7 +113,7 @@ Owner and parent appear in `sampan status`, the detail card and MCP `list_sessio
 
 ## Going back to an older version
 
-Older versions (0.34.3 and before) never read `tree.json`, `notify.json`, `[tree]` or `[notify]`, so going back breaks nothing, and upgrading again finds the data as it was.
+Run `sampan tree disable` first. Older versions (0.34.3 and before) never read `tree.json`, `notify.json`, `[tree]` or `[notify]`, so going back breaks nothing, and upgrading again finds the data as it was.
 
 ## Troubleshooting
 
@@ -92,10 +126,13 @@ Older versions (0.34.3 and before) never read `tree.json`, `notify.json`, `[tree
 
 ## Known limits
 
-1. There is no master switch and an agent has no new power; the fields are only for display and for preparing later.
+1. With `[tree] enabled` off (default) there is no new power for an agent. With it on, the two tools above are the only new power.
 2. The guards are not a security boundary: an agent that can run Bash under the same system account can edit `tree.json` directly; any background process that is outside the agent's process tree (tmux, launchd, a double fork or nohup, plus something like `script` to get a tty) is judged to be at a terminal and so can run the person-only commands; `doctor` only catches settings changed the normal way, not forged ones; `actions.log` rotates, and failing to write to it does not stop the action.
 3. A terminal cannot tell which person on the machine is typing; within one owner a setting accepts whoever is at the terminal until identity checks exist; a setting between different owners is not open (except a parent that is the root).
 4. An explicit owner is only used for display here; the limits and their floor still use the profile's owner (`[limits.owners]`).
 5. `new_session` records a parent only when the new session is registered and has the same owner as the caller (or the caller is the root); when the caller cannot be identified it records nothing.
 6. `notify test` does not prove who the recipient is, and a pass does not notice a change in the script's content.
 7. If someone starts an agent inside the root's tmux and it poses as the root, `new_session` writes a parent across owners as the root (the exception for a parent that is the root); this is a guard against mistakes, not a security boundary.
+8. The enable stamp is an accident guard, not a security boundary: it is checked on every use, but an agent with Bash under the same system account could forge `tree.json` (the stamp's `by` field is self-declared).
+9. Codex sessions cannot be stopped or reattached by an agent in 0.37.
+10. If the background helper dies in the middle, the record fails with "result unknown"; look at the session before trying again.

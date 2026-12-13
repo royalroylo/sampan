@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/royalroylo/sampan/main/install.sh |
 Or by hand, two lines:
 
 ```
-uv tool install git+https://github.com/royalroylo/sampan@v0.36.0
+uv tool install git+https://github.com/royalroylo/sampan@v0.37.0
 sampan init
 ```
 
@@ -81,7 +81,7 @@ Type `sampan`. The session list is on the left, an info card for the row under t
 - After a reboot: `sampan`, press `R` and confirm what to resume. sampan never resumes on its own.
 - Scripts or a very narrow terminal: `sampan ui --plain`, or use the individual commands.
 
-- Owner, parent and notifications (0.36; fields and display only, no master switch): `sampan tree show|parent|owner|root` shows or sets each session's owner and parent, `sampan notify test|list` tests and lists each owner's notify command; settings and limits are in [docs/en/tree.md](docs/en/tree.md).
+- Owner, parent and notifications (0.36 fields and display; 0.37 adds a master switch and the `stop_child`/`restore_child` tools): `sampan tree show|parent|owner|root` shows or sets each session's owner and parent, `sampan notify test|list` tests and lists each owner's notify command; settings and limits are in [docs/en/tree.md](docs/en/tree.md).
 
 The full key reference, the commands and the rules for restore are in the [usage guide](docs/en/usage.md).
 

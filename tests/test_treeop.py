@@ -381,3 +381,29 @@ class LimitsBlockTest(unittest.TestCase):
         lim = mock.Mock(count_mode="warn", owners=(), pressure_guard=False)
         self.assertEqual(limits.decide(cnt, lim, 5, "x", 1, False).kind, "warn")
         self.assertEqual(limits.decide(cnt, lim, 5, "x", 1, False, block=True).kind, "refuse")
+
+
+class RecheckTest(GateBase):
+    def setUp(self):
+        super().setUp()
+        write_rows(self.cfg.registry_path, rows(), "t", self.cfg.history_dir)
+        self.d = treeop.create_restore(self.cfg, rows()[0], rows()[1], NOW)
+
+    def test_a_record_that_waited_too_long_is_not_launched(self):
+        why = treeop.recheck_restore(self.cfg, FakeRunner(strict=True), self.d, NOW + timedelta(seconds=treeop.WAKE_MAX_AGE_S + 1))
+        self.assertIn("放太久", why)
+
+    def test_a_rule_that_stopped_holding_gives_its_reason(self):
+        with mock.patch.object(treegate, "gate_restore", lambda w, c, t: treegate.deny("不是你停的")):
+            why = treeop.recheck_restore(self.cfg, FakeRunner(strict=True), self.d, NOW, world_fn=lambda cfg, run, now, items=None: self.world(items=items))
+        self.assertIn("不是你停的", why)
+
+    def test_an_unreadable_state_is_a_no(self):
+        def boom(*a, **k):
+            raise OSError("x")
+        self.assertIn("讀不到", treeop.recheck_restore(self.cfg, FakeRunner(strict=True), self.d, NOW, world_fn=boom))
+
+    def test_fail_wake_finishes_only_a_queued_record(self):
+        treeop.fail_wake(self.cfg, self.d.id, "no", NOW)
+        got = dispatch.load(self.cfg.state_dir)[0]
+        self.assertEqual((got.state, got.reason), ("failed", "no"))

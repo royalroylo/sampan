@@ -1,6 +1,6 @@
 # 上下級（owner／parent／root）與通知
 
-0.36 新增。**這版只有欄位與顯示，沒有總開關，agent 沒有任何新能力**：sampan 不會因為 owner 或 parent 停止、啟動、接回或限制任何 session。這些欄位是給畫面顯示、也是為之後的版本預備。沒寫 `[tree]`、`[notify]` 的機器，`list_sessions`、`status`、畫面、健康時的 `doctor`，以及 `new_session` 成功時的回傳，都和 0.34.3 相同；例外是登出時的提醒文字（最後那句不再寫版號）、`--help` 多了 `tree`／`notify`，以及 `new_session` 回錯誤時會附上上級沒記下來的原因。
+0.36 新增欄位與顯示；**0.37 加上總開關和兩個 agent 工具：`stop_child`、`restore_child`**。總開關關著（預設）時和 0.36 沒有差別：沒有任何工具會動作，`list_sessions`、`status`、畫面、健康時的 `doctor` 都一樣。打開後，agent 可以依下面的規則停掉、接回**自己的直屬下級**，不用每次問使用者；其他事仍然只有人能做。
 
 English: [docs/en/tree.md](en/tree.md)
 
@@ -30,7 +30,41 @@ timeout_s = 20                                           # 1 到 120，預設 20
 command = ["/path/to/notify-script", "--to", "bob"]
 ```
 
-`[tree]` 其他的鍵（上限、冷卻等）這版會讀、會保留，但**沒有作用**；值不對會用預設值，`sampan doctor` 會說。
+0.37 給工具用的鍵，都可以不寫：
+
+```toml
+enabled = false        # 總開關；還要有 `sampan tree enable` 寫的蓋章才算開
+never_stop = ["<id>"]  # 任何 agent 都不能停的 session id（root、上級、總助理…）；要開啟就不能是空的
+y10_checked = false    # 你確認過 Y10 的調查；沒有的話 enable 會拒絕
+soft_ctx = 250000      # 超過就不能由 agent 接回（要人決定）
+hard_ctx = 400000      # 超過就完全不能由 agent 接回
+idle_min = 30          # 下級要閒置這麼久才能被停
+regrace_min = 30       # 剛接回的下級這段時間內不停
+cooldown_min = 30      # 剛被停的下級這段時間內不接回
+root_rate = 12         # root 每小時 stop_child + restore_child 的次數
+parent_rate = 6        # 其他上級每小時的次數
+floor_per_owner = 3    # 接回會佔掉別的 owner 保底名額時拒絕
+```
+
+`cross_owner_stop`、`owner_priority`、`rc_checked`、`codex_restore` 這版會讀但沒有作用（agent 不能停或接回 Codex session）。值不對會用預設值，`sampan doctor` 會說。
+
+## 總開關
+
+`sampan tree enable`（人在終端機執行）會檢查：`[mcp] confirm` 是 true；root／owner 和 `never_stop` 有設且存在；每個 session 都有 owner（multi）；各 owner 的通知 7 天內 `notify test` 過；`y10_checked` 是 true；沒有比安裝時間更舊的 sampan 行程（升版後要重開 session）。它會請你逐一確認 session 開新 session 時記下的上級（沒確認的不給任何權限），然後在 `tree.json` 寫一個**開啟蓋章**，綁定版本、root、mode、owner、`[mcp] confirm` 和 `never_stop`。要 `[tree] enabled = true` **而且**蓋章有效，工具才會動；上面任何一項改了（包括 sampan 升版）蓋章就失效，工具拒絕，直到重新 `tree enable`。`sampan tree disable` 清掉蓋章。`sampan tree prune [--dry-run] [--runtime]` 清掉已不存在的 session 的紀錄（`--runtime` 連停止標記和事件也清）。
+
+## 工具
+
+兩個都給 agent session 用（agent 啟動的 MCP server），呼叫者要是登記過的 session，每次都重新查。它們不是「會動作」的工具，不會每次問使用者，所以下面的規則是唯一的關卡。每次呼叫都算進每小時次數（被拒的也算）；只因為忙或滿而拒絕的不算。
+
+- `stop_child(session)`：停呼叫者的**直屬下級**（上級由人設定或確認過）、同一個 owner、不在 `never_stop`、閒置超過 `idle_min`、沒有未完成的派工、底下沒有還在跑的、沒有人接在上面、不是 Codex、profile 用量沒超過八成。會寫一筆紀錄（派工，`dispatch_result` 看得到），由另一個背景程序用一般的 stop 去停；停之前會再檢查一次所有規則，輸入框有字不會清掉。結束時通知呼叫者。
+- `restore_child(session)`：接回呼叫者**自己用 `stop_child` 停的**下級，要停了之後沒人動過（人去啟動它就算動過）、profile 有額度、對話沒超過 `soft_ctx`、過了 `cooldown_min`、機器上還有位置。這個工具的數量上限一律當成擋住（不管 `[limits] count_mode`），不能越過；滿的時候回答會列出你現在可以停的下級。只接回，不送訊息。
+
+## 0.37 其他變動
+
+- 人重送 agent 的接回派工，若對話超過 `hard_ctx`，會被告知先 `sampan restore`。
+- 純畫面列的 `sampan rename` 只有人能做。
+- `send_batch` 同一個 session 帶兩個不同的 `context_k` 會被拒絕。
+
 
 ## 有效 owner
 
@@ -79,7 +113,7 @@ command = ["/path/to/notify-script", "--to", "bob"]
 
 ## 降版安全
 
-舊版（0.34.3 及更早）完全不讀 `tree.json`、`notify.json`、`[tree]`、`[notify]`，降版不會壞任何東西；升回來資料還在。
+先 `sampan tree disable`。舊版（0.34.3 及更早）完全不讀 `tree.json`、`notify.json`、`[tree]`、`[notify]`，降版不會壞任何東西；升回來資料還在。
 
 ## 疑難排解
 
@@ -99,3 +133,6 @@ command = ["/path/to/notify-script", "--to", "bob"]
 5. `new_session` 只在新 session 已登記且與呼叫者同一 owner（或呼叫者是 root）時記 parent；認不出呼叫者時不記。
 6. `notify test` 不證明收件人是誰；通過紀錄不偵測腳本內容的改變。
 7. 若有人在 root 的 tmux 裡開了 agent 冒充 root，`new_session` 會以 root 身分寫入跨 owner 的 parent（掛 root 的例外）；這是防呆，不是安全邊界。
+8. 開啟蓋章是防誤操作，不是安全邊界：每次使用都會檢查，但同一個系統帳號下能跑 Bash 的 agent 可以偽造 `tree.json`（蓋章裡的 `by` 是自己填的）。
+9. 0.37 的 agent 不能停或接回 Codex session。
+10. 背景 helper 中途死掉時，紀錄會失敗並寫「結果不明」；再試之前先看一下那個 session。
