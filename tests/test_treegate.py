@@ -49,7 +49,7 @@ class Base(unittest.TestCase):
     def setup_tree(self, t):
         for child in (S2, S3):
             e = t.ensure(child)
-            e.parent, e.set_by, e.set_at = S1, "human", NOW.isoformat()
+            e.parent, e.set_by, e.set_at, e.confirmed_at = S1, "human", NOW.isoformat(), NOW.isoformat()
 
     def stamp(self, **over):
         base = {"at": clock.now_iso(), "by": "human", "version": "0.37.0", "root": self.cfg.tree.root, "mode": self.cfg.tree.mode,
@@ -122,14 +122,14 @@ class CommonTest(Base):
     def test_a_grandchild_is_not_a_direct_child(self):
         def fn(t):
             e = t.ensure(S4)
-            e.parent, e.set_by = S2, "human"
+            e.parent, e.set_by, e.confirmed_at = S2, "human", "t"
         tree.edit(self.cfg.state_dir, fn)
         self.assertIn("直屬下級", treegate.gate_common(self.world(), S1, S4).reason)
 
     def test_never_stop_is_checked_by_id_not_by_name(self):
         def fn(t):
             e = t.ensure(S4)
-            e.parent, e.set_by = S1, "human"
+            e.parent, e.set_by, e.confirmed_at = S1, "human", "t"
         tree.edit(self.cfg.state_dir, fn)
         self.assertIn("never_stop", treegate.gate_common(self.world(), S1, S4).reason)
         rs = rows()

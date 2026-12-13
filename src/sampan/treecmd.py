@@ -262,7 +262,7 @@ def _parent(cfg, out, rows, args, none, ask, now, context):
             return
         e = t.ensure(child.id)
         e.parent = parent_id
-        e.confirmed_at = ""  # a person set it: it needs no confirmation
+        e.confirmed_at = now() if parent_id else ""  # a person set it: it is confirmed by that
         if parent_id or e.owner:
             e.set_at, e.set_by = now(), "human"
         else:
@@ -280,8 +280,6 @@ def confirm_verdict(cfg, rows, tr, child_id):
     e = tr.get(child_id)
     if not e.parent:
         return REFUSE, f"{child.tmux} 沒有上級，沒有東西要確認"
-    if not e.set_by.startswith("new_session:"):
-        return NOOP, f"{child.tmux} 的上級是你自己設的，不用確認"
     if e.confirmed_at:
         return NOOP, f"{child.tmux} 的上級已經確認過了（{e.confirmed_at}）"
     parent, problem = _usable(by_id, e.parent, "上級 session")
@@ -375,7 +373,7 @@ def _owner(cfg, out, rows, args, ask, now, context):
         e = t.ensure(row.id)
         e.owner = owner
         e.set_at = now()
-        if not (e.parent and e.set_by.startswith("new_session:") and not e.confirmed_at):  # an unconfirmed parent stays unconfirmed
+        if not (e.parent and not e.confirmed_at):  # who set an unconfirmed parent stays as it was
             e.set_by = "human"
     return _finish(cfg, out, apply, result, head, tail, f"✔ {row.tmux} 的 owner 是 {owner}")
 
@@ -409,13 +407,13 @@ def _enable(cfg, run, out, rows, ask, now, context, installed_at, ps):
         skipped = list(rep.lost)
     confirm = []
     for child, parent, opener in rep.unconfirmed:
-        by = f"（{opener.tmux} 開 session 時記下的）" if opener else ""
+        by = f"（{opener.tmux} 開 session 時記下的）" if opener else "（舊版或手動設的，沒有確認紀錄）"
         pname = parent.tmux if parent else "（不在登記表）"
         if parent is not None and _yes(ask, f"確認 {pname} 是 {child.tmux} 的上級{by}？確認後它可以停掉和接回 {child.tmux} [y/N] "):
             confirm.append((child.id, tr.get(child.id).parent, tr.get(child.id).set_by))
     left = len(rep.unconfirmed) - len(confirm)
     out(f"檢查都過了（{len(rep.passed)} 項）。啟用後，這台機器上 [tree] 設定的上級可以用 stop_child／restore_child 停掉和接回自己的下級"
-        f"（不是 never_stop 的、閒著的、同 owner 的）。" + (f"還有 {left} 個 new_session 記下的上級沒確認，它們不生效。" if left else ""))
+        f"（不是 never_stop 的、閒著的、同 owner 的）。" + (f"還有 {left} 個上級沒確認，它們不生效。" if left else ""))
     try:
         said = ask("確定要啟用就輸入 yes：").strip().lower()
     except EOFError:
@@ -596,7 +594,7 @@ def _entries(cfg, rows, tr):
                     "parent": by_id[e.parent].tmux if e.parent in by_id else "", "parent_id": e.parent,
                     "children": [by_id[k].tmux for k in kids if k in by_id], "set_at": e.set_at, "set_by": e.set_by,
                     "confirmed_at": e.confirmed_at,
-                    "pending": bool(e.parent) and e.set_by.startswith("new_session:") and not e.confirmed_at})
+                    "pending": bool(e.parent) and not e.confirmed_at})
     return out
 
 

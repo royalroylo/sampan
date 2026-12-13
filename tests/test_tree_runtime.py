@@ -35,7 +35,10 @@ class EffectiveParentTest(unittest.TestCase):
         return Tree(entries={"a": Entry(parent="p", **entry)})
 
     def test_a_parent_a_person_set_counts(self):
-        self.assertEqual(tree.effective_parent(self.tr(set_by="human"), "a"), "p")
+        self.assertEqual(tree.effective_parent(self.tr(set_by="human", confirmed_at="t"), "a"), "p")
+
+    def test_a_parent_from_0_36_has_no_confirmation_and_grants_nothing(self):
+        self.assertEqual(tree.effective_parent(self.tr(set_by="human"), "a"), "")
 
     def test_a_new_session_parent_counts_only_once_confirmed(self):
         self.assertEqual(tree.effective_parent(self.tr(set_by="new_session:p"), "a"), "")
@@ -51,7 +54,7 @@ class EffectiveParentTest(unittest.TestCase):
         self.assertEqual(tree.effective_parent(Tree(entries={"a": Entry(set_by="human")}), "a"), "")
 
     def test_children_lists_the_effective_ones_the_raw_children_stay_as_they_were(self):
-        t = Tree(entries={"a": Entry(parent="p", set_by="human"), "b": Entry(parent="p", set_by="new_session:p"),
+        t = Tree(entries={"a": Entry(parent="p", set_by="human", confirmed_at="t"), "b": Entry(parent="p", set_by="new_session:p"),
                           "c": Entry(parent="p", set_by="new_session:p", confirmed_at="t")})
         self.assertEqual(tree.effective_children(t, "p"), ["a", "c"])
         self.assertEqual(t.children("p"), ["a", "b", "c"])  # the cautious side: "is something still running under it"
@@ -247,11 +250,21 @@ class ConfirmTest(CmdBase):
         self.assertEqual(self.cmd("confirm", "s1", tty=False), 2)
         self.assertEqual(self.tree().get(S1).confirmed_at, "")
 
-    def test_what_a_person_set_needs_no_confirmation(self):
+    def test_what_a_person_sets_now_is_confirmed_by_that(self):
         self.assertEqual(self.cmd("parent", "s1", "s2"), 0)
+        self.assertNotEqual(self.tree().get(S1).confirmed_at, "")
+        self.assertEqual(tree.effective_parent(self.tree(), S1), S2)
         self.assertEqual(self.cmd("confirm", "s1"), 0)
-        self.assertIn("不用確認", self.text())
-        self.assertEqual(self.tree().get(S1).confirmed_at, "")
+        self.assertIn("已經確認過", self.text())
+
+    def test_a_0_36_human_parent_without_confirmation_can_be_confirmed(self):
+        def fn(t):
+            e = t.ensure(S1)
+            e.parent, e.set_by, e.set_at = S2, "human", "2026-12-01T00:00:00+00:00"
+        tree.edit(self.state, fn)
+        self.assertEqual(tree.effective_parent(self.tree(), S1), "")
+        self.assertEqual(self.cmd("confirm", "s1"), 0, self.text())
+        self.assertEqual(tree.effective_parent(self.tree(), S1), S2)
 
     def test_already_confirmed_and_no_parent(self):
         self.new_session_parent(confirmed="2026-12-13T00:00:00+00:00")
@@ -276,10 +289,10 @@ class ConfirmTest(CmdBase):
         self.assertEqual(self.cmd("confirm", "s1", ask=ask), 2)
         self.assertEqual(self.tree().get(S1).confirmed_at, "")
 
-    def test_a_person_setting_the_parent_again_clears_a_confirmation(self):
+    def test_a_person_setting_the_parent_again_replaces_the_confirmation(self):
         self.new_session_parent(confirmed="2026-12-13T00:00:00+00:00")
         self.assertEqual(self.cmd("parent", "s1", "s5"), 0, self.text())
-        self.assertEqual(self.tree().get(S1).confirmed_at, "")
+        self.assertNotIn(self.tree().get(S1).confirmed_at, ("", "2026-12-13T00:00:00+00:00"))
 
     def test_show_marks_a_parent_that_waits_for_confirmation(self):
         self.new_session_parent()

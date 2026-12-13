@@ -248,6 +248,16 @@ class OwnerTest(Base):
         self.assertEqual((e.owner, e.set_by, e.confirmed_at), ("alice", f"new_session:{S2}", ""))
         self.assertEqual(tree.effective_parent(self.tree(), S1), "")
 
+    def test_setting_an_owner_leaves_an_unknown_set_by_alone(self):
+        self.make("")
+        def put(t):
+            e = t.ensure(S1)
+            e.parent, e.set_by, e.set_at = S2, "something-new", NOW.isoformat()
+            t.ensure(S2).owner = "alice"
+        tree.edit(self.state, put)
+        self.assertEqual(self.cmd("owner", "s1", "alice"), 0, self.text())
+        self.assertEqual(self.tree().get(S1).set_by, "something-new")
+
     def test_a_different_owner_than_the_current_one_is_refused(self):
         self.assertEqual(self.cmd("owner", "s1", "bob"), 2)
         self.assertIn("改成別的 owner 要身分驗證，這版不開放", self.text())

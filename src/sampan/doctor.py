@@ -408,7 +408,7 @@ def _tree_switch(cfg, tr, t, by_id):
     if t.enabled and problem:
         return [Check("warn", f"[tree] enabled = true，但沒有生效：{problem}", "sampan tree enable（逐項檢查後寫戳記）；戳記和 config 兩邊都成立才生效")]
     if t.enabled:
-        pending = sum(1 for i, e in tr.entries.items() if e.parent and e.set_by.startswith("new_session:") and not e.confirmed_at and i in by_id)
+        pending = sum(1 for i, e in tr.entries.items() if e.parent and not e.confirmed_at and i in by_id)
         text = f"總開關已開：戳記 {stamp.get('at', '?')}（版本 {stamp.get('version', '?')}）"
         if pending:
             return [Check("info", text + f"；{pending} 個 new_session 記下的上級還沒確認（不生效）", "sampan tree confirm <session>")]

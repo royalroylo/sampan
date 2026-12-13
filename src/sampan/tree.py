@@ -92,15 +92,14 @@ class Tree:
 
 
 def effective_parent(tree, id_):
-    """The parent that grants anything (0.37): one a person set, or one `new_session` recorded and a person confirmed.
-    An unconfirmed `new_session` parent is only what the session claims, so it is "" here. The displays and doctor keep
+    """The parent that grants anything (0.37): one a person set or confirmed (`confirmed_at` is written by 0.37's `tree parent`,
+    by `tree confirm` and by `tree enable`). A parent without it grants nothing, whoever it says set it: a `new_session` one
+    is only what the session claims, and one written by 0.36 has no record of who meant it. The displays and doctor keep
     reading the raw parent; "is there still something running under it" counts the raw children (the cautious side)."""
     e = tree.get(id_)
-    if not e.parent:
+    if not e.parent or not e.confirmed_at:
         return ""
-    if e.set_by == "human":
-        return e.parent
-    if e.set_by.startswith("new_session:") and e.confirmed_at:
+    if e.set_by == "human" or e.set_by.startswith("new_session:"):
         return e.parent
     return ""
 

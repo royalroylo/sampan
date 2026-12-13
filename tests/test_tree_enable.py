@@ -250,12 +250,33 @@ class MultiTest(Base):
         self.assertIn("沒有 owner", self.text())
 
     def test_a_chain_that_misses_the_root_needs_a_yes_and_is_kept_in_the_stamp(self):
-        tree.edit(self.state, lambda t: (setattr(t.ensure(S3), "parent", S2), setattr(t.ensure(S3), "set_by", "human")))
+        tree.edit(self.state, lambda t: (setattr(t.ensure(S3), "parent", S2), setattr(t.ensure(S3), "set_by", "human"), setattr(t.ensure(S3), "confirmed_at", "t")))
         self.assertEqual(self.enable(answers=("n",)), 0)
         self.assertIn("走不到 root", self.text())
         self.assertIsNone(tree.stamp_of(self.tree()))
         self.assertEqual(self.enable(answers=("y", "yes")), 0)
         self.assertEqual(tree.stamp_of(self.tree())["skipped"], ["s3"])
+
+
+class Legacy036Test(Base):
+    """What 0.36 left behind: `tree owner` had written set_by="human" over a parent an agent recorded, with no confirmed_at."""
+
+    def setUp(self):
+        super().setUp()
+
+        def fn(t):
+            e = t.ensure(S2)
+            e.parent, e.set_by, e.set_at, e.owner = S1, "human", NOW_ISO, "alice"
+        tree.edit(self.state, fn)
+
+    def test_it_grants_nothing_and_enable_asks_about_it(self):
+        self.assertEqual(tree.effective_parent(self.tree(), S2), "")
+        self.assertEqual(self.enable(answers=("n", "yes")), 0)
+        self.assertIn("沒有確認紀錄", "\n".join(self.asked))
+        self.assertEqual(self.tree().get(S2).confirmed_at, "")
+        self.assertEqual(self.enable(answers=("y", "yes")), 0)
+        self.assertNotEqual(self.tree().get(S2).confirmed_at, "")
+        self.assertEqual(tree.effective_parent(self.tree(), S2), S1)
 
 
 class UnconfirmedTest(Base):
