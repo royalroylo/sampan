@@ -167,6 +167,26 @@ class RetireTest(Base):
         self.assertNotIn("它有 /loop 預約", text)
         self.assertIn("讀不到畫面", text)
 
+    def test_force_that_sends_no_sigterm_does_not_say_sigterm_ended_it(self):
+        self.exit_on_keys = False
+        n = [0]
+
+        def capture(a):  # unreadable after /exit; Claude leaves by itself right after --force's last look
+            if a[a.index("-t") + 1] != "%1":
+                return cp(out="➜  ~\n")
+            n[0] += 1
+            if n[0] == 6:
+                self.alive.discard(200)
+            return cp(out="➜  ~\n" if n[0] <= 2 else "")
+        r = self.runner()
+        r.on(["tmux", "-u", "capture-pane"], capture)
+        self.assertEqual(self.retire(r, "a", timeout=4, force=True), 0, self.msgs)
+        text = "\n".join(self.msgs)
+        self.assertEqual(self.sigtermed, [])
+        self.assertNotIn("收到 SIGTERM 後", text)
+        self.assertIn("a 已結束", text)
+        self.assertEqual(self.state("a"), "retired")
+
     def test_a_draft_says_to_send_or_clear_it(self):
         from tests.test_session_stop import DRAFT
         r = self.runner()

@@ -520,16 +520,18 @@ def cmd_retire(cfg, run, out, name, *, no_stop=False, dry_run=False, force=False
             out(f"⚠ tmux 讀不到，不知道 {name} 有沒有在跑；若還在跑，它就是 retired 但還在跑：sampan stop {name} 下線，"
                 f"或 sampan activate {name} 還原")
         return rc
-    stopped, left, lines, why, timed = [], [], [], {}, []
+    stopped, left, lines, why, timed, sigtermed = [], [], [], {}, [], []
     rc = cmd_stop(cfg, run, lines.append, names=(name,), force=force, dry_run=dry_run, timeout=timeout,
                   own_pane=own_pane, sleep=sleep, proc_root=proc_root, kill=kill, stopped=stopped, left=left, why=why,
-                  timed=timed)
+                  timed=timed, sigtermed=sigtermed)
     for line in lines:
         out(line)
     if rc == 2:
         return 2
     if force and not dry_run and name in timed:
-        # the stop timed out and SIGTERM went out: give the agent a few seconds to leave, then close its tmux session
+        # the stop timed out (and SIGTERM went out, unless the pane was a worktree, an unreadable screen or a question, or
+        # the pid was no longer its agent): give the agent a few seconds to leave, then close its tmux session
+        termed = name in sigtermed
         try:
             for _ in range(5):
                 sleep(2)
@@ -537,14 +539,14 @@ def cmd_retire(cfg, run, out, name, *, no_stop=False, dry_run=False, force=False
                     break
             gone = not _agent_in(cfg, run, name, proc_root)
         except TmuxUnreadable as e:
-            out(f"❌ {e}；SIGTERM 已送給 {name}，但不知道它結束了沒有，沒標成 retired；稍後 sampan status 確認，"
+            out(f"❌ {e}；{'SIGTERM 已送給' if termed else '已送 /exit 給'} {name}，但不知道它結束了沒有，沒標成 retired；稍後 sampan status 確認，"
                 f"結束了再 sampan retire {name}")
             return 1
         if gone:
             from .save import cmd_save
             closed, _kept = _close_sessions(Tmux(run), [name])
             cmd_save(cfg, run, lambda _line: None, quiet=True, proc_root=proc_root)
-            out(f"  · {name} 收到 SIGTERM 後已結束" + ("，tmux session 已關閉" if closed else ""))
+            out(f"  · {name} {'收到 SIGTERM 後' if termed else ''}已結束" + ("，tmux session 已關閉" if closed else ""))
             left.remove(name)
             stopped.append(name)
     if name in left or (name not in stopped and not dry_run and rc != 0):
@@ -771,10 +773,11 @@ def cmd_forget(cfg, run, out, name, *, dry_run=False):
 
 def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=False, keep_tmux=False,
              sleep=time.sleep, timeout=90, own_pane=None, kill=os.kill, proc_root=Path("/proc"),
-             stopped=None, left=None, why=None, timed=None, verbose=False):
+             stopped=None, left=None, why=None, timed=None, verbose=False, sigtermed=None):
     """stopped / left: when given lists, receive the names of sessions that ended, and of wanted sessions that were not stopped.
     why: when given a dict, receives {name: reason} for each one in left (shown next to the name by a restart).
     timed: when given a list, receives the names of the ones that were sent /exit and did not end in time.
+    sigtermed: when given a list, receives the names of the timed-out ones that --force sent SIGTERM.
     verbose: the save before stopping lists every stopped session (otherwise just their count; warnings always)."""
     from .save import cmd_save
     if not dry_run:
@@ -934,6 +937,10 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
             else:
                 kill(lc.pid, signal.SIGTERM)
                 out(f"  SIGTERM → {pane.session}（pid {lc.pid}）")
+                if late.pop(lc.pid, None) is not None and why is not None:  # the last look read a clean screen after all
+                    why[pane.session] = f"{timeout} 秒內沒結束"
+                if sigtermed is not None:
+                    sigtermed.append(pane.session)
     out(f"sampan stop：已結束 {len(done)}、忙碌中略過 {len(busy)}、worktree {len(worktrees) + len(blind)}、"
         f"多個 agent {len(multi_hit)}、無法判斷 {len(unknown)}、逾時 {len(timed_out)}"
         f"{f'、輸入框有字 {len(drafts)}' if drafts else ''}{f'、預約問題已選 Stay {len(stayed)}' if stayed else ''}"
@@ -963,7 +970,7 @@ def cmd_stop(cfg, run, out, *, names=(), profile=None, force=False, dry_run=Fals
     for s in dialog_maybe + unreadable + dialog_dry:
         out(f"  {'?' if s in unreadable else '⚠'} {s}：{bg_text[s]}")
     for pane, lc in timed_out:
-        if lc.pid in late:  # --force does not get past it: SIGTERM needs a readable screen with no question
+        if lc.pid in late:  # still unreadable or a title at --force's own last look (a clean one sent SIGTERM and left late)
             out(f"  ⌛ {pane.session}：{BG_LATE[late[lc.pid]]}（{timeout} 秒）")
         else:
             out(f"  ⌛ {pane.session}：{timeout} 秒內沒結束{'' if force else '，可加 --force'}")

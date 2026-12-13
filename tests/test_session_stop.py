@@ -50,6 +50,7 @@ class StopTest(unittest.TestCase):
         self.cfg = make_env(Path(tempfile.mkdtemp()))
         self.alive = {200, 201, 202}
         self.reparented = set()  # pid replaced by another process (tests re-verification before force)
+        self.orphaned = set()  # still a claude, but no longer under its pane's shell
         self.exit_on_keys = True
         self.screens = {}
         self.die_after = None
@@ -71,6 +72,8 @@ class StopTest(unittest.TestCase):
         for pid in sorted(self.alive):
             if pid in self.reparented:
                 lines.append(ps_line(pid, 1, "node", "node other"))
+            elif pid in self.orphaned:
+                lines.append(ps_line(pid, 1, "claude", "claude"))
             else:
                 lines.append(ps_line(pid, PANE_OF[pid], "claude", "claude"))
         return cp(out="\n".join(lines) + "\n")
@@ -489,7 +492,7 @@ class StopTest(unittest.TestCase):
         self.stop(r, names=("a",))
         self.assertTrue(any(m.startswith("sampan stop：") and "預約問題還開著 1" in m for m in self.msgs), self.msgs)
 
-    # ---- round 4: exit races, unreadable screens, dry runs, the edges of both readings ----
+    # ---- exit races, unreadable screens, dry runs, the edges of both readings ----
 
     def test_an_agent_that_exits_just_before_the_look_gets_no_key_in_its_shell(self):
         self.exit_on_keys = False
@@ -585,7 +588,7 @@ class StopTest(unittest.TestCase):
         self.assertEqual((r.sent_keys(), why["a"]), ([], BG_DRY))
         self.assertTrue(any("預約問題開著（dry-run）1" in m for m in self.msgs), self.msgs)
 
-    # ---- round 5: a look that cannot be read after /exit, the last look before SIGTERM ----
+    # ---- a look that cannot be read after /exit, the last look before SIGTERM ----
 
     def blink(self, shown):
         """/exit is sent; then each process listing after it takes the next entry of `shown`: a screen for %1, or None
@@ -688,14 +691,39 @@ class StopTest(unittest.TestCase):
         self.stop(r, names=("a",), timeout=4, force=True)
         self.assertEqual(self.killed, [(200, signal.SIGTERM)])
 
+    def orphan_on_exit(self, r):
+        def send_keys(args):
+            if args[-2:] == ["/exit", "Enter"] and args[4] == "%1":
+                self.orphaned.add(200)  # still a claude process, no longer this pane's: the waits do not see it end
+            return cp()
+        r.on(["tmux", "-u", "send-keys"], send_keys)
+
     def test_an_agent_gone_before_sigterm_is_not_said_to_be_at_a_question(self):
         self.exit_on_keys = False
-        self.reparented.add(200)
         r = self.runner()
-        self.screens["%1"] = EMPTY
-        self.stop(r, names=("a",), timeout=4, force=True)
-        self.assertEqual(self.killed, [])
+        r.on(["tmux", "-u", "capture-pane"], self.captures_then(5, DIALOG))  # the question words only at the SIGTERM look
+        self.orphan_on_exit(r)
+        timed = []
+        self.stop(r, names=("a",), timeout=4, force=True, timed=timed)
+        self.assertEqual((timed, self.killed), (["a"], []))
+        self.assertTrue(any("pid 200 已不是" in m for m in self.msgs), self.msgs)
         self.assertFalse(any("預約問題" in m for m in self.msgs), self.msgs)
+
+    def test_a_clean_look_at_force_sends_sigterm_and_drops_the_unreadable_reason(self):
+        r, sleep = self.blink([""])  # every look in the waits is unreadable
+        n = [0]
+
+        def capture(a):  # the look before SIGTERM reads a clean screen
+            if a[a.index("-t") + 1] != "%1":
+                return cp(out=EMPTY)
+            n[0] += 1
+            return cp(out=EMPTY if n[0] >= 6 else self.screens.get("%1", EMPTY))
+        r.on(["tmux", "-u", "capture-pane"], capture)
+        why, timed = {}, []
+        self.assertEqual(self.stop_with(r, sleep, names=("a",), timeout=4, force=True, why=why, timed=timed), 1)
+        self.assertEqual(self.killed, [(200, signal.SIGTERM)])
+        self.assertEqual(why["a"], "4 秒內沒結束")
+        self.assertFalse(any("讀不到畫面" in m for m in self.msgs), self.msgs)
 
     def test_a_dry_run_of_an_unreadable_screen_reads_as_a_dry_run(self):
         self.screens["%1"] = ""
@@ -737,17 +765,14 @@ class StopTest(unittest.TestCase):
         self.assertEqual(order, ["read", "alive"])
 
     def test_force_reverifies_pid_before_kill(self):
-        # Review R2: pid reused by another process while waiting -> must not kill
+        # Review R2: the pid is no longer this pane's agent by the time of --force -> must not kill
         self.exit_on_keys = False
         r = self.runner()
-
-        def send_keys(args):
-            if args[-2:] == ["/exit", "Enter"]:
-                self.reparented.add(200)
-            return cp()
-        r.on(["tmux", "-u", "send-keys"], send_keys)
-        self.stop(r, names=("a",), timeout=4, force=True)
-        self.assertEqual(self.killed, [])
+        self.orphan_on_exit(r)
+        timed = []
+        self.stop(r, names=("a",), timeout=4, force=True, timed=timed)
+        self.assertEqual((timed, self.killed), (["a"], []))
+        self.assertTrue(any("pid 200 已不是" in m for m in self.msgs), self.msgs)
 
     def test_claude_without_session_file_is_reported_not_ignored(self):
         # Review R6

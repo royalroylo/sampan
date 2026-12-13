@@ -1112,7 +1112,7 @@ class MoveBackgroundQuestionTest(MoveFixture):
         self.assertEqual(self.move(), 1)
         self.assertEqual(self.keys, [["3"]])
 
-    def test_a_question_that_opens_a_few_rounds_after_exit_is_answered(self):
+    def test_a_question_that_opens_a_few_waits_after_exit_is_answered(self):
         self.exits_on_exit = False
         r = self.runner()
         slept = []
@@ -1201,6 +1201,21 @@ class MoveBackgroundQuestionTest(MoveFixture):
         rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=sleep, proc_root=NO_PROC)
         self.assertEqual(rc, 0, self.msgs)
         self.assertTrue(self.started)
+
+    def test_an_unreadable_look_followed_by_a_readable_one_times_out_as_a_plain_timeout(self):
+        self.exits_on_exit = False
+        r = self.runner()
+        slept = []
+
+        def sleep(_s):
+            slept.append(1)
+            self.screen = "" if len(slept) == 1 else EMPTY_PROMPT
+        rc = cmd_move(self.cfg, r, self.msgs.append, "994-monitor", str(self.dest), own_pane="%9", sleep=sleep,
+                      proc_root=NO_PROC, timeout=3)
+        self.assertEqual(rc, 1)
+        self.assertTrue(any("3 秒內 claude 沒結束" in m for m in self.msgs), self.msgs)
+        self.assertFalse(any("讀不到畫面" in m for m in self.msgs), self.msgs)
+        self.assertFalse(self.started)
 
     def test_a_screen_unreadable_until_the_timeout_says_exit_was_sent(self):
         self.exits_on_exit = False
