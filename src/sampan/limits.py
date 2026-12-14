@@ -3,7 +3,8 @@
 `count` turns the process table, the tmux panes, the registry, the reservations and the dispatch phases into one
 number per owner; `decide` is the pure rule (count + what the call adds + the memory light → ok / warn / refuse);
 `check` does the I/O around it: sample the machine, take the reservation lock, decide, write a reservation, and on a
-refusal or warning list sessions the user could stop. sampan never stops a session for the user.
+refusal or warning list sessions the user could stop. Except for a session a person switched wake on for at a
+terminal (`sampan wake on`, stopped by sampan connect when idle: wakework.py), sampan never stops a session for the user.
 
 This is a guard against accidents, not a security boundary: an agent can start `claude` by hand, and it is still counted."""
 import fcntl

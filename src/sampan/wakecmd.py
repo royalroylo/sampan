@@ -67,8 +67,10 @@ def cmd_wake(cfg, run, out, action, names, *, isatty=None, pid=None, lookup=None
     if owner != mine:
         out(f"⚠ 這是 {owner or '（未分 owner）'} 的 session，開了之後它的頻道訊息會叫醒它")
     out(EXPLAIN.format(name=reg.tmux, minutes=cfg.wake.idle_stop_min))
-    if owner not in cfg.notify:
-        out(f"⚠ 沒有 [notify.{owner}]：叫不醒或叫醒失敗時只會寫 actions.log，不會通知")
+    told = wakeswitch.notice_owner(cfg, reg.profile)
+    if not told or told not in cfg.notify:
+        out(f"⚠ 沒有 [notify.{told or '<owner>'}]：叫不醒或叫醒失敗時只會寫 actions.log，不會通知"
+            "（設好後用 sampan notify test 確認）")
     return 0
 
 

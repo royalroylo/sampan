@@ -648,10 +648,18 @@ def cmd_connect(cfg, run, out, *, once=False, wait=IDLE_WAIT):
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     conn.hooks.log("sampan connect 開始")
+    worker = None
+    if not once:  # the wake switch's reattaches and idle stops (0.38) run beside the loop, never in it
+        from .wakework import WakeWorker
+        worker = WakeWorker(cfg, run, stop)
+        worker.start()
     try:
         result = run_loop(cfg, run, conn, store, stop=stop, once=once, wait=wait,
                           creds_changed=None if once else credentials_watcher(cfg, _utcnow, current_version()))
     finally:
+        stop.set()
+        if worker is not None:
+            worker.join()  # a stop or a launch in progress is given a moment; one cut short fails closed (its claim)
         conn.hooks.log("sampan connect 結束")
         store.close()
         lock.close()

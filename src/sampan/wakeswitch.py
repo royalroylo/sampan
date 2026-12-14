@@ -193,6 +193,16 @@ def mark(entry):
     return "suspended" if entry.get("suspended") else "on"
 
 
+def notice_owner(cfg, profile):
+    """Whose [notify.<owner>] hears about this session: its owner in [limits.owners]; else [tree] owner (the machine's
+    own); else the one [notify.*] there is, when there is exactly one. "" = nobody (actions.log only; doctor warns)."""
+    owner = cfg.limits.owner_of(profile) or getattr(cfg.tree, "owner", "") or ""
+    if owner:
+        return owner
+    named = [k for k in cfg.notify if k]
+    return named[0] if len(named) == 1 else ""
+
+
 def wake_ok(row, ents):
     """Whether row's session is one sampan may wake and idle-stop: a registered Claude session, not retired, switched on
     and not suspended. ents: entries()."""
