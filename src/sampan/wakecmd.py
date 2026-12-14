@@ -82,7 +82,9 @@ def cmd_wake(cfg, run, out, action, names, *, isatty=None, pid=None, lookup=None
 def _bindings_changed(cfg):
     """The hub hears the new idle/offline at the next pass, not up to a minute later (as channel join/leave do)."""
     from pathlib import Path
-    if not (Path(cfg.state_dir) / "remote.db").exists():
+
+    from .remote_store import DB_FILE
+    if not (Path(cfg.state_dir) / DB_FILE).exists():
         return  # never connected: nothing to tell, and nothing to create
     try:
         from . import hubproto as hp

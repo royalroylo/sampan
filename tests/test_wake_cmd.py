@@ -127,5 +127,29 @@ class WakeCmdTest(unittest.TestCase):
         self.assertIsNone(person.needs_person("wake", Namespace(action="list")))
 
 
+
+class BindingsChangedTest(unittest.TestCase):
+    def test_wake_on_tells_the_hub_at_the_next_pass(self):
+        from sampan import remote, wakecmd
+        from sampan.connect import BINDINGS_CHANGED
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_env(Path(tmp))
+            cfg.state_dir.mkdir(parents=True, exist_ok=True)
+            remote.open_store(cfg).close()
+            wakecmd._bindings_changed(cfg)
+            store = remote.open_store(cfg)
+            try:
+                self.assertTrue(store.get(BINDINGS_CHANGED, None))
+            finally:
+                store.close()
+
+    def test_never_connected_creates_nothing(self):
+        from sampan import wakecmd
+        from sampan.remote_store import DB_FILE
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_env(Path(tmp))
+            wakecmd._bindings_changed(cfg)
+            self.assertFalse((cfg.state_dir / DB_FILE).exists())
+
 if __name__ == "__main__":
     unittest.main()
