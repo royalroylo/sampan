@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.38.0] - Unreleased
+## [0.38.0] - 2026-12-14
 
 Upgrading: the machine where the session lives only (the hub, its database and the wire protocol do not change; other members' machines need not upgrade). After upgrading, **restart `sampan connect`** (`sampan connect restart`): the wake worker runs inside it. Nothing changes for a session until a person runs `sampan wake on <name>` for it at a terminal. See [docs/en/hub.md](docs/en/hub.md#waking-a-stopped-session-for-a-channel-message-038).
 
@@ -15,6 +15,10 @@ Upgrading: the machine where the session lives only (the hub, its database and t
 - **Repeated failures**: a start that fails or a session that exits right after is tried once more; then the message fails with `not-running` (its text never says resend). Three failed wakes in a row suspend the switch (the owner is told once; messages are then refused like a session without it) until `sampan wake on` again.
 - `list_sessions` has `wake` (`on`, `suspended`, `""`) on every session; `sampan status` adds 「醒」 to the state of a session with the switch. `doctor` reports a broken `wake.json`, a wrong `[wake]` value, a switch whose owner has no `[notify.<owner>]`, and a suspension. `[wake] idle_stop_min` is the only new setting.
 - **`sampan connect` and `sampan mcp serve` read a changed `config.toml` again** (a profile added with `sampan profile add` no longer needs `connect restart`, and `list_sessions` no longer shows its sessions as stopped): `profiles`, `codex`, `notify`, `wake`, `limits` and `tree` are taken in place; a file that cannot be read, is still being written or has no profile keeps the old values and is tried again. `connect` sends a hello right after. The hub address, the account and the rest still need `sampan connect restart`; `connect status` and `doctor` warn when connect has not taken a change for 2 minutes or has failed to read it for 10.
+
+### Fixed
+- A wake (or `send --restore`) was refused with "others still have N unused places" although the other owners had used theirs: the first look reads no tmux panes, so every running agent counted under no owner and each `[limits.owners]` owner seemed to have none. That look now leaves the other owners' reserve out; the check right before the launch has the panes and still holds it (`why="owner"`).
+- The test of `sampan tree prune --runtime` wrote its events at a fixed date and failed once 24 hours had passed (a test only; nothing in sampan changed).
 
 ### Changed
 - `sampan connect`'s own loop no longer reattaches anything; a reattach and an idle stop run in a worker thread beside it, so pull and hello never wait for them. The worker is given 15 seconds when connect ends.
