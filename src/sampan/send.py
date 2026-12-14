@@ -46,6 +46,7 @@ from .status import State, status_rows_light
 from .textwidth import text_width
 from .tmux import Tmux
 from .update import current_version
+from . import wakeswitch
 
 POLL_S = 2
 NOT_SEEN_GRACE_S = 15  # right after delivery the transcript may not have the message yet
@@ -753,7 +754,7 @@ def _deliver(cfg, run, d, row, sleep, now, save, items, work=None):
         rung = [x for x in items if x.state == "queued" and x.status == "rung"
                 and (x.to_id == d.to_id if d.to_id else x.to_name == d.to_name)]
         doorbell.give_up_if_old(items.conn, d.to_id or d.to_name, rung, now, lambda line: _log(cfg, "send", line))
-    if dispatch.from_channel(d) and _channel_blocked(cfg, run, items, d, row, now):
+    if dispatch.from_channel(d) and _channel_blocked(cfg, run, items, d, row, now, wake_pass=True):
         return
     if _stopping(cfg, (row.id if row is not None else "") or d.to_id, now):  # nothing is pasted, rung or pressed into it
         d.reason = REASON_STOPPING
@@ -894,14 +895,14 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
     if row.state == State.RETIRED:  # retired after it was sent (or while it was up): never reattached, never left waiting
         why = send_restore.FAIL_RETIRED.format(name=row.name)
         for x in group:
-            _finish(x, "failed", now, why)
+            _restore_fail(x, why, now)
         _log(cfg, "send", f"派工 {'、'.join(x.id for x in group)}：{why}")
         return True
     want = next((x.extra[send_restore.PROFILE] for x in group if x.extra.get(send_restore.PROFILE)), "")
     if want and row.state == State.RUNNING and row.profile != want:  # started by someone else meanwhile: the switch is lost
         why = send_restore.FAIL_PROFILE_LOST.format(name=row.name, profile=row.profile, want=want)
         for x in group:
-            _finish(x, "failed", now, why)
+            _restore_fail(x, why, now)
         _log(cfg, "send", f"派工 {'、'.join(x.id for x in group)}：{why}")
         return True
     first = next((x for x in group if x.extra.get(send_restore.PHASE)), None)
@@ -917,21 +918,36 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
             and x.extra.get(send_restore.PHASE) in send_restore.ACTIVE and not _for_target(x, row)
             and not _orphan(x, now)}
     tree_ids = tuple(x.id for x in group if x.extra.get("tree"))  # restore_child's own: judged by the final Gate alone, in block mode
-    over = None if run is None or tree_ids else (lambda: limits.room_hint(cfg, run, row, items))
+    woken = [x for x in group if x.extra.get(wakeswitch.CHANNEL_MARK)]  # channel messages that wake it (0.38)
+    if woken and phase == "" and (left := _room_retry_left(woken, now)) > 0:
+        d.reason = _room_reason(woken, left)  # no room at the last look: looked at again every ROOM_RETRY_S, not every round
+        return True
+    # a wake counts against the limit in block mode whatever count_mode says: a full machine is one it cannot wake (W4)
+    over = None if run is None or tree_ids else (lambda: limits.room_hint(cfg, run, row, items, block=bool(woken)))
     step = send_restore.decide(row, phase, age, others_active=len(held), rc=steps.rc_wanted(cfg, row), over_limit=over)
     if step.kind == "wait" and step.reason.startswith(send_restore.REASON_LIMIT[:5]):
         for x in group:  # the queue limit counts from the first time it had to wait for room
             x.extra.setdefault(send_restore.LIMIT_WAIT_AT, _iso(now))
+        _note_no_room(woken, step.reason, now)
+        if woken:
+            d.reason = _room_reason(woken, wakeswitch.ROOM_RETRY_S)
+            save()
+            return True
     if step.kind == "ready":
         _set_phase(group, send_restore.READY_PHASE, now)
+        if woken and phase in (send_restore.STARTING, send_restore.RC):
+            _woke(cfg, row.name, row.id, woken, now)
         save()
         return False
     if step.kind == "wait":
         d.reason = step.reason
         return True
     if step.kind == "fail":
+        retry = step.reason == send_restore.FAIL_DIED.format(name=row.name)  # nothing is left running: one more launch is safe
+        group = _wake_failed(cfg, row.id, group, step.reason, now, retry=retry)
         for x in group:
-            _finish(x, "failed", now, step.reason)
+            if x.state == "queued" and not x.extra.get(wakeswitch.CHANNEL_MARK):
+                _finish(x, "failed", now, step.reason)
         _log(cfg, "send", f"派工 {'、'.join(x.id for x in group)}：{step.reason}")
         return True
     if work is None:  # launch / rc: only a look that may do the work claims it
@@ -942,13 +958,17 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
         if n >= send_restore.MAX_LAUNCHES:  # up and down again, twice: not a thing to keep launching
             why = send_restore.FAIL_AGAIN.format(n=n, name=row.name)
             for x in group:
-                _finish(x, "failed", now, why)
+                _restore_fail(x, why, now)
             _log(cfg, "send", f"派工 {'、'.join(x.id for x in group)}：{why}")
             return True
         group = _context_recheck(cfg, group, row, now)  # an agent's reattach of a big conversation: once, here
         if not group:
             return True
-        warn = "" if tree_ids else limits.hint_warning(cfg, row)  # over the count limit and only warned: said beside the reason
+        for x in woken:  # a ring from before it stopped is the old process's: the one that comes up is rung afresh
+            if x.status == "rung":
+                doorbell.drop_from_ring(items.conn, x.to_id, x.id)
+                x.status = ""
+        warn = "" if tree_ids or woken else limits.hint_warning(cfg, row)  # over the count limit and only warned: said beside the reason
         _set_phase(group, send_restore.LAUNCHING, now, send_restore.REASON_RESTORING + (f"（{warn}）" if warn else ""))
         for x in group:
             x.extra = {**x.extra, send_restore.LAUNCHES: n + 1}
@@ -960,7 +980,92 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
         profile = ""
     work.append((step.kind, row.name, row.id, [x.id for x in group], profile, tree_ids))
     _log(cfg, "send", f"派工 {'、'.join(x.id for x in group)}：{send_restore.REASON_RESTORING if step.kind == 'launch' else send_restore.REASON_RC}（{row.name}）")
+    if woken and step.kind == "launch":
+        r = woken[0].extra.get("remote") or {}
+        actionlog.append(cfg, "wake", [f"叫醒 {row.name}#{row.id[:8]}：頻道 {r.get('channel') or '?'} 的 {r.get('public') or '?'}"
+                                       f"（{r.get('person') or '?'}）傳來的訊息 {'、'.join(x.id for x in woken)}"])
     return True
+
+
+def _restore_fail(x, why, now):
+    """A reattach of x's target cannot go on: x fails with why. A channel message that would have woken its session
+    (0.38) fails with the code the hub knows for it (not-running: the sender reads 「對方 session 沒在執行」), and its own
+    text never says resend (a channel message cannot be resent)."""
+    if x.extra.get(wakeswitch.CHANNEL_MARK) and channel.info(x):
+        channel.fail(x, "not-running", now)
+        x.reason = wakeswitch.FAIL_TEXT.format(why=why.split("；")[0])
+    else:
+        _finish(x, "failed", now, why)
+
+
+def _wakes(cfg, ids):
+    """Whether any of these queued dispatches is a channel message waking its session."""
+    try:
+        return any(x.extra.get(wakeswitch.CHANNEL_MARK) for x in dispatch.load(cfg.state_dir, ids=list(ids))
+                   if x.id in ids and x.state == "queued")
+    except (dispatch.DispatchError, OSError):
+        return False
+
+
+def _wake_failed(cfg, target_id, group, why, now, *, retry):
+    """A launch for group failed (why). For the channel messages among them it is one failed wake of the session
+    (wake.json, whatever the message): with retry and a launch left (MAX_LAUNCHES) they wait for the next look, which
+    launches again; otherwise, or when this failure suspends the switch (SUSPEND_AFTER in a row), they fail. The others
+    of the group are left for the caller. Returns group."""
+    woken = [x for x in group if x.extra.get(wakeswitch.CHANNEL_MARK)]
+    if not woken:
+        return group
+    suspended = False
+    try:
+        _n, suspended = wakeswitch.record_fail(cfg.state_dir, target_id, now)
+    except (wakeswitch.WakeError, OSError) as e:
+        _log(cfg, "send", f"叫醒失敗沒記進 wake.json：{e}")
+    if suspended:
+        actionlog.append(cfg, "wake", [f"暫停叫醒 {target_id[:8]}：{wakeswitch.SUSPEND_WHY.format(n=wakeswitch.SUSPEND_AFTER)}"
+                                       f"（sampan wake on 解除）"])
+    for x in woken:
+        if retry and not suspended and x.extra.get(send_restore.LAUNCHES, 0) < send_restore.MAX_LAUNCHES:
+            x.extra = {**x.extra, send_restore.PHASE: "", send_restore.PHASE_AT: _iso(now)}
+            x.reason = wakeswitch.FAIL_TEXT.format(why=why.split("；")[0]) + "，再試一次"
+        else:
+            _restore_fail(x, why, now)
+    return group
+
+
+def _woke(cfg, name, target_id, woken, now):
+    """The session is up and idle after a wake: the failure count starts again and the time is kept (S: not idle right after)."""
+    try:
+        wakeswitch.record_ok(cfg.state_dir, target_id, now)
+    except (wakeswitch.WakeError, OSError) as e:
+        _log(cfg, "send", f"叫醒成功沒記進 wake.json：{e}")
+    actionlog.append(cfg, "wake", [f"已叫醒 {name}#{target_id[:8]}（派工 {'、'.join(x.id for x in woken)}）"])
+
+
+def _room_retry_left(woken, now):
+    """Seconds before a wake that found no room is looked at again (0: now)."""
+    last = [t for t in (parse_iso(x.extra.get(wakeswitch.ROOM_AT)) for x in woken) if t is not None]
+    if not last:
+        return 0
+    return max(0, wakeswitch.ROOM_RETRY_S - int((now - max(last)).total_seconds()))
+
+
+def _room_reason(woken, left):
+    why = next((x.extra.get(wakeswitch.ROOM_WHY) for x in woken if x.extra.get(wakeswitch.ROOM_WHY)), "")
+    return wakeswitch.ROOM_TEXT.format(why=why or "沒有位置", minutes=max(1, -(-left // 60)))
+
+
+def _note_no_room(woken, reason, now):
+    for x in woken:
+        x.extra = {**x.extra, wakeswitch.ROOM_AT: _iso(now), wakeswitch.ROOM_WHY: _limit_why(reason)}
+
+
+def _limit_why(reason):
+    """The why inside send_restore.REASON_LIMIT's text."""
+    head = send_restore.REASON_LIMIT.split("{")[0]
+    if not reason.startswith(head):
+        return reason
+    rest = reason[len(head):]
+    return rest[:-1] if rest.endswith("）") else rest
 
 
 def _context_recheck(cfg, group, row, now):
@@ -968,12 +1073,12 @@ def _context_recheck(cfg, group, row, now):
     conversation as it is now (ctxcheck), once, when the launch is claimed. One that is over a limit fails by itself
     (the rest of the group go on); a person's are not looked at. The size is not measured every round: finding the
     conversation file is a search."""
-    if all(x.from_kind == "terminal" for x in group):
-        return group
+    if all(x.from_kind == "terminal" or x.extra.get(wakeswitch.CHANNEL_MARK) for x in group):
+        return group  # a person's, or a wake a person switched on at the terminal (its size is theirs to watch)
     tokens = ctxcheck.context_tokens(cfg, row.agent, row.profile, row.sid)
     left = []
     for x in group:
-        why = None if x.from_kind == "terminal" else ctxcheck.problem(
+        why = None if x.from_kind == "terminal" or x.extra.get(wakeswitch.CHANNEL_MARK) else ctxcheck.problem(
             cfg, tokens, x.extra.get(ctxcheck.CONTEXT_K), ask_number=not x.extra.get("tree"))
         if why:
             _finish(x, "failed", now, why)
@@ -1013,15 +1118,21 @@ def _restore_work(cfg, run, job, *, sleep, snapshot_fn, status_fn, now):
         _log(cfg, "send", f"派工 {'、'.join(ids)}：接回前讀不到派工，沒做：{e}")
         return
     gate = None
+    waking = _wakes(cfg, ids)
     try:
         if kind == "launch":
-            gate = _launch_gate(cfg, run, name, target_id, profile, block=bool(tree_ids))
+            gate = _launch_gate(cfg, run, name, target_id, profile, block=bool(tree_ids) or waking)
             if gate is not None and not gate.passed:  # no room after all: back in line, not a failed start
                 plain = [i for i in ids if i not in tree_ids]
                 if tree_ids:  # 0.37 has no queue for a tree reattach: it fails, and the others of the group wait as before
                     _fail_tree(cfg, [i for i in ids if i in tree_ids], gate, now)
                 if plain:
                     _back_to_waiting(cfg, plain, gate, now)
+                return
+            if waking and not Tmux(run).server_running():  # sampan connect never starts a tmux server (its environment is launchd's)
+                if gate is not None:
+                    gate.give_back()
+                _back_to_waiting(cfg, ids, None, now, why=wakeswitch.NO_TMUX)
                 return
             try:
                 why = restore_mod.start_one(cfg, run, name, sleep=sleep, target_id=target_id, profile=profile)
@@ -1044,13 +1155,18 @@ def _restore_work(cfg, run, job, *, sleep, snapshot_fn, status_fn, now):
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=ids) as items:
             group = [x for x in items if x.id in ids and x.state == "queued"]
             if why:
+                text = send_restore.FAIL_START.format(why=why)
+                group = _wake_failed(cfg, target_id, group, text, now, retry=True)  # nothing started: one more launch is safe
                 for x in group:
-                    _finish(x, "failed", now, send_restore.FAIL_START.format(why=why))
-                _log(cfg, "send", f"派工 {'、'.join(ids)}：{send_restore.FAIL_START.format(why=why)}")
+                    if x.state == "queued" and not x.extra.get(wakeswitch.CHANNEL_MARK):
+                        _finish(x, "failed", now, text)
+                _log(cfg, "send", f"派工 {'、'.join(ids)}：{text}")
             elif kind == "launch":
                 _set_phase(group, send_restore.STARTING, now, send_restore.REASON_STARTING)
             else:
                 _set_phase(group, send_restore.READY_PHASE, now)
+                if woken := [x for x in group if x.extra.get(wakeswitch.CHANNEL_MARK)]:
+                    _woke(cfg, name, target_id, woken, now)
     except (dispatch.DispatchError, OSError) as e:
         _log(cfg, "send", f"派工 {'、'.join(ids)}：接回的結果寫不進去：{e}")
 
@@ -1082,10 +1198,11 @@ def _launch_gate(cfg, run, name, target_id, profile, block=False):
     return limits.Gate(cfg, run, lambda _l: None, reg.tmux, profile or reg.profile or cfg.codex.profile, block=block)
 
 
-def _back_to_waiting(cfg, ids, gate, now):
+def _back_to_waiting(cfg, ids, gate, now, why=None):
     """The final check said no: phase back to "", one launch less, the reason says waiting for room; the first time
-    it waits is remembered (the queue limit counts from there). Not a failure."""
-    why = gate.outcome.verdict.reason if gate.outcome is not None else ""
+    it waits is remembered (the queue limit counts from there). Not a failure. why: said instead of the gate's reason."""
+    if why is None:
+        why = gate.outcome.verdict.reason if gate is not None and gate.outcome is not None else ""
     try:
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=ids) as items:
             group = [x for x in items if x.id in ids and x.state == "queued"]
@@ -1095,6 +1212,10 @@ def _back_to_waiting(cfg, ids, gate, now):
                            send_restore.LAUNCHES: n}
                 x.extra.setdefault(send_restore.LIMIT_WAIT_AT, _iso(now))
                 x.reason = send_restore.REASON_LIMIT.format(why=why)
+            woken = [x for x in group if x.extra.get(wakeswitch.CHANNEL_MARK)]
+            _note_no_room(woken, send_restore.REASON_LIMIT.format(why=why), now)
+            for x in woken:
+                x.reason = _room_reason(woken, wakeswitch.ROOM_RETRY_S)
         _log(cfg, "send", f"派工 {'、'.join(ids)}：{send_restore.REASON_LIMIT.format(why=why)}")
     except (dispatch.DispatchError, OSError) as e:
         _log(cfg, "send", f"派工 {'、'.join(ids)}：沒有額度，狀態寫不回去：{e}")
@@ -1120,11 +1241,11 @@ def _for_target(x, row):
     return x.to_id == row.id if x.to_id else x.to_name == row.name
 
 
-def _channel_blocked(cfg, run, items, d, row, now):
+def _channel_blocked(cfg, run, items, d, row, now, wake_pass=False):
     """The checks a received channel message passes before anything of it reaches the session (channel.gate). True: not
     now; it leaves any ring that holds it, and fails when it never can."""
     local = dispatch.from_local_channel(d)
-    verdict = channel_local.verdict(cfg, run, d, row, now, conn=items.conn) if local else channel.gate(cfg, run, d, row, now)
+    verdict = channel_local.verdict(cfg, run, d, row, now, conn=items.conn) if local else channel.gate(cfg, run, d, row, now, wake_pass=wake_pass)
     if verdict is None:
         return False
     if d.status == "rung":

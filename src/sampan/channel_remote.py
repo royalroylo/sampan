@@ -6,7 +6,7 @@ what goes back. The twin of remote.py for the channel path (nothing here is sign
 """
 from datetime import datetime, timezone
 
-from . import actionlog, channel, deliveries, dispatch, remote
+from . import actionlog, channel, deliveries, dispatch, remote, send_restore, wakeswitch
 from . import hubproto as hp
 from .connect import Rejected
 from .status import State, status_rows_light
@@ -149,10 +149,16 @@ def deliver_incoming(cfg, run, store, env, now, status_fn=None, permission=None)
     if verdict is not None and verdict.kind == "drop":
         raise Rejected(verdict.code)
     row = next((r for r in (status_fn or status_rows_light)(cfg, run) if r.id == session_id), None)
-    if row is None or row.state != State.RUNNING or row.agent != "claude":
-        raise Rejected("not-running")
-    if (permission or channel.permission_problem)(cfg, run, row):
-        raise Rejected("permission-mode")
+    wakes = wakeswitch.entries(cfg.state_dir)
+    asleep = row is not None and wakeswitch.asleep(row, wakes)
+    if not asleep:
+        if row is None or row.state != State.RUNNING or row.agent != "claude":
+            raise Rejected("not-running")
+        if (permission or channel.permission_problem)(cfg, run, row):
+            raise Rejected("permission-mode")
+    # stopped with the wake switch on (0.38): taken, and reattached by sampan connect; its permission mode is judged
+    # once it is up (channel.gate, every look). Marked whenever the switch is on, so a stop in between reattaches it too
+    wake_mark = {send_restore.RESTORE: True, wakeswitch.CHANNEL_MARK: True} if wakeswitch.wake_ok(row, wakes) else {}
     sender = label(name, person, public)
     with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
         if (kept := _find(items, env["id"])) is not None:
@@ -162,10 +168,11 @@ def deliver_incoming(cfg, run, store, env, now, status_fn=None, permission=None)
             did, sender, "", "", row.name, "claude", row.profile, render_incoming(name, person, public, did, env["body"]),
             "queued", _iso(now), notify=False, from_kind="unregistered", to_id=row.id, status="queued",
             extra={remote.REMOTE: {"role": remote.IN, "id": env["id"], "channel": name, "person": person, "public": public,
-                                   "session": row.name, "expires": env["expires"]}})
+                                   "session": row.name, "expires": env["expires"]}, **wake_mark})
         items.append(d)
     remote._track(store, d.id, remote.CHANNEL_OPEN)
-    actionlog.append(cfg, "hub", [f"收到頻道訊息 {did}：{sender} → {row.name} {actionlog.body_note(cfg, env['body'])}"])
+    actionlog.append(cfg, "hub", [f"收到頻道訊息 {did}：{sender} → {row.name} {actionlog.body_note(cfg, env['body'])}"
+                                  + ("（停著，等 sampan connect 叫醒）" if asleep else "")])
     return d.id
 
 

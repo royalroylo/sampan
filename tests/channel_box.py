@@ -91,8 +91,8 @@ class Box:
         self.store.bind(name, self.id, public or self.session, self.who, primary, seat=seat)
         self.refresh()
 
-    def advance(self, cfg, run, did, *, sleep, **kw):
-        return send.advance(cfg, run, did, sleep=sleep, status_fn=self.status_fn, now=self.clock())
+    def advance(self, cfg, run, did, *, sleep, restore=True, **kw):
+        return send.advance(cfg, run, did, sleep=sleep, status_fn=self.status_fn, now=self.clock(), restore=restore)
 
     def pump(self):
         remote.pump_inbound(self.cfg, self.run, self.store, self.conn, sleep=lambda s: None, advance=self.advance, now_fn=self.clock)

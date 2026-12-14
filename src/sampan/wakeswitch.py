@@ -26,6 +26,14 @@ VERSION = 1
 FILE = "wake.json"
 SUSPEND_AFTER = 3  # failed wakes in a row (whatever the message) before the switch is suspended
 SUSPEND_WHY = "連續 {n} 次叫醒失敗"
+CHANNEL_MARK = "wake_channel"  # dispatch extra: a received channel message to a session with the switch on (with send_restore.RESTORE)
+ROOM_AT = "wake_room_at"  # dispatch extra: when the last look found no room for its wake (looked at again after ROOM_RETRY_S)
+ROOM_WHY = "wake_room_why"  # dispatch extra: why there was no room then (for the owner's notice)
+ROOM_RETRY_S = 5 * 60
+NOTIFY_EVERY_S = 30 * 60
+ROOM_TEXT = "叫不醒（{why}），{minutes} 分鐘後再試；訊息照樣排著"
+NO_TMUX = "tmux server 沒在跑"
+FAIL_TEXT = "叫醒失敗：{why}"  # a channel message's own failure text: never "resend" (a channel message cannot be resent)
 
 
 class WakeError(Exception):

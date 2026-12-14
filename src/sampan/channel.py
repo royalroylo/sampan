@@ -8,11 +8,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import dispatch, doorbell
+from . import dispatch, doorbell, wakeswitch
 from . import hubproto as hp
 from .claude_state import find_transcript, last_permission_mode
 from .procs import is_descendant, list_procs
 from .remote_store import RemoteStore
+from .clock import parse_iso
 from .status import State
 from .tmux import Tmux
 
@@ -22,6 +23,7 @@ BYPASS = "bypassPermissions"
 SKIP_FLAG = "--dangerously-skip-permissions"
 REASON_BYPASS = "這個 session 完全略過權限（bypassPermissions）"
 REASON_NO_MODE = "讀不到這個 session 的權限模式（先在它裡面打一則訊息）"
+WAKE_MODE_WAIT_S = 120  # after a wake (send_restore.START_LIMIT_S): how long an unreadable permission mode may wait
 REASON_CONFIRM_OFF = "[mcp] confirm 關著：頻道停用"
 REASON_STALE = "頻道清單過舊（sampan connect 沒在跑，或升級後還沒重啟它）"
 REASON_PAUSED = "頻道暫停中"
@@ -221,9 +223,11 @@ def membership(cfg, store, channel, person, session_id, now):
     return None
 
 
-def gate(cfg, run, d, row, now, store=None, permission=None):
+def gate(cfg, run, d, row, now, store=None, permission=None, wake_pass=False):
     """Every check a received channel message passes before any of it, a doorbell line included, reaches its session.
-    None, or a Verdict. row: the target's status row now."""
+    None, or a Verdict. row: the target's status row now. wake_pass: the delivery's own first look (send._deliver),
+    the only one where a stopped target with the wake switch on passes, to be reattached; a take, a ring or a line
+    built for a stopped row still waits."""
     r = info(d)
     expires = hp.parse_time(r.get("expires"))
     if expires is None or now >= expires:
@@ -232,9 +236,19 @@ def gate(cfg, run, d, row, now, store=None, permission=None):
         verdict = membership(cfg, s, r["channel"], r.get("person"), d.to_id, now)
     if verdict is not None:
         return verdict
+    if (wake_pass and row is not None and row.id == d.to_id and row.state == State.STOPPED
+            and d.extra.get(wakeswitch.CHANNEL_MARK)):
+        if wakeswitch.asleep(row, wakeswitch.entries(cfg.state_dir)):
+            return None  # stopped with the wake switch on (0.38): send._restoring reattaches it; the permission mode is judged once it is up
     if row is None or row.id != d.to_id or row.state != State.RUNNING or row.agent != "claude":
         return _wait("not-running", REASON_NOT_RUNNING)
     why = (permission or permission_problem)(cfg, run, row)
+    if why and d.extra.get(wakeswitch.CHANNEL_MARK) and d.extra.get("restore_phase") in ("starting", "rc", "ready"):
+        # reattached by a wake: a mode that is plainly off fails it (it would hold its place and keep the session from
+        # its idle stop for 48 hours); one that cannot be read yet gets the start's own time to show up
+        at = parse_iso(d.extra.get("restore_at"))
+        if why != REASON_NO_MODE or at is None or (now - at).total_seconds() > WAKE_MODE_WAIT_S:
+            return _drop("permission-mode", why)
     return _wait("permission-mode", why) if why else None
 
 

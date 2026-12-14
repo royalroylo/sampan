@@ -56,7 +56,7 @@ class Box:
         return remote.pump_inbound(self.cfg, None, self.store, self.conn, sleep=lambda s: None,
                                    advance=fake_advance or self.advance, now_fn=self.clock)
 
-    def advance(self, cfg, run, did, *, sleep):
+    def advance(self, cfg, run, did, *, sleep, restore=True):
         self.advanced.append(did)
         return self.dispatch(did)
 

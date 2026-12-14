@@ -455,7 +455,8 @@ def pump_inbound(cfg, run, store, conn, *, sleep, advance=None, now_fn=_utcnow, 
             continue
         if d.state not in dispatch.FINISHED:
             try:
-                d = advance(cfg, run, d.id, sleep=sleep, **({"status_fn": status_fn} if status_fn else {}))
+                # restore=False: a reattach (a wake, 0.38) takes a minute; sampan connect's wake worker does it, never this loop
+                d = advance(cfg, run, d.id, sleep=sleep, restore=False, **({"status_fn": status_fn} if status_fn else {}))
             except (dispatch.DispatchError, OSError):
                 continue
             r = info(d) or r
