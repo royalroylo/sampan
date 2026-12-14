@@ -339,6 +339,31 @@ With `dispatch_result` on a channel dispatch, **the other side's answer is in `r
 1. **The hub first**: stop the old hub, upgrade, start it. `hub serve` migrates the database to version 3 after a backup (`hub.db.bak-v2-<time>`). Going back to 0.32 means restoring the backup (as under "Upgrading to 0.32").
 2. **Then each machine**: after upgrading, **restart `sampan connect`**, close old `sampan` screens and restart the sessions you will join (an old MCP server does not handle channels and `join` refuses it). Old clients receive no channel messages.
 
+## Waking a stopped session for a channel message (0.38)
+
+A session that is normally stopped (a desk that answers members' questions, say) comes up when a channel message arrives and stops itself after a long idle spell, so it does not hold a place all day. **Only the machine the session is on needs 0.38**; the hub and other members' machines do not.
+
+```bash
+sampan wake on desk     # only you, at an ordinary terminal (an agent or no tty is refused)
+sampan wake list        # who has it, owner, when it was switched on, last wake, why suspended (anyone may list)
+sampan wake off desk
+```
+
+- **Who can have it**: a Claude session that is not retired; a running one must pass the channel permission check (permissions skipped altogether is refused). The switch lives in the state folder's `wake.json`, keyed by the registry id (rename, switch and move keep it; `forget` removes it), never in the registry; an older sampan does not read it, which is the same as every switch off. No MCP tool changes it; `list_sessions` has `wake` (`on`, `suspended`, `""`) on every row, and `sampan status` adds 「醒」 to the state.
+- **When a message comes**: while it is stopped the hub sees it as **idle** (not offline), so members send as usual. The message is taken and `sampan connect` reattaches the session (the same reattach as `send --restore`, at most 2 at a time, shared with it); once it is up and idle its doorbell rings as for any channel message and the agent uses `inbox_take` and `reply`. The permission mode is checked again after the reattach: permissions plainly skipped fails that message with `permission-mode`; an unreadable mode may wait up to 120 seconds. The first answer takes a minute or two longer.
+- **When it cannot be woken** (the count is full — a wake always counts in block mode, whatever `count_mode` says — the memory light is red, or no tmux server is running): the message stays queued and **the sender gets no reply**; it is looked at again every 5 minutes until its 48 hours run out, and the owner's `[notify.<owner>]` command runs (at most every 30 minutes per session). **sampan never stops another session to make room.** The owner is the one in `[limits.owners]`, else `[tree] owner`, else the only `[notify.*]` there is; with none, only actions.log is written and `doctor` warns.
+- **Repeated failures**: a start that fails, or a session that exits right after starting, is tried once more; if that fails too the message fails with `not-running` (the sender reads that the session is not running). Three failed wakes in a row **suspend** the switch (the owner is told once); it then behaves as if off until you run `sampan wake on` again.
+- **Idle stop**: a session with the switch on that has been idle (its own light says idle, nothing it sent or received is unfinished, not in `[tree] never_stop`) for `[wake] idle_stop_min` minutes (default 120, at least 30; counted from the later of its transcript time and its last wake) is stopped by `sampan connect` the way `sampan stop <name>` stops it: `/exit`, the background-work question answered Stay, **never forced**. If it is held back it is looked at again next round (5 minutes); after 3 in a row the owner is told. Sessions without the switch are not touched.
+- `sampan connect`'s own loop does no reattach and no stop; both run in a worker thread beside it, so pull and hello never wait. A machine with the switch on therefore needs `sampan connect` running all the time (`sampan connect install`).
+
+### `sampan connect` reads a changed config by itself (0.38)
+
+After `sampan profile add` or an edit of `config.toml`, `sampan connect` and every session's `sampan mcp serve` pick up the new `profiles`, `codex`, `notify`, `wake`, `limits` and `tree` (no `connect restart`); `connect` sends a hello right after. A file that cannot be read, is still being written, or has no profile at all keeps the old values and is tried again. The hub address, the account and the rest still need `sampan connect restart`. `sampan connect status` and `doctor` warn when connect has not taken a change for 2 minutes, or has failed to read it for 10.
+
+### Upgrading to 0.38
+
+Upgrade the machine the session is on: `sampan update`, then **`sampan connect restart`** (the worker runs in the new connect). Set up `[notify.<owner>]` and pass `sampan notify test`, then `sampan wake on <name>`. Limits: the switch guards against accidents, it is not a security boundary (an agent with Bash under the same system account can edit `wake.json`); Codex sessions cannot have the switch and cannot join hub channels yet (Codex starts its MCP servers from a shared background service, so sampan cannot tell which session is calling); `send` between your own machines (`machine/session`) does not wake anything.
+
 ## Local channels: sessions on one machine messaging each other (0.34)
 
 Channels (the previous section) are between **different people**; a local channel is between sessions **on the same machine**, **without the hub** and without signing in. Joined sessions message each other **without a question per message** (`send` still asks every time, unchanged). They can share a profile, or belong to two people on different profiles (say two people sharing a development machine).

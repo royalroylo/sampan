@@ -3,6 +3,28 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.38.0] - Unreleased
+
+Upgrading: the machine where the session lives only (the hub, its database and the wire protocol do not change; other members' machines need not upgrade). After upgrading, **restart `sampan connect`** (`sampan connect restart`): the wake worker runs inside it. Nothing changes for a session until a person runs `sampan wake on <name>` for it at a terminal. See [docs/en/hub.md](docs/en/hub.md#waking-a-stopped-session-for-a-channel-message-038).
+
+### Added
+- **Wake on a channel message**: `sampan wake on <session>` / `off <session>` / `list`. Only a person at a terminal (caller is the terminal, stdin and stdout are ttys) can switch it; no MCP tool changes it; `list` is for anyone. Claude sessions only, not retired; a running session must pass the channel permission check. The switch lives in `state/wake.json` (keyed by the registry id, so rename, switch and move keep it; `forget` removes it), never in the registry; an older sampan does not read it, which is the same as every switch off.
+- A stopped session with the switch on is reported **idle** in hello's channel bindings, so members' messages are not refused as offline. When one comes, it is taken and `sampan connect` reattaches the session (the same `restore` as `send --restore`, sharing its 2 places), then rings its doorbell as usual (`inbox_take`, `reply`). The permission mode is checked again once it is up: plainly off fails the message with `permission-mode`; unreadable may wait up to 120 seconds.
+- **Idle stop**: a session with the switch on that has been idle (its own light, nothing on its way to or from it, not in `[tree] never_stop`) for `[wake] idle_stop_min` minutes (default 120, at least 30; the later of its transcript time and its last wake) is stopped by `sampan connect` the way `sampan stop <name>` stops it: `/exit`, the background-work question answered Stay, never forced. Held back three times in a row, the owner is told once.
+- **When it cannot be woken** (the count is full, in block mode whatever `count_mode` says, the memory light is red, or no tmux server is running): the message stays queued (no reply to the sender), it is looked at again every 5 minutes until its 48 hours run out, and the owner's `[notify.<owner>]` command is run at most every 30 minutes. sampan never stops another session to make room. The owner is the one in `[limits.owners]`, else `[tree] owner`, else the only `[notify.*]` there is.
+- **Repeated failures**: a start that fails or a session that exits right after is tried once more; then the message fails with `not-running` (its text never says resend). Three failed wakes in a row suspend the switch (the owner is told once; messages are then refused like a session without it) until `sampan wake on` again.
+- `list_sessions` has `wake` (`on`, `suspended`, `""`) on every session; `sampan status` adds 「醒」 to the state of a session with the switch. `doctor` reports a broken `wake.json`, a wrong `[wake]` value, a switch whose owner has no `[notify.<owner>]`, and a suspension. `[wake] idle_stop_min` is the only new setting.
+- **`sampan connect` and `sampan mcp serve` read a changed `config.toml` again** (a profile added with `sampan profile add` no longer needs `connect restart`, and `list_sessions` no longer shows its sessions as stopped): `profiles`, `codex`, `notify`, `wake`, `limits` and `tree` are taken in place; a file that cannot be read, is still being written or has no profile keeps the old values and is tried again. `connect` sends a hello right after. The hub address, the account and the rest still need `sampan connect restart`; `connect status` and `doctor` warn when connect has not taken a change for 2 minutes or has failed to read it for 10.
+
+### Changed
+- `sampan connect`'s own loop no longer reattaches anything; a reattach and an idle stop run in a worker thread beside it, so pull and hello never wait for them. The worker is given 15 seconds when connect ends.
+
+### Known limits
+1. The switch is an accident guard, not a security boundary: an agent with Bash under the same system account can edit `state/wake.json` or open a terminal of its own.
+2. Codex sessions cannot switch wake on and cannot join hub channels in this version: the Codex CLI starts its MCP servers from one shared app-server daemon outside the session's tmux pane, so sampan cannot tell which session called (left for a later version).
+3. A member sees a sleeping session as idle; its first answer takes a minute or two (the reattach). Same-person messages between your own machines (`send` to `machine/session`) do not wake anything, and a published session that is stopped is still shown offline.
+4. The idle stop saves the registry first, like `sampan stop` (the whole machine, as the hourly save does). Its 120-second bound is not enforced on the thread: a stop that hangs delays the next wake.
+
 ## [0.37.1] - 2026-12-13
 
 ### Fixed
