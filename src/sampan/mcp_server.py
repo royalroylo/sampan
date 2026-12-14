@@ -1386,7 +1386,10 @@ class Server:
             except Exception as e:  # noqa: BLE001  a reading that fails never stops the watcher
                 _log(f"記憶體取樣失敗：{e!r}")
             try:
-                self.reloader.maybe()
+                self.reloader.maybe()  # a profile added since the server started (0.38)
+            except Exception as e:  # noqa: BLE001  never in the way of the watch itself
+                _log(f"重讀設定失敗：{e!r}")
+            try:
                 self.watch_once()
             except Exception as e:  # noqa: BLE001  the watcher thread must outlive any one bad pass
                 _log(f"派工監看這一輪失敗：{e!r}")
