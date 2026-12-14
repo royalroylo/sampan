@@ -69,7 +69,7 @@ if __name__ == "__main__":
 
 from unittest import mock  # noqa: E402
 
-from sampan import channel, dispatch, send, send_restore  # noqa: E402
+from sampan import channel, send, send_restore  # noqa: E402
 from tests.channel_box import Pair  # noqa: E402
 
 

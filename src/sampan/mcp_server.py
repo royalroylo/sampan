@@ -41,6 +41,7 @@ from . import (
     wakeswitch,
 )
 from . import hubproto as hp
+from .config import Reloader
 from .procs import list_procs
 from .prompts import SKIP
 from .registry import RegistryError, load_rows
@@ -467,6 +468,7 @@ class Server:
         self.status_fn, self.snapshot_fn = status_fn or status_rows, snapshot_fn
         self.watch_status_fn = status_fn
         self.owe_throttle = send.OweThrottle()
+        self.reloader = Reloader(cfg)  # a profile added after this server started is seen (0.38)
         self.client_name = None  # clientInfo.name from initialize
         self.start_of = start_of  # pid -> start time (procs.start_time); None writes no heartbeat
         self.nonce = secrets.token_hex(8)  # this instance's key in the inboxes table
@@ -599,6 +601,7 @@ class Server:
         return None
 
     def _call(self, rid, name, args):
+        self.reloader.maybe()
         try:
             refusal = self._client_asks(name)
             if refusal:
@@ -1383,6 +1386,7 @@ class Server:
             except Exception as e:  # noqa: BLE001  a reading that fails never stops the watcher
                 _log(f"記憶體取樣失敗：{e!r}")
             try:
+                self.reloader.maybe()
                 self.watch_once()
             except Exception as e:  # noqa: BLE001  the watcher thread must outlive any one bad pass
                 _log(f"派工監看這一輪失敗：{e!r}")

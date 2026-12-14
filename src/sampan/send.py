@@ -30,6 +30,7 @@ from . import (
     store,
     tree,
     treeop,
+    wakeswitch,
 )
 from . import hubproto as hp
 from . import restore as restore_mod
@@ -46,7 +47,6 @@ from .status import State, status_rows_light
 from .textwidth import text_width
 from .tmux import Tmux
 from .update import current_version
-from . import wakeswitch
 
 POLL_S = 2
 NOT_SEEN_GRACE_S = 15  # right after delivery the transcript may not have the message yet

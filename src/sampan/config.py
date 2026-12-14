@@ -562,3 +562,101 @@ def _load_notify(raw, table):
             timeout = NOTIFY_TIMEOUT_DEFAULT
         out[owner] = NotifyCfg(owner, tuple(command), timeout, tuple(k for k in body if k not in NOTIFY_KEYS), tuple(problems))
     return out
+
+
+# ---------- 0.38: a running daemon (sampan connect, mcp serve) picks up a changed config.toml ----------
+
+RELOADED = ("profiles", "all_profiles", "implicit_codex", "codex", "notify", "limits", "wake", "tree")
+SETTLE_S = 2  # a file changed less than this long ago may still be being written: it is read on a later call
+RELOAD_STATE = "connect-config.json"
+
+
+class Reloader:
+    """Reads config.toml again when it changed, and puts the parts a running daemon may take in place in cfg itself
+    (RELOADED; the hub address, the account and the rest still need a restart). In place, because cfg was handed to
+    every hook and closure when the daemon started: one swap here reaches all of them. A file that cannot be read, that
+    is still being written (SETTLE_S) or that would leave no profile at all keeps the old values; it is tried again on
+    the next call. maybe() never raises."""
+
+    def __init__(self, cfg, *, load=None, clock=None, record=False):
+        import threading
+        import time as _time
+        self.cfg = cfg
+        self._mutex = threading.Lock()  # mcp serve calls it from its watcher thread and its tool calls
+        self._load = load or (lambda path: load_config(path, home=cfg.home, state_dir=cfg.state_dir))
+        self._clock = clock or _time.time
+        self.seen = _stamp(cfg.path)
+        self.loaded_at = self._clock()
+        self.error = ""
+        self.failing_since = None
+        self.record = record  # sampan connect writes what it last read (connect status / doctor compare it)
+        if record:
+            self._write()
+
+    def maybe(self):
+        """True when new values were put in place."""
+        with self._mutex:
+            return self._maybe()
+
+    def _maybe(self):
+        st = _stamp(self.cfg.path)
+        if st is None or st == self.seen:
+            return False
+        if self._clock() - st[0] / 1e9 < SETTLE_S:
+            return False
+        try:
+            new = self._load(self.cfg.path)
+            if not new.all_profiles:
+                raise ConfigError("新的設定檔裡沒有任何 profile")
+        except Exception as e:  # noqa: BLE001  ConfigError, OSError, a half-written file…: the old values stand
+            self.error = f"{type(e).__name__}: {e}"
+            if self.failing_since is None:
+                self.failing_since = self._clock()
+            if self.record:
+                self._write()
+            return False
+        for name in RELOADED:
+            object.__setattr__(self.cfg, name, getattr(new, name))
+        self.seen, self.loaded_at, self.error, self.failing_since = st, self._clock(), "", None
+        if self.record:
+            self._write()
+        return True
+
+    def _write(self):
+        import json
+
+        from .fsutil import PRIVATE_FILE, atomic_write
+        data = {"loaded_mtime_ns": self.seen[0] if self.seen else None, "loaded_at": self.loaded_at,
+                "error": self.error, "failing_since": self.failing_since}
+        try:
+            atomic_write(Path(self.cfg.state_dir) / RELOAD_STATE, json.dumps(data) + "\n", mode=PRIVATE_FILE)
+        except OSError:
+            pass
+
+
+def _stamp(path):
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def reload_lag(cfg, now):
+    """What connect status and doctor say about sampan connect's copy of config.toml: None (fine, or no record), or
+    (level, text). A change it has not taken for 2 minutes, or 10 minutes of failing reads, is a warning."""
+    import json
+    try:
+        data = json.loads((Path(cfg.state_dir) / RELOAD_STATE).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    failing = data.get("failing_since")
+    if isinstance(failing, (int, float)) and now - failing > 600:
+        return ("warn", f"sampan connect 讀不進新的 config.toml 已超過 10 分鐘（{data.get('error') or '?'}），還在用舊設定")
+    st = _stamp(cfg.path)
+    loaded = data.get("loaded_mtime_ns")
+    if st is not None and isinstance(loaded, int) and st[0] > loaded and now - st[0] / 1e9 > 120:
+        return ("warn", "config.toml 改過，sampan connect 超過 2 分鐘還沒讀到新的設定")
+    return None

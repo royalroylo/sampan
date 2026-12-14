@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import actionlog, login, machine, remote
 from . import hubproto as hp
+from .config import Reloader
 from .connect import KEY_KID, Connector, TransportError, file_problem, load_keys, write_key
 from .hubhttp import load_credentials, transport_from_credentials
 from .update import current_version
@@ -567,7 +568,7 @@ class Pace:
 
 
 def run_loop(cfg, run, conn, store, *, stop, once=False, wait=IDLE_WAIT, sleep=time.sleep, clock=_utcnow,
-             rng=random.random, creds_changed=None):
+             rng=random.random, creds_changed=None, reload=None):
     """The daemon: a pass of the connector, then what the receiving side owes (advance what came in, queue its receipts and
     replies), then the cancels; over and over. A pass with an error, or a machine the hub does not serve (pending, revoked,
     too old), waits before the next: growing, per state, with jitter. A new credentials.toml ends a wait at once and the
@@ -579,6 +580,10 @@ def run_loop(cfg, run, conn, store, *, stop, once=False, wait=IDLE_WAIT, sleep=t
     pace = Pace(clock, wait)
     open_seen = tuple(remote.open_inbound(store))
     while not stop.is_set():
+        if reload is not None and reload():  # a changed config.toml (a profile added): the bindings' state at once
+            conn.hooks.log("讀到新的 config.toml（profiles、codex、notify、wake、limits、tree）")
+            conn.hello_now()
+            pace.poke()
         if creds_changed is not None:
             fresh = creds_changed()
             if fresh is not None:
@@ -655,7 +660,8 @@ def cmd_connect(cfg, run, out, *, once=False, wait=IDLE_WAIT):
         worker.start()
     try:
         result = run_loop(cfg, run, conn, store, stop=stop, once=once, wait=wait,
-                          creds_changed=None if once else credentials_watcher(cfg, _utcnow, current_version()))
+                          creds_changed=None if once else credentials_watcher(cfg, _utcnow, current_version()),
+                          reload=None if once else Reloader(cfg, record=True).maybe)
     finally:
         stop.set()
         if worker is not None:

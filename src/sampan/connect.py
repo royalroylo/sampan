@@ -268,6 +268,10 @@ class Connector:
                 self.hooks.log("使用須知要重新同意：執行 sampan connect consent")
             self._set_state(state)
 
+    def hello_now(self):
+        """The next pass sends a hello whatever its time (the bindings' state may have changed: a reloaded config)."""
+        self._last_hello = None
+
     def hello_due(self):
         changed = self.store.get(BINDINGS_CHANGED, "")
         if changed != self._bindings_seen:

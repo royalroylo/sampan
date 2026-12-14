@@ -161,6 +161,11 @@ def client_checks(cfg, run, *, now, platform, sampan_path, env=None, uid=None):
     running = _running(cfg)
     if running is True:
         out.append(("ok", "sampan connect 正在執行", ""))
+        import time as _time
+
+        from .config import reload_lag
+        if (lag := reload_lag(cfg, _time.time())) is not None:  # 0.38: it reads config.toml again by itself, normally within a pass
+            out.append((lag[0], lag[1], "sampan connect restart"))
     elif running is False:
         out.append(("warn", "sampan connect 沒有在執行", "sampan connect install 裝成常駐服務，或前景執行 sampan connect"))
     else:

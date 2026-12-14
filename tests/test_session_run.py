@@ -591,8 +591,9 @@ class ForgetTest(Base):
         self.assertRegex(log, r"\[forget u#[0-9a-f]{8}\]   對話還在：")
 
     def test_forget_clears_the_wake_switch(self):
-        from sampan import wakeswitch
         from datetime import datetime, timezone
+
+        from sampan import wakeswitch
         rid = next(x.id for x in load_rows(self.cfg.registry_path) if x.tmux == "u")
         other = next(x.id for x in load_rows(self.cfg.registry_path) if x.tmux == "other")
         now = datetime(2026, 12, 14, tzinfo=timezone.utc)

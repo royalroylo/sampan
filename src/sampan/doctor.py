@@ -499,6 +499,36 @@ def _tree(cfg):
     return out
 
 
+def _wake(cfg):
+    """The wake switch (0.38): nothing at all when no session has it and [wake] is fine. A broken wake.json (fail:
+    nothing is woken or idle-stopped), a wrong [wake] value (warn), and per switched-on session whether its owner's
+    notices reach anyone (warn) and whether it is suspended (warn). Reads only."""
+    from . import wakeswitch
+    out = [Check("warn", p, "改 config.toml 的 [wake]") for p in cfg.wake.problems]
+    out += [Check("info", f"[wake] 有不認得的設定：{k}", "") for k in cfg.wake.unknown]
+    try:
+        ents = wakeswitch.load(cfg.state_dir)
+    except wakeswitch.WakeError as e:
+        return out + [Check("fail", f"{e}：叫醒與閒置停全部當成關閉", "移走 state/wake.json 後，在終端機重新 sampan wake on")]
+    if not ents:
+        return out
+    try:
+        regs = {r.id: r for r in load_rows(cfg.registry_path, codex_profile=cfg.codex.profile)}
+    except RegistryError:
+        regs = {}
+    for sid, e in sorted(ents.items()):
+        reg = regs.get(sid)
+        name = reg.tmux if reg else sid[:8]
+        owner = wakeswitch.notice_owner(cfg, reg.profile if reg else "")
+        out.append(Check("info", f"{name} 開了叫醒與閒置停（{cfg.wake.idle_stop_min} 分鐘）", ""))
+        if not owner or owner not in cfg.notify:
+            out.append(Check("warn", f"{name} 開了叫醒，但 owner {owner or '（未定）'} 沒有 [notify.<owner>]：叫不醒時只寫 actions.log",
+                             "設 [notify.<owner>]（或 [limits.owners]／[tree] owner）後 sampan notify test"))
+        if wakeswitch.mark(e) == "suspended":
+            out.append(Check("warn", f"{name} 的叫醒已暫停：{(e.get('suspended') or {}).get('why') or '連續失敗'}", f"sampan wake on {name}"))
+    return out
+
+
 def _notify(cfg, now):
     """One line per [notify.<owner>] that is well formed: command[0] exists and can run (fail), when `notify test` last passed (info; warn when it is
     over 7 days, or the argv changed since). A wrong shape is said by _tree. Reads only."""
@@ -963,6 +993,7 @@ def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, whi
             + _limits(cfg, run)
             + _tree(cfg)
             + _notify(cfg, now)
+            + _wake(cfg)
             + _dispatch_store(cfg, run, now, rows_fn, alive, start_of)
             + _transcript_retention(cfg)
             + _hub(cfg, run, now, platform, sampan_path)
