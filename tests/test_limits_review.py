@@ -598,8 +598,9 @@ class OneNumberEverywhere(unittest.TestCase):
 
 class HintOwners(unittest.TestCase):
     def test_the_hint_does_not_hold_back_a_reserve_it_cannot_attribute(self):
-        """Wake on 0.38: 15 running (bob 3+, ann 2) and a limit of 16 refused with "others have unused reserve", because the
-        hint reads no panes, so every agent counted under no owner and each owner looked like it had none."""
+        """Wake on 0.38 refused with "others still have unused reserve" although the others had used theirs: the hint
+        reads no panes, so every running agent counted under no owner and each owner looked like it had none.
+        Here: limit 7, bob 3 running, ann 2 running and one more of ann's to wake."""
         toml = TOML + "\n[limits]\nmax_sessions = 7\ncount_mode = 'block'\n[limits.owners]\nann = ['alice']\nbob = ['work']\n"
         w = World(self, running=5, toml=toml, stopped=("z1",))
         rows = [Row(f"s{i}", "claude", "alice" if i < 2 else "work", f"0000000{i}-0000-4000-8000-000000000000", "/c")
@@ -612,3 +613,13 @@ class HintOwners(unittest.TestCase):
         # the check right before the launch has the panes: 5 + 1 and bob's reserve is used up, so it also says yes
         out = limits.check(w.cfg, w.runner(), name="z1", profile="alice", platform="darwin", block=True, write=False)
         self.assertEqual(out.verdict.kind, "ok", out.verdict.reason)
+
+    def test_the_gate_still_holds_the_reserve_the_hint_lets_through(self):
+        """The hint says yes whenever it cannot tell; the Gate (with panes) is the one that refuses, with why="owner"."""
+        toml = TOML + "\n[limits]\nmax_sessions = 5\ncount_mode = 'block'\n[limits.owners]\nann = ['alice']\nbob = ['work']\n"
+        w = World(self, running=3, toml=toml, stopped=("z1",))  # all of ann's; bob has none running
+        limits._HINT.clear()
+        row = status_row("z1", State.STOPPED)
+        self.assertEqual(limits.room_hint(w.cfg, w.runner(), row, [], block=True), "")
+        out = limits.check(w.cfg, w.runner(), name="z1", profile="alice", platform="darwin", block=True, write=False)
+        self.assertEqual((out.verdict.kind, out.verdict.why), ("refuse", "owner"), out.verdict.reason)

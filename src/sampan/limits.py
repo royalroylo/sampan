@@ -141,7 +141,7 @@ class Verdict:
 
 
 def decide(cnt, limits, maxn, owner, adds, red, *, reasons=(), block=False, owners_known=True):
-    """Pure. block: count the limit as `block` whatever [limits] count_mode says (a warning becomes a refusal). cnt: Count without the agent(s) being started; adds: how many this call adds (a replacement is 0). owners_known False: cnt has no pane to tell whose an agent is (every one counts under OTHERS), so the other owners' unused reserve cannot be told and is not held back."""
+    """Pure. block: count the limit as `block` whatever [limits] count_mode says (a warning becomes a refusal). cnt: Count without the agent(s) being started; adds: how many this call adds (a replacement is 0). owners_known False: cnt was made without panes, so a running agent has no owner (every one counts under OTHERS; only reserved and starting names get theirs from the registry), so the other owners' unused reserve cannot be told and is not held back."""
     if adds <= 0:
         return Verdict("ok")
     total = cnt.total
