@@ -17,7 +17,7 @@ machine's business.
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import actionlog, channel, dispatch, machine
+from . import actionlog, channel, dispatch, machine, wakeswitch
 from . import hubproto as hp
 from .connect import KEY_FILE, Hooks, Rejected, load_keys
 from .deliver import compose
@@ -412,10 +412,13 @@ def bindings_status(cfg, run, store, status_fn=None):
     if not bound:
         return []
     rows = {r.id: r for r in (status_fn or status_rows_light)(cfg, run)}
+    wakes = wakeswitch.entries(cfg.state_dir)
     out = []
     for b in bound:
         row = rows.get(b["session_id"])
-        if row is None or row.state != State.RUNNING:
+        if row is not None and wakeswitch.asleep(row, wakes):
+            status = "idle"  # stopped, but a message wakes it (0.38): the hub has no state for that, and offline would refuse it
+        elif row is None or row.state != State.RUNNING:
             status = "offline"
         else:
             status = "busy" if row.agent_status in ("busy", "working", "waiting") else "idle"
