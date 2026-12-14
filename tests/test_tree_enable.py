@@ -471,10 +471,12 @@ class PruneTest(Base):
         self.assertIn("沒有要清的", self.text())
 
     def test_runtime_orphans_and_a_broken_file(self):
+        now = datetime.now(timezone.utc)  # prune uses the real clock: events at a fixed date age out after 24 h
+
         def fn(rt):
-            rt.add_event("caller", S5, "stop", NOW)
-            rt.add_event("target", S2, "stop", NOW)
-        tree.edit_runtime(self.state, fn, now=NOW)
+            rt.add_event("caller", S5, "stop", now)
+            rt.add_event("target", S2, "stop", now)
+        tree.edit_runtime(self.state, fn, now=now)
         self.run_cmd("prune", answers=("y",))  # without --runtime the runtime file is left alone
         self.assertIn(S5, tree.load_runtime(self.state).callers)
         self.assertEqual(self.run_cmd("prune", runtime=True, answers=("y",)), 0)
