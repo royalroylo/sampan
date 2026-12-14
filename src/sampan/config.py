@@ -174,6 +174,19 @@ class NotifyCfg:
     problems: tuple = ()
 
 
+WAKE_KEYS = ("idle_stop_min",)
+WAKE_IDLE_DEFAULT = 120
+WAKE_IDLE_MIN = 30
+
+
+@dataclass(frozen=True)
+class WakeCfg:
+    """[wake] (0.38): how long a session with the wake switch on may sit idle before sampan connect stops it."""
+    idle_stop_min: int = WAKE_IDLE_DEFAULT
+    unknown: tuple = ()
+    problems: tuple = ()  # a wrong value falls back to the default; doctor says so
+
+
 @dataclass(frozen=True)
 class Config:
     version: int
@@ -196,6 +209,7 @@ class Config:
     heal_subagent: bool = HEAL_SUBAGENT_DEFAULT  # [save] heal_subagent: `sampan save` puts a Codex conversation registered as a review subagent back on its parent
     tree: TreeCfg = TreeCfg()
     notify: dict = field(default_factory=dict)  # {owner: NotifyCfg}
+    wake: WakeCfg = WakeCfg()
 
     @property
     def codex_profiles(self):
@@ -390,6 +404,7 @@ def load_config(path, *, home=None, state_dir=None):
         heal_subagent=heal_subagent,
         tree=_load_tree(data.get("tree"), table),
         notify=_load_notify(data.get("notify"), table),
+        wake=_load_wake(data.get("wake"), table),
     )
 
 
@@ -504,6 +519,20 @@ def _load_tree(raw, table):
         floor_per_owner=integer("floor_per_owner", 3, 0), never_stop=names("never_stop", True),
         codex_restore=boolean("codex_restore"), rc_checked=boolean("rc_checked"),
         cross_owner_stop=boolean("cross_owner_stop"), explicit=True, unknown=unknown, problems=tuple(problems))
+
+
+def _load_wake(raw, table):
+    """[wake]. Never raises for a value: a wrong one is a problem and the default is used (the idle stop must not be
+    turned into something shorter than a person meant by a typo)."""
+    if raw is None:
+        return WakeCfg()
+    raw = dict(table(raw, "[wake]"))
+    unknown = tuple(k for k in raw if k not in WAKE_KEYS)
+    v = raw.get("idle_stop_min", WAKE_IDLE_DEFAULT)
+    if isinstance(v, bool) or not isinstance(v, int) or v < WAKE_IDLE_MIN:
+        return WakeCfg(WAKE_IDLE_DEFAULT, unknown, (f"[wake] idle_stop_min 要是 {WAKE_IDLE_MIN} 以上的整數（分鐘），"
+                                                    f"目前是 {v!r}，用預設 {WAKE_IDLE_DEFAULT}",))
+    return WakeCfg(v, unknown)
 
 
 def _load_notify(raw, table):

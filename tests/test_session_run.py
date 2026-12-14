@@ -590,6 +590,17 @@ class ForgetTest(Base):
         self.assertRegex(log, r"\[forget u#[0-9a-f]{8}\] ✔ 已從登記表移除 u")
         self.assertRegex(log, r"\[forget u#[0-9a-f]{8}\]   對話還在：")
 
+    def test_forget_clears_the_wake_switch(self):
+        from sampan import wakeswitch
+        from datetime import datetime, timezone
+        rid = next(x.id for x in load_rows(self.cfg.registry_path) if x.tmux == "u")
+        other = next(x.id for x in load_rows(self.cfg.registry_path) if x.tmux == "other")
+        now = datetime(2026, 12, 14, tzinfo=timezone.utc)
+        wakeswitch.set_on(self.cfg.state_dir, rid, now)
+        wakeswitch.set_on(self.cfg.state_dir, other, now)
+        self.assertEqual(cmd_forget(self.cfg, self.runner(), self.msgs.append, "u"), 0)
+        self.assertEqual(set(wakeswitch.entries(self.cfg.state_dir)), {other})
+
     def test_forget_dry_run_logs_nothing(self):
         self.assertEqual(cmd_forget(self.cfg, self.runner(), self.msgs.append, "u", dry_run=True), 0)
         self.assertFalse(actionlog.log_path(self.cfg).exists())

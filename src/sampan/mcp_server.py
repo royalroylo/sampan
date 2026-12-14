@@ -38,6 +38,7 @@ from . import (
     treecmd,
     treegate,
     treeop,
+    wakeswitch,
 )
 from . import hubproto as hp
 from .procs import list_procs
@@ -101,7 +102,7 @@ def _summary_arg(args, required=True):
 TOOLS = [
     {"name": "list_sessions",
      "description": "列出 sampan 登記的 session：名稱、id（完整；其他工具可用名稱或 id 前 8 碼以上指定）、machine（這台機器的 id）、agent、profile、目錄、所在資料夾（folder，\"\" 是最上層）、別名（alias，沒設是 \"\"）、"
-                    "狀態（state，舊版的合併顯示值：running 才收得到訊息，retired 的一律是 retired）、registry（登記表怎麼標：active／retired／空字串＝沒登記）、live（實際有沒有在跑：running／stopped／unknown）、忙／閒（activity）、最後活動。頂層另有 machine（id 與名稱）。唯讀。"
+                    "狀態（state，舊版的合併顯示值：running 才收得到訊息，retired 的一律是 retired）、registry（登記表怎麼標：active／retired／空字串＝沒登記）、live（實際有沒有在跑：running／stopped／unknown）、忙／閒（activity）、最後活動、叫醒（wake：on＝停著時收到 hub 頻道訊息會被接回、閒置太久會自動停；suspended＝連續叫醒失敗暫停中；""＝沒開；只有人在終端機能開關）。頂層另有 machine（id 與名稱）。唯讀。"
                     "頂層 limits：執行中數量與上限、各擁有者數量、記憶體燈號（green／yellow／red／unknown；red 時開新 session 會被擋）與讀數——開新 session（new_session、send 的 restore）前先看這個。"
                     "remote=true 時另列你自己其他機器上已發布的 session（remote_machines：機器、session、忙閒；要用「機器/session」寫法 send）。",
      "inputSchema": {"type": "object", "properties": {
@@ -696,11 +697,13 @@ class Server:
         elif view is not None and view.newer:
             warnings.append(tree.NEWER_NOTICE)
         mach = machine.load_or_create(self.cfg.path)
+        wakes = wakeswitch.entries(self.cfg.state_dir)
         out = {"machine": {"id": mach.id, "name": mach.name},
                "sessions": [{"name": r.name, "id": r.id, "machine": mach.id, "agent": r.agent, "profile": r.profile, "cwd": reg[r.name].cwd if r.name in reg else "",
                              "folder": where.get(r.name, ""), "alias": reg[r.name].alias if r.name in reg else "", "model": reg[r.name].model if r.name in reg else "",
                              "state": r.state.value, "registry": r.registry, "live": r.live, "activity": r.agent_status,
-                             "last": r.last.astimezone(timezone.utc).isoformat(timespec="seconds") if r.last else None}
+                             "last": r.last.astimezone(timezone.utc).isoformat(timespec="seconds") if r.last else None,
+                             "wake": wakeswitch.mark(wakes.get(r.id)) if r.id else ""}
                             for r in rows]}
         if view is not None:
             for entry, r in zip(out["sessions"], rows):

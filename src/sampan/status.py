@@ -262,12 +262,18 @@ def cmd_status(cfg, run, out):
 
     out(line("名稱", "agent", "profile", *(["模型"] if with_model else []), *(["owner／上級"] if view else []), "id", "對話",
              *(["登記"] if with_registry else []), "狀態", "活動", "最後活動", "context"))
+    from . import wakeswitch
+    wakes = wakeswitch.entries(cfg.state_dir) if getattr(cfg, "state_dir", None) else {}
+
+    def woke(r, text):  # only a session with the switch says anything more: everybody else's line stays as it was
+        m = wakeswitch.mark(wakes.get(r.id)) if r.id else ""
+        return text + ("・醒" if m == "on" else "・醒（暫停）" if m == "suspended" else "")
     for r in rows:
         reg = ("retired ⚠" if r.live == "running" else "retired") if r.registry == "retired" else (r.registry or "-")
         out(line(r.name, r.agent, r.profile, *([r.model or "-"] if with_model else []),
                  *([f"{view.owner(r.id)[0] or '-'}／{view.parent(r.id)[0] or '-'}"] if view else []), r.id[:8] or "-", r.sid[:8],
                  *([reg] if with_registry else []),
-                 r.run_display if with_registry else r.display, r.agent_status, _fmt_time(r.last),
+                 woke(r, r.run_display if with_registry else r.display), r.agent_status, _fmt_time(r.last),
                  _fmt_tokens(r.tokens, r.context_window)))
     for r in rows:
         if r.registry == "retired" and r.live == "running":

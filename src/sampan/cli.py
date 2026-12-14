@@ -242,6 +242,10 @@ def build_parser():
                         help="通知設定：test 送一個確認碼、要你在終端機輸入才算通過（只有你自己在一般終端機能跑）；list 看各 owner 的 [notify] 指令與最後通過時間")
     nt.add_argument("action", choices=["test", "list"])
     nt.add_argument("args", nargs="*", help=argparse.SUPPRESS)
+    wk = sub.add_parser("wake", usage="sampan wake on <session> | off <session> | list",
+                        help="收訊喚醒：on 讓停著的 session 收到 hub 頻道訊息時由 sampan connect 接回、閒置太久自動停（只有你自己在一般終端機能開關）；list 看哪些開了")
+    wk.add_argument("action", choices=["on", "off", "list"])
+    wk.add_argument("names", nargs="*", help=argparse.SUPPRESS)
     mc = sub.add_parser("mcp", help="MCP server：讓 agent 用工具傳訊息給其他 session").add_subparsers(dest="action", required=True)
     mc.add_parser("serve", help="stdio MCP server（由 Claude Code／Codex 啟動，不是給人直接跑的）")
     for verb, help_ in (("install", "把 sampan MCP 裝進各啟用的 Claude profile 與 Codex"), ("uninstall", "從各 profile 與 Codex 移除 sampan MCP")):
@@ -1109,6 +1113,9 @@ def _dispatch(cfg, args):
         from .treecmd import cmd_tree
         return cmd_tree(cfg, run, out, args.action, list(args.args), none=args.none, as_json=args.json, ask=input,
                         dry_run=args.dry_run, runtime=args.runtime)
+    if cmd == "wake":
+        from .wakecmd import cmd_wake
+        return cmd_wake(cfg, run, out, args.action, list(args.names))
     if cmd == "notify":
         from .notify import cmd_notify
         return cmd_notify(cfg, run, out, args.action, list(args.args))

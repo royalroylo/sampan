@@ -698,7 +698,7 @@ class SendToolTest(Base):
         self.assertEqual(rows["b"], {"name": "b", "id": "", "machine": mcp_server.machine.load_or_create(self.cfg.path).id,
                                      "agent": "claude", "profile": "alice", "cwd": "/w/b", "folder": "",
                                      "alias": "", "model": "", "state": "running", "registry": "active", "live": "running",
-                                     "activity": "busy", "last": "2026-10-26T12:00:00+00:00"})
+                                     "activity": "busy", "last": "2026-10-26T12:00:00+00:00", "wake": ""})
         self.assertEqual(rows["a"]["cwd"], "")
         self.assertIsNone(rows["a"]["last"])
 

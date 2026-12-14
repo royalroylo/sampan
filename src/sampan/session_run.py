@@ -763,6 +763,9 @@ def cmd_forget(cfg, run, out, name, *, dry_run=False):
             out(f"✔ 已從登記表移除 {name}")
     if not dry_run:
         _end_local_membership(cfg, out, row.id)
+        if row.id:
+            from . import wakeswitch
+            wakeswitch.forget(cfg.state_dir, row.id)  # its own lock, not the registry's
         folder_cmd.sync_session(cfg, out, "forget", name)  # after the lock: the registry lock is not reentrant
     try:
         out(f"  對話還在：{launch_line(cfg, row.agent, row.profile, resume=row.session_id, cwd=row.cwd, name=display_name(row), model=row.model or None)}")
