@@ -69,10 +69,11 @@ class WakeWorker:
     # ---------- one round ----------
 
     def round(self):
-        """Wakes first; the notices; then, when nothing waits for a wake and its time has come, one idle stop."""
-        if not wakeswitch.entries(self.cfg.state_dir):
-            return  # nobody switched it on: nothing to do (and no file is read beyond this)
+        """Wakes first (also for a wake under way after its switch went off); then, for switched-on sessions, the
+        notices and, when no launch is in progress and its time has come, the idle stop."""
         waiting = self.wakes()
+        if not wakeswitch.entries(self.cfg.state_dir):
+            return  # nobody has the switch: no notice, no idle stop
         self.notices(self.now_fn())
         if waiting or self.stop.is_set():
             return
@@ -90,7 +91,8 @@ class WakeWorker:
             return None
 
     def wakes(self):
-        """Advance every queued channel message that may wake its session; how many are still waiting for one."""
+        """Advance every queued channel message that may wake its session; how many have a launch in progress (one
+        waiting for room is not counted: the idle stops of other sessions are what may make room)."""
         items = self._live()
         if not items:
             return 0
@@ -105,8 +107,7 @@ class WakeWorker:
             except (dispatch.DispatchError, RegistryError, OSError) as e:
                 _log(self.cfg, f"派工 {d.id}：{e}")
                 continue
-            if d.state == "queued" and (d.extra.get(send_restore.PHASE) in send_restore.ACTIVE
-                                        or d.extra.get(wakeswitch.ROOM_AT)):
+            if d.state == "queued" and d.extra.get(send_restore.PHASE) in send_restore.ACTIVE:
                 waiting += 1
         return waiting
 
@@ -135,7 +136,8 @@ class WakeWorker:
         items = self._live() or []
         rooms = {}
         for d in items:
-            if d.state == "queued" and d.extra.get(wakeswitch.CHANNEL_MARK) and d.extra.get(wakeswitch.ROOM_AT) and d.to_id:
+            if (d.state == "queued" and d.extra.get(wakeswitch.CHANNEL_MARK) and d.extra.get(wakeswitch.ROOM_AT) and d.to_id
+                    and not d.extra.get(send_restore.PHASE)):
                 rooms.setdefault(d.to_id, []).append(d)
         for sid, ds in rooms.items():
             if sid in ents and wakeswitch.notify_due(self.cfg.state_dir, sid, "room", now, wakeswitch.NOTIFY_EVERY_S):
@@ -170,8 +172,9 @@ class WakeWorker:
                 continue  # never seen active: not judged idle
             quiet = (now - max(seen)).total_seconds()
             if quiet >= limit:
-                out.append((quiet, r))
-        return [r for _q, r in sorted(out, key=lambda x: -x[0])]
+                held = int((ents.get(r.id) or {}).get("stop_blocked") or 0)
+                out.append((held > 0, -quiet, r))
+        return [r for _h, _q, r in sorted(out, key=lambda x: (x[0], x[1]))]  # one that keeps being held back goes last
 
     def idle_stop(self, now):
         try:
@@ -183,9 +186,14 @@ class WakeWorker:
         if items is None:
             return None
         ents = wakeswitch.entries(self.cfg.state_dir)
-        for r in self.candidates(now, rows, ents, items):
-            return self.stop_one(r, now)
-        return None
+        result = None
+        for r in self.candidates(now, rows, ents, items):  # one stop per round; one held back does not starve the others
+            if self.stop.is_set():
+                break
+            result = self.stop_one(r, now)
+            if result == "stopped":
+                break
+        return result
 
     def stop_one(self, row, now):
         """Stop row's session as `sampan stop <name>` does. The last look (no message on its way, the switch still on, the
@@ -206,6 +214,7 @@ class WakeWorker:
                     return "skipped"  # renamed or gone meanwhile: never a stop by an empty or another name
                 tree.edit_runtime(self.cfg.state_dir, lambda rt: rt.target(row.id).__setitem__("stopping", mark), now=now)
         except Exception as e:  # noqa: BLE001  no stop without the last look
+            self._unmark(row.id)  # the mark may have been written before the transaction failed
             _log(self.cfg, f"閒置停 {row.name}：停之前的檢查失敗，沒停：{type(e).__name__}: {e}")
             return "skipped"
         quiet = int((now - max(t for t in (row.last, wakeswitch.last_wake(wakeswitch.entries(self.cfg.state_dir).get(row.id)))
@@ -233,7 +242,8 @@ class WakeWorker:
         n = wakeswitch.stop_blocked(self.cfg.state_dir, row.id)
         reason = why.get(name) or "沒有停成"
         _log(self.cfg, f"閒置停 {name}#{row.id[:8]}：沒停（{reason}），下一輪再看（連續 {n} 次）")
-        if n and n % BLOCKED_NOTICE_AFTER == 0:
+        if n >= BLOCKED_NOTICE_AFTER and wakeswitch.notify_due(self.cfg.state_dir, row.id, "stop_blocked", self.now_fn(),
+                                                              wakeswitch.NOTIFY_EVERY_S):
             self._tell(self._registry().get(row.id), f"sampan：{name} 閒置 {quiet} 分鐘，自動停已連續 {n} 次沒停成（{reason}）；"
                                                     f"sampan 不會強制停它，請看一下（sampan status）。")
         return "held"

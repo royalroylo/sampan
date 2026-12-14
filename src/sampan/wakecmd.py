@@ -38,9 +38,13 @@ def cmd_wake(cfg, run, out, action, names, *, isatty=None, pid=None, lookup=None
     if isinstance(reg, str):
         out(f"❌ {reg}")
         return 2
+    if not reg.id:
+        out(f"❌ {reg.tmux} 在登記表裡還沒有 id（先 sampan save）")
+        return 2
     try:
         if action == "off":
             had = wakeswitch.set_off(cfg.state_dir, reg.id)
+            _bindings_changed(cfg)
             actionlog.append(cfg, "wake", [f"wake off {reg.tmux}#{reg.id[:8]}"])
             out(f"已關閉 {reg.tmux} 的叫醒與閒置停" if had else f"{reg.tmux} 本來就沒開叫醒")
             return 0
@@ -60,6 +64,7 @@ def cmd_wake(cfg, run, out, action, names, *, isatty=None, pid=None, lookup=None
     except wakeswitch.WakeError as e:
         out(f"❌ {e}；什麼都沒改")
         return 2
+    _bindings_changed(cfg)
     actionlog.append(cfg, "wake", [f"wake on {reg.tmux}#{reg.id[:8]}"])
     owner = cfg.limits.owner_of(reg.profile)
     mine = cfg.limits.owner_of(_default_profile(cfg))
@@ -72,6 +77,24 @@ def cmd_wake(cfg, run, out, action, names, *, isatty=None, pid=None, lookup=None
         out(f"⚠ 沒有 [notify.{told or '<owner>'}]：叫不醒或叫醒失敗時只會寫 actions.log，不會通知"
             "（設好後用 sampan notify test 確認）")
     return 0
+
+
+def _bindings_changed(cfg):
+    """The hub hears the new idle/offline at the next pass, not up to a minute later (as channel join/leave do)."""
+    from pathlib import Path
+    if not (Path(cfg.state_dir) / "remote.db").exists():
+        return  # never connected: nothing to tell, and nothing to create
+    try:
+        from . import hubproto as hp
+        from . import remote
+        from .connect import BINDINGS_CHANGED
+        store = remote.open_store(cfg)
+        try:
+            store.put(BINDINGS_CHANGED, hp.iso(_now()) + " " + hp.new_id())
+        finally:
+            store.close()
+    except Exception:  # noqa: BLE001  the next minute's hello says it anyway
+        pass
 
 
 def _default_profile(cfg):

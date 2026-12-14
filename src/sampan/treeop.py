@@ -334,7 +334,8 @@ def create_restore(cfg, caller, target, now):
     from . import send_restore
     with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
         for x in items:
-            if x.to_id != target.id or x.state not in ("queued", "sent") or not x.extra.get(send_restore.RESTORE):
+            if (x.to_id != target.id or x.state not in ("queued", "sent") or not x.extra.get(send_restore.RESTORE)
+                    or x.extra.get("wake_channel")):  # a channel message that may wake it (0.38) is no reattach of anyone's
                 continue
             if x.extra.get("wake") and x.from_id == caller.id:
                 raise Conflict(f"你已經在接回 {target.tmux}（派工 {x.id}），等它結束")

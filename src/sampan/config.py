@@ -600,8 +600,8 @@ class Reloader:
 
     def _maybe(self):
         st = _stamp(self.cfg.path)
-        if st is None or st == self.seen:
-            return False
+        if st is None or st == self.seen or st == getattr(self, "_failed", None):
+            return False  # unchanged, or the same file that could not be read last time
         if self._clock() - st[0] / 1e9 < SETTLE_S:
             return False
         try:
@@ -612,6 +612,7 @@ class Reloader:
             self.error = f"{type(e).__name__}: {e}"
             if self.failing_since is None:
                 self.failing_since = self._clock()
+            self._failed = st
             if self.record:
                 self._write()
             return False

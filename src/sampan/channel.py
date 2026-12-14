@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import dispatch, doorbell, wakeswitch
+from . import dispatch, doorbell, send_restore, wakeswitch
 from . import hubproto as hp
 from .claude_state import find_transcript, last_permission_mode
 from .clock import parse_iso
@@ -236,18 +236,23 @@ def gate(cfg, run, d, row, now, store=None, permission=None, wake_pass=False):
         verdict = membership(cfg, s, r["channel"], r.get("person"), d.to_id, now)
     if verdict is not None:
         return verdict
-    if (wake_pass and row is not None and row.id == d.to_id and row.state == State.STOPPED
+    if (wake_pass and row is not None and row.id == d.to_id and row.state != State.RUNNING
             and d.extra.get(wakeswitch.CHANNEL_MARK)):
-        if wakeswitch.asleep(row, wakeswitch.entries(cfg.state_dir)):
+        if d.extra.get(send_restore.PHASE) in send_restore.ACTIVE or row.state == State.RETIRED:
+            return None  # a wake under way (or retired meanwhile): send._restoring judges it (trust prompt, died, …); nothing is pasted
+        if row.state == State.STOPPED and wakeswitch.asleep(row, wakeswitch.entries(cfg.state_dir)):
             return None  # stopped with the wake switch on (0.38): send._restoring reattaches it; the permission mode is judged once it is up
     if row is None or row.id != d.to_id or row.state != State.RUNNING or row.agent != "claude":
         return _wait("not-running", REASON_NOT_RUNNING)
     why = (permission or permission_problem)(cfg, run, row)
-    if why and d.extra.get(wakeswitch.CHANNEL_MARK) and d.extra.get("restore_phase") in ("starting", "rc", "ready"):
+    phase = d.extra.get(send_restore.PHASE)
+    if why and d.extra.get(wakeswitch.CHANNEL_MARK) and phase in (*send_restore.ACTIVE, send_restore.READY_PHASE):
         # reattached by a wake: a mode that is plainly off fails it (it would hold its place and keep the session from
-        # its idle stop for 48 hours); one that cannot be read yet gets the start's own time to show up
-        at = parse_iso(d.extra.get("restore_at"))
-        if why != REASON_NO_MODE or at is None or (now - at).total_seconds() > WAKE_MODE_WAIT_S:
+        # its idle stop for 48 hours); one that cannot be read yet, while it is coming up, gets the start's own time
+        if why != REASON_NO_MODE:
+            return _drop("permission-mode", why)
+        at = parse_iso(d.extra.get(send_restore.PHASE_AT))
+        if phase in send_restore.ACTIVE and (at is None or (now - at).total_seconds() > WAKE_MODE_WAIT_S):
             return _drop("permission-mode", why)
     return _wait("permission-mode", why) if why else None
 

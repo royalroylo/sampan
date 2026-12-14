@@ -226,6 +226,61 @@ class WakeFlowTest(WakeFlowCase):
         self.work(d.id, 300)
         self.start.assert_called_once()
 
+    def test_the_no_room_mark_goes_once_it_launches(self):
+        self.room.return_value = "全機已滿"
+        self.sleep()
+        self.p.message()
+        d = self.incoming()
+        d = self.work(d.id)
+        self.assertIn(wakeswitch.ROOM_AT, d.extra)
+        self.room.return_value = ""
+        d = self.work(d.id, 301)
+        self.assertNotIn(wakeswitch.ROOM_AT, d.extra)
+        self.assertNotIn(wakeswitch.ROOM_WHY, d.extra)
+
+    def test_a_trust_prompt_after_the_wake_fails_it(self):
+        self.sleep()
+        sent = self.p.message()
+        d = self.incoming()
+        self.work(d.id)
+        self.b.set_row(state=State.AWAIT_TRUST, tmux_alive=True)
+        d = self.work(d.id, 5)
+        self.assertEqual((d.state, d.extra["remote"]["code"]), ("failed", "not-running"))
+        self.assertIn("信任提示", d.reason)
+        self.assertEqual(self.entry()["fails"], 1)
+        self.p.settle()
+        self.assertEqual(self.a.get(sent.id).reason, "not-running")
+
+    def test_switched_off_while_starting_still_finishes_the_wake(self):
+        self.sleep()
+        self.p.message()
+        d = self.incoming()
+        self.work(d.id)
+        wakeswitch.set_off(self.b.cfg.state_dir, self.b.id)
+        self.b.set_row(state=State.STOPPED, agent_status="-", pane=None, tmux_alive=True)  # still coming up
+        d = self.work(d.id, 5)
+        self.assertEqual(d.reason, send_restore.REASON_STARTING)
+
+    def test_no_tmux_server_is_no_room(self):
+        self.patch("sampan.send.Tmux.server_running", return_value=False)
+        self.sleep()
+        self.p.message()
+        d = self.work(self.incoming().id)
+        self.start.assert_not_called()
+        self.assertIn(wakeswitch.NO_TMUX, d.reason)
+        self.assertEqual(d.state, "queued")
+
+    def test_bypass_after_a_wake_counts_as_a_failed_wake(self):
+        self.sleep()
+        self.p.message()
+        d = self.incoming()
+        self.work(d.id)
+        self.up()
+        self.b.beat()
+        self.b.mode("bypassPermissions")
+        self.work(d.id, 5)
+        self.assertEqual(self.entry()["fails"], 1)
+
     def test_no_room_never_runs_into_the_thirty_minute_queue_limit(self):
         self.room.return_value = "記憶體紅燈"
         self.sleep()

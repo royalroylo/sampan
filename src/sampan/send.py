@@ -411,7 +411,8 @@ def _profile_conflict(items, row, name, profile):
     it was sent; ours, else the one it has now (one that already switched the row to B does not clash with a plain one)."""
     mine = profile or row.profile
     for x in items:
-        if x.state == "queued" and x.extra.get(send_restore.RESTORE) and _for_target(x, row):
+        if (x.state == "queued" and x.extra.get(send_restore.RESTORE) and _for_target(x, row)
+                and not x.extra.get(wakeswitch.CHANNEL_MARK)):  # a wake reattaches as registered
             other = x.extra.get(send_restore.PROFILE) or x.to_profile
             if other != mine:
                 return send_restore.PROFILE_CONFLICT.format(name=name, other=other, mine=mine)
@@ -935,6 +936,8 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
             return True
     if step.kind == "ready":
         _set_phase(group, send_restore.READY_PHASE, now)
+        for x in woken:
+            _clear_room(x)
         if woken and phase in (send_restore.STARTING, send_restore.RC):
             _woke(cfg, row.name, row.id, woken, now)
         save()
@@ -965,6 +968,7 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
         if not group:
             return True
         for x in woken:  # a ring from before it stopped is the old process's: the one that comes up is rung afresh
+            _clear_room(x)
             if x.status == "rung":
                 doorbell.drop_from_ring(items.conn, x.to_id, x.id)
                 x.status = ""
@@ -1052,6 +1056,11 @@ def _room_retry_left(woken, now):
 def _room_reason(woken, left):
     why = next((x.extra.get(wakeswitch.ROOM_WHY) for x in woken if x.extra.get(wakeswitch.ROOM_WHY)), "")
     return wakeswitch.ROOM_TEXT.format(why=why or "沒有位置", minutes=max(1, -(-left // 60)))
+
+
+def _clear_room(x):
+    if wakeswitch.ROOM_AT in x.extra or wakeswitch.ROOM_WHY in x.extra:
+        x.extra = {k: v for k, v in x.extra.items() if k not in (wakeswitch.ROOM_AT, wakeswitch.ROOM_WHY)}
 
 
 def _note_no_room(woken, reason, now):
@@ -1254,6 +1263,12 @@ def _channel_blocked(cfg, run, items, d, row, now, wake_pass=False):
     if verdict.kind == "drop":
         (channel_local if local else channel).fail(d, verdict.code, now)
         _log(cfg, "send", f"派工 {d.id}：{verdict.why}")
+        if (verdict.code == "permission-mode" and d.extra.get(wakeswitch.CHANNEL_MARK) and d.to_id
+                and d.extra.get(send_restore.PHASE) in (*send_restore.ACTIVE, send_restore.READY_PHASE)):
+            try:  # woken into a mode that skips permissions: a failed wake (three in a row suspend the switch)
+                wakeswitch.record_fail(cfg.state_dir, d.to_id, now)
+            except (wakeswitch.WakeError, OSError) as e:
+                _log(cfg, "send", f"叫醒失敗沒記進 wake.json：{e}")
     else:
         d.reason = verdict.why
     return True

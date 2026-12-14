@@ -146,6 +146,31 @@ class IdleStopTest(Base):
         self.worker.idle_stop(NOW)
         self.assertEqual(wakeswitch.entries(self.cfg.state_dir)[DESK]["stop_blocked"], 0)
 
+    def test_one_held_back_does_not_starve_the_others(self):
+        wakeswitch.set_on(self.cfg.state_dir, BOB, NOW - timedelta(days=1))
+        self.set("bob", last=NOW - timedelta(minutes=125))
+        held = []
+
+        def stop(cfg, run, out, *, names, stopped, left, why, timed, **kw):
+            held.append(names[0])
+            if names[0] == "desk":
+                left.append("desk")
+                why["desk"] = "輸入框有字"
+            else:
+                stopped.append(names[0])
+        self.worker.stop_fn = stop
+        self.assertEqual(self.worker.idle_stop(NOW), "stopped")
+        self.assertEqual(held, ["desk", "bob"])
+        held.clear()
+        self.worker.idle_stop(NOW)
+        self.assertEqual(held[0], "bob")  # the one held back last time goes last
+
+    def test_held_back_notices_are_at_most_every_half_hour(self):
+        self.stop_result = "輸入框有字"
+        for _ in range(6):
+            self.worker.idle_stop(NOW)
+        self.assertEqual(len(self.told), 1)
+
     def test_a_stop_that_raises_clears_the_mark(self):
         def boom(*a, **kw):
             raise RuntimeError("tmux 不見了")
@@ -164,11 +189,23 @@ class IdleStopTest(Base):
 
 
 class RoundTest(Base):
-    def test_nothing_switched_on_does_nothing(self):
+    def test_nothing_switched_on_still_moves_wakes_under_way_but_stops_nobody(self):
         wakeswitch.set_off(self.cfg.state_dir, DESK)
-        with mock.patch.object(self.worker, "wakes") as wakes:
+        with mock.patch.object(self.worker, "wakes", return_value=0) as wakes, \
+                mock.patch.object(self.worker, "idle_stop") as idle, mock.patch.object(self.worker, "notices") as notices:
             self.worker.round()
-        wakes.assert_not_called()
+        wakes.assert_called_once()
+        idle.assert_not_called()
+        notices.assert_not_called()
+
+    def test_a_message_waiting_for_room_does_not_hold_the_idle_stops(self):
+        with dispatch.transaction(self.cfg.state_dir) as items:
+            items.append(dispatch.Dispatch("w1", "x", "", "", "plain", "claude", "alice", "hi", "queued", NOW.isoformat(),
+                                           notify=False, to_id=PLAIN, status="queued",
+                                           extra={wakeswitch.CHANNEL_MARK: True, "restore": True, wakeswitch.ROOM_AT: "x"}))
+        with mock.patch("sampan.wakework.send.advance", side_effect=lambda cfg, run, did, **kw: next(
+                d for d in dispatch.load(cfg.state_dir, ids=[did]) if d.id == did)):
+            self.assertEqual(self.worker.wakes(), 0)
 
     def test_idle_stop_at_most_every_five_minutes_and_not_while_a_wake_waits(self):
         t = [1000.0]

@@ -349,10 +349,10 @@ sampan wake off desk
 ```
 
 - **誰能開**：Claude session、不是 retired；在跑的話要通過頻道的權限檢查（完全略過權限的不行）。開關存在狀態資料夾的 `wake.json`，以登記表 id 為鍵（改名、switch、move 都不影響，`forget` 會清掉），不在登記表裡；舊版 sampan 不讀它，等於全部關閉。沒有任何 MCP 工具能改它；`list_sessions` 每列有 `wake`（`on`、`suspended`、`""`），`sampan status` 在狀態後面標「醒」。
-- **收到訊息時**：開了的 session 停著時，hub 看到的是 **idle**（不是 offline），成員照常傳。訊息收下後由 `sampan connect` 把它接回來（跟 `send --restore` 同一套，同時最多接回 2 個、與它共用），起來閒下來之後照一般頻道流程響門鈴、由 agent `inbox_take`、`reply`。接回後再查一次權限模式：明確略過權限 → 該則以 `permission-mode` 失敗；讀不到 → 最多等 120 秒。第一次回覆會慢一兩分鐘。
+- **收到訊息時**：開了的 session 停著時，hub 看到的是 **idle**（不是 offline），成員照常傳。訊息收下後由 `sampan connect` 把它接回來（跟 `send --restore` 同一套，同時最多接回 2 個、與它共用），起來閒下來之後照一般頻道流程響門鈴、由 agent `inbox_take`、`reply`。接回後再查一次權限模式：明確略過權限 → 該則以 `permission-mode` 失敗，並算一次叫醒失敗；剛起來讀不到 → 最多等 120 秒，之後照一般頻道訊息等。第一次回覆會慢一兩分鐘。
 - **叫不醒時**（數量滿——不論 `count_mode`，叫醒一律照 block 算——、記憶體紅燈、或 tmux server 沒在跑）：訊息照樣排隊、**不回寄件人**，每 5 分鐘再判一次，直到 48 小時期限；同時跑 owner 的 `[notify.<owner>]`（同一個 session 30 分鐘最多一次）。**sampan 不會為了叫醒去停別的 session。** owner 依序是 `[limits.owners]` 對應的、`[tree] owner`、都沒有時用唯一的那個 `[notify.*]`；找不到就只寫 actions.log，`doctor` 會警告。
 - **反覆失敗**：啟動失敗、或起來馬上又結束，會再試一次；還是不行，該則以 `not-running` 失敗（寄件人看到「對方 session 沒在執行」）。連續 3 次叫醒失敗就**暫停**開關（通知 owner 一次），之後照沒開處理，直到你再跑一次 `sampan wake on`。
-- **閒置停**：開了的 session 閒置（自己的燈號是閒置、沒有寄出或收到還沒結束的派工、不在 `[tree] never_stop`）超過 `[wake] idle_stop_min` 分鐘（預設 120、最小 30；從逐字稿時間與最近一次叫醒取晚的算），`sampan connect` 用跟 `sampan stop <名稱>` 一樣的方式停它：送 `/exit`、背景工作的問題選 Stay、**不強制**。被擋下就下一輪（5 分鐘後）再看，連續 3 次通知 owner。沒開的 session 完全不受影響。
+- **閒置停**：開了的 session 閒置（自己的燈號是閒置、沒有寄出或收到還沒結束的派工、不在 `[tree] never_stop`）超過 `[wake] idle_stop_min` 分鐘（預設 120、最小 30；從逐字稿時間與最近一次叫醒取晚的算），`sampan connect` 用跟 `sampan stop <名稱>` 一樣的方式停它：送 `/exit`、背景工作的問題選 Stay、**不強制**。被擋下就下一輪（5 分鐘後）再看，連續 3 次起通知 owner（30 分鐘最多一次）；一直被擋的排到最後，不會卡住別的 session 的閒置停。關掉開關時，已經排著、目標停著的頻道訊息會等到 48 小時期限才失敗（新的會直接拒收）。沒開的 session 完全不受影響。
 - `sampan connect` 的主迴圈不做接回與停止，都在旁邊的工作執行緒，pull 與 hello 不會被卡住。所以開了叫醒的機器要讓 `sampan connect` 常駐（`sampan connect install`）。
 
 ### `sampan connect` 自己讀新的設定（0.38）
