@@ -594,3 +594,21 @@ class OneNumberEverywhere(unittest.TestCase):
         self.assertIn("執行中 17/16!", screen)
         o = limits.check(w.cfg, r, name="x", profile="alice", write=False)
         self.assertEqual(o.verdict.reason, "已超過上限（18／16）")  # `new` adds its own one to the same 17
+
+
+class HintOwners(unittest.TestCase):
+    def test_the_hint_does_not_hold_back_a_reserve_it_cannot_attribute(self):
+        """Wake on 0.38: 15 running (bob 3+, ann 2) and a limit of 16 refused with "others have unused reserve", because the
+        hint reads no panes, so every agent counted under no owner and each owner looked like it had none."""
+        toml = TOML + "\n[limits]\nmax_sessions = 7\ncount_mode = 'block'\n[limits.owners]\nann = ['alice']\nbob = ['work']\n"
+        w = World(self, running=5, toml=toml, stopped=("z1",))
+        rows = [Row(f"s{i}", "claude", "alice" if i < 2 else "work", f"0000000{i}-0000-4000-8000-000000000000", "/c")
+                for i in range(5)]
+        rows.append(Row("z1", "claude", "alice", "11111110-0000-4000-8000-000000000000", str(w.cwd)))
+        write_rows(w.cfg.registry_path, rows, "t", w.cfg.history_dir)
+        limits._HINT.clear()
+        row = status_row("z1", State.STOPPED)
+        self.assertEqual(limits.room_hint(w.cfg, w.runner(), row, [], block=True), "")
+        # the check right before the launch has the panes: 5 + 1 and bob's reserve is used up, so it also says yes
+        out = limits.check(w.cfg, w.runner(), name="z1", profile="alice", platform="darwin", block=True, write=False)
+        self.assertEqual(out.verdict.kind, "ok", out.verdict.reason)

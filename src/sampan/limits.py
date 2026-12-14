@@ -140,8 +140,8 @@ class Verdict:
     over: bool = False  # the count is above the limit (warn or refuse)
 
 
-def decide(cnt, limits, maxn, owner, adds, red, *, reasons=(), block=False):
-    """Pure. block: count the limit as `block` whatever [limits] count_mode says (a warning becomes a refusal). cnt: Count without the agent(s) being started; adds: how many this call adds (a replacement is 0)."""
+def decide(cnt, limits, maxn, owner, adds, red, *, reasons=(), block=False, owners_known=True):
+    """Pure. block: count the limit as `block` whatever [limits] count_mode says (a warning becomes a refusal). cnt: Count without the agent(s) being started; adds: how many this call adds (a replacement is 0). owners_known False: cnt has no pane to tell whose an agent is (every one counts under OTHERS), so the other owners' unused reserve cannot be told and is not held back."""
     if adds <= 0:
         return Verdict("ok")
     total = cnt.total
@@ -163,7 +163,7 @@ def decide(cnt, limits, maxn, owner, adds, red, *, reasons=(), block=False):
         return Verdict("ok")
     over = total + adds > maxn
     mode = "block" if block else limits.count_mode
-    if not over and mode == "block" and limits.owners:
+    if not over and mode == "block" and limits.owners and owners_known:
         others = sum(max(0, limits.reserve_per_owner - cnt.by_owner.get(o, 0))
                      for o in (n for n, _ in limits.owners) if o != owner)
         if total + adds + others > maxn:
@@ -517,7 +517,8 @@ def room_hint(cfg, run, row, items, *, clock=time.monotonic, block=False):
         cnt = count(cfg, procs, None, rows, held, phases, exclude=(row.name,))
         reg = next((r for r in rows if r.tmux == row.name), None)
         prof = reg.profile if reg is not None else ""
-        v = decide(cnt, lim, effective_max(lim, snap.ram), lim.owner_of(prof), 1, cl.red, reasons=cl.reasons, block=block)
+        v = decide(cnt, lim, effective_max(lim, snap.ram), lim.owner_of(prof), 1, cl.red, reasons=cl.reasons, block=block,
+                   owners_known=False)  # no panes read here: the Gate before the launch has them
         if v.kind == "refuse":
             why = v.reason
         elif v.kind == "warn":
