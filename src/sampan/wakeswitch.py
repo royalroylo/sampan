@@ -186,6 +186,18 @@ def last_wake(entry):
     return _parse((entry or {}).get("last_wake_at"))
 
 
+def quiet_since(row_last, entry):
+    """When the session was last known to be active, as the idle stop sees it: the latest of its transcript time, its last
+    wake and the moment the switch was turned on (0.39: turning it on starts the idle clock again, so a long idle session
+    is not stopped by the very `wake on`). None when none of the first two is known (never seen active: not judged idle);
+    set_at alone never makes it judgeable. A set_at in the future (clock jump) can only delay a stop."""
+    seen = [t for t in (row_last, last_wake(entry)) if t is not None]
+    if not seen:
+        return None
+    armed = _parse((entry or {}).get("set_at"))
+    return max(seen + ([armed] if armed is not None else []))
+
+
 def mark(entry):
     """"on", "suspended" or "" (no switch): what list_sessions and status show."""
     if not entry or not entry.get("on"):

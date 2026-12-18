@@ -1,7 +1,7 @@
 """sampan wake on | off | list (0.38): only a person at a terminal switches it; anyone may list."""
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sampan import actionlog, person, wakecmd, wakeswitch
@@ -119,6 +119,11 @@ class WakeCmdTest(unittest.TestCase):
             wakeswitch.record_fail(self.cfg.state_dir, DESK, NOW)
         self.run_cmd("on", ["desk"])
         self.assertEqual(wakeswitch.mark(wakeswitch.entries(self.cfg.state_dir).get(DESK)), "on")
+
+    def test_on_says_the_idle_clock_starts_now(self):
+        self.assertEqual(self.run_cmd("on", ["desk"]), 0)
+        self.assertIn("從現在起閒置超過", self.text())
+        self.assertEqual(wakeswitch.quiet_since(NOW - timedelta(hours=9), wakeswitch.entries(self.cfg.state_dir)[DESK]), NOW)
 
     def test_person_table(self):
         from argparse import Namespace

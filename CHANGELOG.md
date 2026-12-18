@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **`sampan wake on` starts the idle clock**: a session that had long been idle was stopped by the idle stop in the same minute the switch was turned on (idle for 338 minutes counted from its old transcript time). The idle time now counts from the latest of the transcript time, the last wake and the moment of `wake on` (`set_at`, already in `wake.json`; nothing new is stored, an older file reads the same). The stop's own last look, inside the dispatches lock, reads the switches again and measures again, so a `wake on` while the round waits on another session's stop also cancels it. Known limit: reattaching a switched-on session by hand with `sampan restore` is not a wake and can still be followed by an idle stop within about 5 minutes (its transcript is old).
+
 ## [0.38.1] - 2026-12-19
 
 ### Added

@@ -167,10 +167,10 @@ class WakeWorker:
                 continue
             if r.name in never or r.id in busy_ids or (self.own_pane and r.pane == self.own_pane):
                 continue
-            seen = [t for t in (r.last, wakeswitch.last_wake(ents.get(r.id))) if t is not None]
-            if not seen:
+            since = wakeswitch.quiet_since(r.last, ents.get(r.id))
+            if since is None:
                 continue  # never seen active: not judged idle
-            quiet = (now - max(seen)).total_seconds()
+            quiet = (now - since).total_seconds()
             if quiet >= limit:
                 held = int((ents.get(r.id) or {}).get("stop_blocked") or 0)
                 out.append((held > 0, -quiet, r))
@@ -206,7 +206,11 @@ class WakeWorker:
             with dispatch.transaction(self.cfg.state_dir, keep_days=self.cfg.keep_days) as items:
                 if any(d.state not in dispatch.FINISHED and row.id in (d.to_id, d.from_id) for d in items):
                     return "skipped"
-                if not wakeswitch.wake_ok(row, wakeswitch.entries(self.cfg.state_dir)):
+                ents = wakeswitch.entries(self.cfg.state_dir)  # read again here: a `wake on` since the round began restarts the clock
+                if not wakeswitch.wake_ok(row, ents):
+                    return "skipped"
+                since = wakeswitch.quiet_since(row.last, ents.get(row.id))
+                if since is None or (self.now_fn() - since).total_seconds() < self.cfg.wake.idle_stop_min * 60:
                     return "skipped"
                 reg = self._registry().get(row.id)
                 name = reg.tmux if reg is not None else ""
@@ -217,8 +221,8 @@ class WakeWorker:
             self._unmark(row.id)  # the mark may have been written before the transaction failed
             _log(self.cfg, f"閒置停 {row.name}：停之前的檢查失敗，沒停：{type(e).__name__}: {e}")
             return "skipped"
-        quiet = int((now - max(t for t in (row.last, wakeswitch.last_wake(wakeswitch.entries(self.cfg.state_dir).get(row.id)))
-                               if t is not None)).total_seconds() // 60) if row.last else 0
+        since = wakeswitch.quiet_since(row.last, wakeswitch.entries(self.cfg.state_dir).get(row.id))
+        quiet = int((now - since).total_seconds() // 60) if since is not None and row.last else 0
         stopped, left, why, timed, lines = [], [], {}, [], []
         keep = False
         beat = _Heartbeat(self.cfg, row.id, self.now_fn)

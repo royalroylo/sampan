@@ -97,6 +97,44 @@ class IdleStopTest(Base):
         self.worker.idle_stop(NOW)
         self.assertEqual(self.stops, [])
 
+    def test_turning_it_on_starts_the_idle_clock(self):
+        # desk was last active 338 minutes ago; `wake on` just now: not stopped until it has been quiet for the limit again
+        self.set("desk", last=NOW - timedelta(minutes=338))
+        wakeswitch.set_on(self.cfg.state_dir, DESK, NOW)
+        self.assertIsNone(self.worker.idle_stop(NOW))
+        self.assertEqual(self.stops, [])
+        for minutes, stops in ((119, 0), (120, 1)):
+            self.stops.clear()
+            later = NOW + timedelta(minutes=minutes)
+            self.worker.now_fn = lambda later=later: later
+            self.worker.idle_stop(later)
+            self.assertEqual(len(self.stops), stops, minutes)
+
+    def test_on_again_starts_the_clock_again(self):
+        self.set("desk", last=NOW - timedelta(minutes=338))
+        wakeswitch.set_on(self.cfg.state_dir, DESK, NOW - timedelta(minutes=200))  # armed long ago
+        self.assertEqual(len(self.worker.candidates(NOW, self.rows, wakeswitch.entries(self.cfg.state_dir), [])), 1)
+        wakeswitch.set_on(self.cfg.state_dir, DESK, NOW)
+        self.assertEqual(self.worker.candidates(NOW, self.rows, wakeswitch.entries(self.cfg.state_dir), []), [])
+
+    def test_the_switch_time_alone_never_makes_it_judgeable(self):
+        self.set("desk", last=None)
+        wakeswitch.set_on(self.cfg.state_dir, DESK, NOW - timedelta(days=1))
+        self.assertEqual(self.worker.candidates(NOW, self.rows, wakeswitch.entries(self.cfg.state_dir), []), [])
+        self.assertIsNone(wakeswitch.quiet_since(None, {"set_at": "2026-12-13T12:00:00Z"}))
+
+    def test_a_wake_on_between_the_round_and_the_stop_cancels_it(self):
+        # idle_stop read the switches once; a person turns it on again before this session's turn (each may wait ~90 s)
+        row = self.worker.candidates(NOW, self.rows, wakeswitch.entries(self.cfg.state_dir), [])[0]
+        wakeswitch.set_on(self.cfg.state_dir, DESK, NOW)
+        self.assertEqual(self.worker.stop_one(row, NOW), "skipped")
+        self.assertEqual(self.stops, [])
+        self.assertFalse(tree.is_stopping(self.cfg.state_dir, DESK, NOW))
+
+    def test_a_set_at_in_the_future_only_delays_the_stop(self):
+        wakeswitch.set_on(self.cfg.state_dir, DESK, NOW + timedelta(hours=3))
+        self.assertEqual(self.worker.candidates(NOW, self.rows, wakeswitch.entries(self.cfg.state_dir), []), [])
+
     def test_a_message_on_its_way_keeps_it(self):
         with dispatch.transaction(self.cfg.state_dir) as items:
             items.append(dispatch.Dispatch("q1", "x", "", "", "desk", "claude", "alice", "hi", "queued", NOW.isoformat(),

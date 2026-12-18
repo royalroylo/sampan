@@ -9,7 +9,7 @@ from .treecmd import _default_isatty, _guard
 
 USAGE = "sampan wake on <session> | off <session> | list"
 EXPLAIN = ("開了之後：{name} 加入的 hub 頻道裡，任何成員傳訊息來，sampan connect 都會在它停著時把它接回來；"
-           "閒置超過 {minutes} 分鐘（[wake] idle_stop_min）會由 sampan connect 自動停（跟 sampan stop 一樣，背景有工作就不停）。"
+           "從現在起閒置超過 {minutes} 分鐘（[wake] idle_stop_min）會由 sampan connect 自動停（跟 sampan stop 一樣，背景有工作就不停）。"
            "叫不醒（數量滿、記憶體紅燈）時訊息照樣排隊，並通知 owner（[notify.<owner>]）。關掉：sampan wake off {name}")
 
 
