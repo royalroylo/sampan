@@ -915,6 +915,119 @@ def _version(current, latest_fn):
     return [Check("ok", f"sampan 版本：{current}（已是最新）")]
 
 
+def effective_helpers(config_z, url):
+    """The credential helpers git runs for url, from `git config --list -z` (entries NUL-separated, key and value split by a
+    newline): `credential.helper` and `credential.<url>.helper` in the order they appear, an empty value resetting the list.
+    A section url counts when it has the same scheme, host and port as url and its path (if any) is a prefix of url's path;
+    wildcards and other forms are taken as not matching."""
+    want = urlsplit(url)
+    want_path = want.path.rstrip("/")
+    helpers = []
+    for entry in config_z.split("\0"):
+        key, _, value = entry.partition("\n")
+        key = key.strip()
+        if key == "credential.helper":
+            pass
+        elif key.startswith("credential.") and key.endswith(".helper"):
+            got = urlsplit(key[len("credential."):-len(".helper")])
+            got_path = got.path.rstrip("/")
+            if (got.scheme, got.netloc.lower()) != (want.scheme, want.netloc.lower()) or not (
+                    got_path == "" or want_path == got_path or want_path.startswith(got_path + "/")):
+                continue
+        else:
+            continue
+        if value == "":
+            helpers = []
+        else:
+            helpers.append(value)
+    return helpers
+
+
+def _helper_label(helper):
+    """A helper for a message: the program name only (`!` shell functions and paths can say more than needed)."""
+    word = helper.lstrip("!").split()[0] if helper.strip("!").split() else helper
+    return word.rsplit("/", 1)[-1]
+
+
+def _source(cfg, run, probe, env, installed_run):
+    """The private update source (checked only when it is not the public default): can it be reached, does git ask only
+    sampan's credential file for it, does that file exist; and the two ways the source can differ from what the
+    person thinks. Never prints a token, a URL with credentials or git's own error text."""
+    from . import tokencmd
+    try:
+        source = update_mod.repo(env)
+    except update_mod.RepoError as e:
+        return [Check("fail", "更新來源的設定不能用", str(e))]
+    checks = []
+    origin = update_mod.repo_origin(env)
+    from_env = "（來自環境變數 SAMPAN_REPO）" if origin == "env" else ""
+    host = urlsplit(source).netloc
+    configured = update_mod.configured_repo(env)
+    if (env or os.environ).get(update_mod.REPO_ENV) and configured is not None:
+        try:
+            if update_mod.validate_repo(configured) != source:
+                checks.append(Check("warn", "環境變數 SAMPAN_REPO 跟設定檔的 [update] repo 不一樣（環境變數贏）",
+                                    f"目前用 {host}；要用設定檔的來源請 unset SAMPAN_REPO（tmux server 的環境與 shell 啟動檔都要看）"))
+        except update_mod.RepoError:
+            pass
+    installed = update_mod.installed_source(installed_run)
+    if installed is not None and installed != source:
+        if installed.startswith("file://"):
+            checks.append(Check("info", "sampan 是從本機資料夾裝的（開發安裝）；sampan update 會改裝成設定的來源",
+                                f"設定的來源：{host}"))
+        else:
+            checks.append(Check("warn", f"安裝時的來源（{urlsplit(installed).netloc}）跟設定的來源（{host}）不一樣",
+                                "下次 sampan update 會改從設定的來源重裝"))
+    if source == update_mod.DEFAULT_REPO:
+        return checks
+    latest, reason = probe
+    if latest is not None:
+        checks.append(Check("ok", f"更新來源可連線（{host}）{from_env}"))
+    else:
+        why = {"timeout": "逾時", "none": "連得上但沒有任何版本標籤"}.get(reason, "連不上或沒有權限")
+        checks.append(Check("fail", f"連不到更新來源（{host}）：{why}{from_env}",
+                            "先跑 sampan token set；token 打錯、被撤銷或網路不通也會這樣"))
+    path = tokencmd.credential_path(env, source)
+    key = tokencmd.credential_key(source)
+    r = run(["git", "config", "--list", "-z"], env=update_mod.git_env())
+    helpers = effective_helpers(r.stdout or "", source) if r.returncode == 0 else None
+    want = tokencmd.helper_string(path)
+    if helpers is None:
+        checks.append(Check("warn", "讀不到 git 的設定，沒辦法檢查憑證 helper"))
+    elif helpers == [want]:
+        pass
+    elif not helpers:
+        checks.append(Check("warn", f"沒有為 {host} 設定憑證", "跑 sampan token set"))
+    elif want in helpers:
+        others = "、".join(_helper_label(h) for h in helpers if h != want)
+        checks.append(Check("warn", f"{host} 的 git 憑證還會經過其他 helper（{others}）",
+                            "token 可能被存進鑰匙圈或 Windows 憑證，登入失敗時還可能被它們刪掉；重跑 sampan token set"))
+    else:
+        others = "、".join(_helper_label(h) for h in helpers)
+        checks.append(Check("warn", f"{host} 的 git 憑證不是由 sampan 的專用檔提供（{others}）",
+                            f"重跑 sampan token set（設定的 key：{key}）"))
+    problem = _credential_file_problem(path)
+    if problem:
+        checks.append(Check("warn", f"token 檔{problem}：{path}", "重跑 sampan token set"))
+    return checks
+
+
+def _credential_file_problem(path):
+    """Why the credential file is not usable ("" when it is): missing, readable by others, or without both lines. Only looks; prints no value."""
+    try:
+        st = path.stat()
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return "不存在或讀不到"
+    if st.st_mode & 0o077:
+        return "的權限太寬（要 600）"
+    lines = text.splitlines()
+    if not any(line.startswith("username=") and len(line) > 9 for line in lines) or \
+            not any(line.startswith("password=") and len(line) > 9 for line in lines):
+        return "的內容不完整（要有 username= 與 password= 兩行）"
+    return ""
+
+
 # options a .tmux.conf may use that older tmux builds reject (the version that added them, from tmux's CHANGES). An
 # unknown option makes tmux show an error screen on every attach; distributions often ship an older tmux than Homebrew.
 TMUX_OPTION_SINCE = {
@@ -988,13 +1101,21 @@ def _hub(cfg, run, now, platform, sampan_path):
 
 
 def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, which=shutil.which, env=None,
-               current=None, latest_fn=None, platform=sys.platform, daemon_fn=None, rows_fn=status_rows, alive=os.kill,
+               current=None, latest_fn=None, probe_run=None, platform=sys.platform, daemon_fn=None, rows_fn=status_rows, alive=os.kill,
                start_of=procs.start_time):
     """latest_fn by default uses the run passed in to look up the latest version (honouring the cache); cmd_doctor passes a version with a timeout."""
     sampan_path = sampan_path or current_sampan()
     current = current or update_mod.current_version()
-    latest_fn = latest_fn or (lambda: update_mod.check(cfg.state_dir, run=run)[0])
-    return (_version(current, latest_fn) + _deps(cfg, which, env, platform) + _claude_versions(cfg, run) + _profile_dirs(cfg) + _owners(cfg, uid) + _plugins(cfg) + _auth(cfg, run) + _two_logins(cfg, run, platform) + _stale(cfg, run)
+    asker = probe_run or run
+    try:
+        private = update_mod.repo(env) != update_mod.DEFAULT_REPO
+    except update_mod.RepoError:
+        private = False
+    probe = update_mod.probe(asker, update_mod.repo(env)) if private else (None, "")  # one ls-remote for the version and the source check
+    if private:
+        update_mod.write_cache(cfg.state_dir, probe[0], now, update_mod.repo(env))
+    latest_fn = latest_fn or ((lambda: probe[0]) if private else (lambda: update_mod.check(cfg.state_dir, run=asker)[0]))
+    return (_version(current, latest_fn) + _source(cfg, run, probe, env, run) + _deps(cfg, which, env, platform) + _claude_versions(cfg, run) + _profile_dirs(cfg) + _owners(cfg, uid) + _plugins(cfg) + _auth(cfg, run) + _two_logins(cfg, run, platform) + _stale(cfg, run)
             + _hooks(cfg) + _statusline(cfg, now) + _codex(cfg) + _codex_registered(cfg, run) + _codex_daemon(cfg, run, daemon_fn) + _mcp(cfg) + _detach_key(cfg, run) + _tmux_conf(cfg, run) + _multi_agent(cfg, run, proc_root) + _action_log(cfg) + _data_format(cfg)
             + _profile_mismatch(cfg, run, rows_fn)
             + _lifecycle(cfg, run, rows_fn)
@@ -1010,8 +1131,7 @@ def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, whi
 
 
 def cmd_doctor(cfg, run, out):
-    checks = run_checks(cfg, run, now=datetime.now(timezone.utc), uid=os.getuid(),
-                        latest_fn=lambda: update_mod.check(cfg.state_dir)[0])
+    checks = run_checks(cfg, run, now=datetime.now(timezone.utc), uid=os.getuid(), probe_run=update_mod._run)
     for c in checks:
         out(f"{ICON[c.level]} {c.title}")
         if c.detail and c.level != "ok":
