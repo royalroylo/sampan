@@ -1,5 +1,6 @@
 """Checking for a new version (git ls-remote tags, cached for 6 hours) and the U update flow. All subprocesses are fake: no network, the real uv install is untouched."""
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -25,7 +26,7 @@ class LatestTagTest(unittest.TestCase):
                                                          "v0.4", "foo/v9.9.9", "v0.11.0.dev1"))
         self.assertEqual(latest_tag(r), "0.10.0")
         args = r.calls[0]["args"]
-        self.assertEqual(args, ["git", "ls-remote", "--tags", "--refs", update.REPO])
+        self.assertEqual(args, ["git", "ls-remote", "--tags", "--refs", update.DEFAULT_REPO])
         self.assertEqual(r.calls[0]["env"]["GIT_TERMINAL_PROMPT"], "0")
 
     def test_failures_return_none(self):
@@ -49,6 +50,152 @@ class LatestTagTest(unittest.TestCase):
         finally:
             subprocess.run = orig
         self.assertEqual(update._run(["/nonexistent/sampan-no-such-binary"]).returncode, 127)
+
+
+class ValidateRepoTest(unittest.TestCase):
+    def test_normal_form(self):
+        v = update.validate_repo
+        self.assertEqual(v("https://Git.Example.com/o/r"), "https://git.example.com/o/r")
+        self.assertEqual(v("https://git.example.com:8443/o/r.git/"), "https://git.example.com:8443/o/r")
+
+    def test_refused_and_the_message_never_holds_the_url(self):
+        for bad in ("https://u:s3cr3t@git.example.com/o/r", "https://s3cr3t@git.example.com/o/r", "ssh://git.example.com/o/r",
+                    "http://git.example.com/o/r", "file:///tmp/r", "https://git.example.com/o/r s3cr3t", "https://git.example.com/o/r?x=s3cr3t",
+                    "https://git.example.com/o/r#s3cr3t", "https://git.example.com", "https:///o/r", "", " https://git.example.com/o/r",
+                    "https://git.example.com/o/r\n", "git.example.com/o/r", None):
+            with self.subTest(bad=bad), self.assertRaises(update.RepoError) as cm:
+                update.validate_repo(bad)
+            self.assertNotIn("s3cr3t", str(cm.exception))
+
+    def test_insecure_schemes_only_by_the_test_parameter(self):
+        self.assertEqual(update.validate_repo("http://127.0.0.1:8000/o/r", allow_insecure=True), "http://127.0.0.1:8000/o/r")
+        self.assertEqual(update.validate_repo("file:///tmp/r", allow_insecure=True), "file:///tmp/r")
+        with self.assertRaises(update.RepoError):
+            update.validate_repo("http://127.0.0.1:8000/o/r")
+
+
+class RepoTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.cfg = self.dir / "config.toml"
+
+    def env(self, **kw):
+        return {"SAMPAN_CONFIG": str(self.cfg), **kw}
+
+    def test_order_env_then_config_then_default(self):
+        self.assertEqual((update.repo(self.env()), update.repo_origin(self.env())), (update.DEFAULT_REPO, "default"))
+        self.cfg.write_text('version = 1\n[update]\nrepo = "https://git.example.com/o/r"\n')
+        self.assertEqual((update.repo(self.env()), update.repo_origin(self.env())), ("https://git.example.com/o/r", "config"))
+        e = self.env(SAMPAN_REPO="https://other.example.com/x/y")
+        self.assertEqual((update.repo(e), update.repo_origin(e)), ("https://other.example.com/x/y", "env"))
+
+    def test_a_broken_or_missing_config_means_the_default(self):
+        self.assertIsNone(update.configured_repo(self.env()))
+        self.cfg.write_text("this is [not toml")
+        self.assertEqual(update.repo(self.env()), update.DEFAULT_REPO)
+        self.cfg.write_text('[update]\nrepo = 5\n')
+        self.assertEqual(update.repo(self.env()), update.DEFAULT_REPO)
+
+    def test_an_unusable_source_raises_and_never_falls_back(self):
+        with self.assertRaises(update.RepoError):
+            update.repo(self.env(SAMPAN_REPO="https://u:s3cr3t@git.example.com/o/r"))
+        self.cfg.write_text('[update]\nrepo = "http://git.example.com/o/r"\n')
+        with self.assertRaises(update.RepoError):
+            update.repo(self.env())
+
+    def test_reinstall_cmd_uses_the_source(self):
+        e = self.env(SAMPAN_REPO="https://git.example.com/o/r")
+        with mock.patch.dict(os.environ, e):
+            self.assertEqual(update.reinstall_cmd("0.9.1")[-1], "git+https://git.example.com/o/r@v0.9.1")
+        self.assertEqual(update.reinstall_cmd("0.9.1", source="https://x.example.com/a/b")[-1], "git+https://x.example.com/a/b@v0.9.1")
+
+
+class GitEnvTest(unittest.TestCase):
+    def test_no_prompt_no_askpass(self):
+        base = {"GIT_ASKPASS": "/a", "SSH_ASKPASS": "/b", "SSH_ASKPASS_REQUIRE": "force", "GIT_TERMINAL_PROMPT": "1", "DISPLAY": ":0", "PATH": "/bin"}
+        env = update.git_env(base)
+        self.assertEqual((env["GIT_TERMINAL_PROMPT"], env["GCM_INTERACTIVE"], env["DISPLAY"], env["PATH"]), ("0", "never", ":0", "/bin"))
+        for k in ("GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"):
+            self.assertNotIn(k, env)
+        self.assertEqual(base["GIT_ASKPASS"], "/a")  # the caller's mapping is not changed
+
+    def test_latest_tag_and_probe_use_it(self):
+        with mock.patch.dict(os.environ, {"GIT_ASKPASS": "/a", "SSH_ASKPASS": "/b"}):
+            r = FakeRunner().on(["git", "ls-remote"], tags("v0.4.5"))
+            self.assertEqual(update.probe(r), ("0.4.5", ""))
+        env = r.calls[0]["env"]
+        self.assertEqual((env["GIT_TERMINAL_PROMPT"], env["GCM_INTERACTIVE"]), ("0", "never"))
+        self.assertNotIn("GIT_ASKPASS", env)
+        self.assertNotIn("SSH_ASKPASS", env)
+
+    def test_probe_reasons(self):
+        self.assertEqual(update.probe(FakeRunner().on(["git"], cp(rc=128, err="https://u:s3cr3t@h/r denied"))), (None, "error"))
+        self.assertEqual(update.probe(FakeRunner().on(["git"], cp(rc=124))), (None, "timeout"))
+        self.assertEqual(update.probe(FakeRunner().on(["git"], tags("nightly"))), (None, "none"))
+
+    def test_stream_hands_the_environment_to_popen(self):
+        with mock.patch("sampan.update.subprocess.Popen", side_effect=OSError("no")) as popen:
+            update._stream(["uv"], lambda line: None, env={"A": "1"})
+        self.assertEqual(popen.call_args.kwargs["env"], {"A": "1"})
+
+
+class InstalledSourceTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        (self.dir / "sampan").mkdir()
+        self.run = FakeRunner().on(["uv", "tool", "dir"], cp(out=f"{self.dir}\n"))
+
+    def receipt(self, git):
+        (self.dir / "sampan" / "uv-receipt.toml").write_text(
+            f'[tool]\nrequirements = [{{ name = "sampan", git = "{git}" }}]\nentrypoints = []\n')
+        return update.installed_source(self.run)
+
+    def test_the_query_uv_records_is_dropped(self):
+        self.assertEqual(self.receipt("https://git.example.com/o/r?tag=v0.38.0"), "https://git.example.com/o/r")
+        self.assertEqual(self.receipt("https://git.example.com/o/r.git?rev=abc123"), "https://git.example.com/o/r")
+        self.assertEqual(self.receipt("https://git.example.com/o/r"), "https://git.example.com/o/r")
+        self.assertEqual(self.receipt("https://github.com/royalroylo/sampan?rev=v0.38.0"), update.DEFAULT_REPO)
+
+    def test_a_local_development_install_is_returned_as_it_is(self):
+        self.assertEqual(self.receipt("file:///Users/x/Projects/sampan?rev=feat%2Fa"), "file:///Users/x/Projects/sampan")
+
+    def test_unreadable_is_none(self):
+        self.assertIsNone(update.installed_source(self.run))  # no receipt file
+        (self.dir / "sampan" / "uv-receipt.toml").write_text("not [toml")
+        self.assertIsNone(update.installed_source(self.run))
+        (self.dir / "sampan" / "uv-receipt.toml").write_text('[tool]\nrequirements = [{ name = "other" }]\n')
+        self.assertIsNone(update.installed_source(self.run))
+        self.assertIsNone(update.installed_source(FakeRunner().on(["uv"], cp(rc=1))))
+
+
+class CacheSourceTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+
+    def test_a_cache_written_for_another_source_is_no_answer(self):
+        update.write_cache(self.dir, "0.9.0", NOW, "https://git.example.com/o/r")
+        self.assertEqual(update.read_cache(self.dir, "https://git.example.com/o/r")[0], "0.9.0")
+        self.assertIsNone(update.read_cache(self.dir, update.DEFAULT_REPO))
+        self.assertEqual(update.read_cache(self.dir)[0], "0.9.0")  # no source asked: any
+
+    def test_an_old_file_without_a_repo_field_was_written_for_the_default(self):
+        (self.dir / update.CACHE).write_text(json.dumps({"checked_at": NOW.isoformat(), "latest": "0.4.6"}))
+        self.assertEqual(update.read_cache(self.dir, update.DEFAULT_REPO)[0], "0.4.6")
+        self.assertIsNone(update.read_cache(self.dir, "https://git.example.com/o/r"))
+
+    def test_check_asks_the_network_again_after_the_source_changed(self):
+        r = FakeRunner().on(["git", "ls-remote"], tags("v0.4.6"))
+        with mock.patch.dict(os.environ, {"SAMPAN_REPO": "https://git.example.com/o/r"}):
+            update.write_cache(self.dir, "0.1.0", NOW)  # for the default
+            self.assertEqual(update.check(self.dir, run=r, now=lambda: NOW)[0], "0.4.6")
+        self.assertEqual(len(r.calls), 1)
+        self.assertEqual(r.calls[0]["args"][-1], "https://git.example.com/o/r")
+
+    def test_an_unusable_source_asks_nothing_and_writes_nothing(self):
+        r = FakeRunner(strict=True)
+        with mock.patch.dict(os.environ, {"SAMPAN_REPO": "https://u:s3cr3t@git.example.com/o/r"}):
+            self.assertEqual(update.check(self.dir, run=r, now=lambda: NOW)[0], None)
+        self.assertFalse((self.dir / update.CACHE).exists())
 
 
 class NewerTest(unittest.TestCase):
@@ -184,13 +331,14 @@ class CheckerTest(unittest.TestCase):
 
 class DoUpdateTest(unittest.TestCase):
     def setUp(self):
-        self.msgs, self.streamed = [], []
+        self.msgs, self.streamed, self.envs = [], [], []
 
     def stream(self, results):
         results = iter(results)
 
-        def fn(args, on_line):
+        def fn(args, on_line, env=None):
             self.streamed.append(args)
+            self.envs.append(env)
             rc, lines = next(results)
             for line in lines:
                 on_line(line)
@@ -201,46 +349,63 @@ class DoUpdateTest(unittest.TestCase):
         vs = iter(vs)
         return FakeRunner().on(["sampan", "--version"], lambda a: cp(out=f"sampan {next(vs)}\n"))
 
-    def test_upgrade_success(self):
-        ok = do_update(self.msgs.append, current="0.4.5", stream=self.stream([(0, ["Updated sampan"])]),
-                       run=self.versions("0.4.6"), which=lambda n: "/x/uv")
-        self.assertTrue(ok)
-        self.assertEqual(self.streamed, [["uv", "tool", "upgrade", "sampan"]])
-        self.assertIn("  Updated sampan", self.msgs)
-
-    def test_unchanged_falls_back_to_reinstall_from_git(self):
-        ok = do_update(self.msgs.append, current="0.4.5", stream=self.stream([(0, ["Nothing to upgrade"]), (0, [])]),
-                       run=self.versions("0.4.5", "0.4.6").on(["git", "ls-remote"], cp(out="a\trefs/tags/v0.4.6\n")),
+    def test_update_is_one_reinstall_never_an_upgrade(self):
+        run = self.versions("0.4.6").on(["git", "ls-remote"], cp(out="a\trefs/tags/v0.4.6\n"))
+        ok = do_update(self.msgs.append, current="0.4.5", stream=self.stream([(0, ["Installed sampan"])]), run=run,
                        which=lambda n: "/x/uv")
         self.assertTrue(ok)
-        self.assertEqual(self.streamed[1], ["uv", "tool", "install", "--reinstall", f"git+{update.REPO}@v0.4.6"])
+        self.assertEqual(self.streamed, [["uv", "tool", "install", "--reinstall", f"git+{update.DEFAULT_REPO}@v0.4.6"]])
+        self.assertIn("  Installed sampan", self.msgs)
+        self.assertEqual(self.msgs[-1], "✔ 已更新到 0.4.6，重新開啟 sampan…")
+
+    def test_unchanged_version_is_a_failure_without_force(self):
+        run = self.versions("0.4.5").on(["git", "ls-remote"], cp(out="a\trefs/tags/v0.4.6\n"))
+        ok = do_update(self.msgs.append, current="0.4.5", stream=self.stream([(0, [])]), run=run, which=lambda n: "/x/uv")
+        self.assertFalse(ok)
+        self.assertEqual(len(self.streamed), 1)
+        self.assertTrue(self.msgs[-1].startswith("❌ 更新沒有成功"))
 
     def test_reinstall_pins_the_tag_that_was_found_not_a_fixed_one(self):
-        run = self.versions("0.7.2", "0.7.3")
+        run = self.versions("0.7.3")
         run.on(["git", "ls-remote"], cp(out="a\trefs/tags/v0.7.2\nb\trefs/tags/v0.7.3\n"))
-        do_update(self.msgs.append, current="0.7.2", stream=self.stream([(0, []), (0, [])]), run=run,
-                  which=lambda n: "/x/uv")
-        self.assertTrue(self.streamed[1][-1].endswith("@v0.7.3"), self.streamed[1])
+        do_update(self.msgs.append, current="0.7.2", stream=self.stream([(0, [])]), run=run, which=lambda n: "/x/uv")
+        self.assertTrue(self.streamed[0][-1].endswith("@v0.7.3"), self.streamed[0])
 
     def test_reinstall_is_unpinned_when_no_tag_can_be_found(self):
-        run = self.versions("0.4.5", "0.4.6")
+        run = self.versions("0.4.6")
         run.on(["git", "ls-remote"], cp(rc=128))
-        do_update(self.msgs.append, current="0.4.5", stream=self.stream([(0, []), (0, [])]), run=run,
-                  which=lambda n: "/x/uv")
-        self.assertEqual(self.streamed[1][-1], f"git+{update.REPO}")
+        do_update(self.msgs.append, current="0.4.5", stream=self.stream([(0, [])]), run=run, which=lambda n: "/x/uv")
+        self.assertEqual(self.streamed[0][-1], f"git+{update.DEFAULT_REPO}")
 
-    def test_both_fail(self):
-        ok = do_update(self.msgs.append, current="0.4.5", stream=self.stream([(1, ["error: x"]), (2, ["error: y"])]),
-                       run=self.versions("0.4.5", "0.4.5"), which=lambda n: "/x/uv")
+    def test_failing_reinstall(self):
+        ok = do_update(self.msgs.append, current="0.4.5", stream=self.stream([(1, ["error: x"])]),
+                       run=self.versions("0.4.5").on(["git"], cp(rc=128)), which=lambda n: "/x/uv")
         self.assertFalse(ok)
-        self.assertIn("  error: y", self.msgs)
+        self.assertIn("  error: x", self.msgs)
         self.assertTrue(self.msgs[-1].startswith("❌"))
+
+    def test_the_child_process_never_asks_for_credentials(self):
+        with mock.patch.dict(os.environ, {"GIT_ASKPASS": "/x/askpass", "SSH_ASKPASS": "/x/ssh", "GIT_TERMINAL_PROMPT": "1"}):
+            do_update(self.msgs.append, current="0.6.1", stream=self.stream([(0, [])]), run=self.versions("0.6.1"),
+                      which=lambda n: "/x/uv", latest="0.6.1", force=True)
+        env = self.envs[0]
+        self.assertEqual((env["GIT_TERMINAL_PROMPT"], env["GCM_INTERACTIVE"]), ("0", "never"))
+        self.assertNotIn("GIT_ASKPASS", env)
+        self.assertNotIn("SSH_ASKPASS", env)
+
+    def test_an_unusable_source_stops_before_any_child_process(self):
+        with mock.patch.dict(os.environ, {"SAMPAN_REPO": "https://u:s3cr3t@git.example.com/o/r"}):
+            ok = do_update(self.msgs.append, current="0.6.1", stream=self.stream([]), run=FakeRunner(strict=True),
+                           which=lambda n: "/x/uv", latest="0.6.2")
+        self.assertFalse(ok)
+        self.assertEqual(self.streamed, [])
+        self.assertNotIn("s3cr3t", "".join(self.msgs))
 
     def test_do_update_force_reinstalls_same_version(self):
         ok = do_update(self.msgs.append, current="0.6.1", stream=self.stream([(0, ["Installed sampan"])]),
                        run=self.versions("0.6.1"), which=lambda n: "/x/uv", latest="0.6.1", force=True)
         self.assertTrue(ok)
-        self.assertEqual(self.streamed, [["uv", "tool", "install", "--reinstall", f"git+{update.REPO}@v0.6.1"]])
+        self.assertEqual(self.streamed, [["uv", "tool", "install", "--reinstall", f"git+{update.DEFAULT_REPO}@v0.6.1"]])
         self.assertEqual(self.msgs[-1], "✔ 已重新安裝 0.6.1，重新開啟 sampan…")
 
     def test_reopen_false_success_lines_do_not_promise_a_restart(self):
@@ -271,7 +436,6 @@ class DoUpdateTest(unittest.TestCase):
         ok = do_update(self.msgs.append, current="0.4.5", stream=self.stream([]), run=FakeRunner(),
                        which=lambda n: None)
         self.assertFalse(ok)
-        self.assertIn("uv tool upgrade sampan", self.msgs[-1])
         self.assertIn("--reinstall", self.msgs[-1])
         self.assertNotIn("@v", self.msgs[-1])  # no tag known: shown unpinned
         self.assertEqual(self.streamed, [])
@@ -289,7 +453,7 @@ class ReinstallCmdTest(unittest.TestCase):
         self.assertTrue(cmd[-1].endswith("@v0.6.1"), cmd)
 
     def test_without_a_tag_it_is_unpinned(self):
-        self.assertEqual(update.reinstall_cmd()[-1], f"git+{update.REPO}")
+        self.assertEqual(update.reinstall_cmd()[-1], f"git+{update.DEFAULT_REPO}")
 
     def test_version_has_one_implementation(self):
         from sampan import cli

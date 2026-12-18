@@ -23,6 +23,15 @@ class GuardTest(unittest.TestCase):
         self._expect_blocked(lambda: os.execvp("tmux", ["tmux", "attach"]))
         self._expect_blocked(lambda: os.execv("/opt/homebrew/bin/tmux", ["tmux"]))
 
+    def test_git_config_that_writes_the_machine_settings_is_blocked(self):
+        for args in (["git", "config", "--global", "--add", "credential.helper", "x"], ["git", "config", "--system", "a", "b"],
+                     ["git", "-C", "/x", "config", "--global", "--list"]):
+            self._expect_blocked(lambda args=args: runner.run(args))
+        self._expect_blocked(lambda: subprocess.run("git config --global user.name x", shell=True))
+        check(["git", "config", "--get-all", "credential.helper"])  # the repository's own settings are not the machine's
+        with allow_real_commands("git"):
+            check(["git", "config", "--global", "--list"])
+
     def test_absolute_path_matches_on_basename(self):
         self._expect_blocked(lambda: runner.run(["/usr/sbin/lsof", "-p", "1"]))
 

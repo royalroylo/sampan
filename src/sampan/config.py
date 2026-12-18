@@ -175,6 +175,7 @@ class NotifyCfg:
 
 
 WAKE_KEYS = ("idle_stop_min",)
+UPDATE_KEYS = ("repo",)
 WAKE_IDLE_DEFAULT = 120
 WAKE_IDLE_MIN = 30
 
@@ -210,6 +211,7 @@ class Config:
     tree: TreeCfg = TreeCfg()
     notify: dict = field(default_factory=dict)  # {owner: NotifyCfg}
     wake: WakeCfg = WakeCfg()
+    update_repo: str | None = None  # [update] repo in its normal form; None when the file does not set one (the default source)
 
     @property
     def codex_profiles(self):
@@ -405,6 +407,7 @@ def load_config(path, *, home=None, state_dir=None):
         tree=_load_tree(data.get("tree"), table),
         notify=_load_notify(data.get("notify"), table),
         wake=_load_wake(data.get("wake"), table),
+        update_repo=_load_update(data.get("update"), table),
     )
 
 
@@ -519,6 +522,23 @@ def _load_tree(raw, table):
         floor_per_owner=integer("floor_per_owner", 3, 0), never_stop=names("never_stop", True),
         codex_restore=boolean("codex_restore"), rc_checked=boolean("rc_checked"),
         cross_owner_stop=boolean("cross_owner_stop"), explicit=True, unknown=unknown, problems=tuple(problems))
+
+
+def _load_update(raw, table):
+    """[update] repo: the source sampan updates from. Wrong → ConfigError; the message never contains the value (it could carry a token)."""
+    if raw is None:
+        return None
+    from .update import RepoError, validate_repo  # update imports paths and tmux; config stays importable without it
+    raw = dict(table(raw, "[update]"))
+    unknown = [k for k in raw if k not in UPDATE_KEYS]
+    if unknown:
+        raise ConfigError(f"[update] 不認得的設定：{', '.join(sorted(map(str, unknown)))}（只有 repo）")
+    if "repo" not in raw:
+        return None
+    try:
+        return validate_repo(raw["repo"])
+    except RepoError as e:
+        raise ConfigError(f"[update] repo 不能用：{e}") from None
 
 
 def _load_wake(raw, table):

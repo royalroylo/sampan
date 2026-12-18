@@ -19,6 +19,21 @@ class ConfigTest(unittest.TestCase):
             os.environ.pop("CODEX_HOME", None)
             return make_env(self.tmp, toml)
 
+    def test_update_repo(self):
+        self.assertIsNone(self.load(BASE).update_repo)
+        self.assertEqual(self.load(BASE + '[update]\nrepo = "https://Git.Example.com/o/r.git"\n').update_repo, "https://git.example.com/o/r")
+        self.assertIsNone(self.load(BASE + "[update]\n").update_repo)
+
+    def test_update_repo_mistakes_are_errors_that_never_print_the_value(self):
+        for body in ('repo = "https://u:s3cr3t@git.example.com/o/r"', 'repo = "http://git.example.com/o/r"', "repo = 5",
+                     'repo = "https://git.example.com/o/r"\nrepos = "x"'):
+            with self.subTest(body=body), self.assertRaises(ConfigError) as cm:
+                self.load(BASE + "[update]\n" + body + "\n")
+            self.assertIn("[update]", str(cm.exception))
+            self.assertNotIn("s3cr3t", str(cm.exception))
+        with self.assertRaises(ConfigError):
+            self.load("version = 1\nupdate = 5\n" + BASE.split("\n", 1)[1])
+
     def test_codex_profile_section(self):
         cfg = self.load(BASE + '[profiles.cx]\nagent = "codex"\nconfig_dir = "~/cx"\nlabel = "c"\n')
         self.assertNotIn("cx", cfg.profiles)

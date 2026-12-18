@@ -31,8 +31,12 @@ os.environ["TMPDIR"] = _ROOT
 
 _HOME = tempfile.mkdtemp(prefix="sampan-test-home-")
 os.environ["HOME"] = _HOME
-for _k in ("SAMPAN_CONFIG", "SAMPAN_STATE_DIR", "XDG_CONFIG_HOME", "CODEX_HOME"):
+for _k in ("SAMPAN_CONFIG", "SAMPAN_STATE_DIR", "SAMPAN_REPO", "XDG_CONFIG_HOME", "CODEX_HOME"):
     os.environ.pop(_k, None)
+# git reads its global and system settings from a throwaway place too: whatever a test lets a real git do never reaches the
+# machine's ~/.gitconfig (git config --global is blocked in tests/guard.py anyway)
+os.environ["GIT_CONFIG_GLOBAL"] = os.path.join(_HOME, ".gitconfig")
+os.environ["GIT_CONFIG_SYSTEM"] = os.devnull
 
 
 def _leaked():

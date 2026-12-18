@@ -1,14 +1,16 @@
 """Whether a newer sampan exists, and the update when the user presses U in the ui.
 
-Latest version = the highest vX.Y.Z tag in the source repo (git ls-remote, 10 s timeout); the result is cached in
-<state_dir>/update-check.json and the network is not touched again for 6 hours. If it cannot be determined (offline, no permission,
-timeout) it counts as unknown and nothing is shown. A dev version (0.4.6.dev3+gabc) counts as 0.4.6, i.e. not older than v0.4.6;
+Source repo = SAMPAN_REPO, else [update] repo in config.toml, else the public default (repo()); an https URL without
+user:token@ (validate_repo). Latest version = the highest vX.Y.Z tag in the source repo (git ls-remote, 10 s timeout); the
+result is cached with the repo it came from in <state_dir>/update-check.json and the network is not touched again for 6
+hours. If it cannot be determined (offline, no permission, timeout) it counts as unknown and nothing is shown. A dev version (0.4.6.dev3+gabc) counts as 0.4.6, i.e. not older than v0.4.6;
 unparseable version numbers are not announced.
 
-Update: first uv tool upgrade sampan and confirm the version changed with a fresh child process sampan --version; if it did not,
-uv tool install --reinstall git+REPO@v<latest> (pinned to the latest tag found; unpinned if none was found). All child processes go through
-injectable run/stream, so tests never touch the network or a real installation.
-U in the ui and sampan update re-check now (force, skipping the cache); with force, do_update reinstalls without trying upgrade first.
+Update: uv tool install --reinstall git+REPO@v<latest> (pinned to the latest tag found; unpinned if none was found), then confirm
+the version with a fresh child process sampan --version. (uv tool upgrade is not tried: it does nothing for an install pinned to a
+tag, and it follows the source recorded at install time.) Child processes that reach the network get git_env(): they never stop
+to ask for credentials. All child processes go through injectable run/stream, so tests never touch the network or a real installation.
+U in the ui and sampan update re-check now (force, skipping the cache); with force, do_update returns True when the reinstall exits 0 even if the version did not change.
 The scheduled sampan save does not check.
 
 After `sampan update` (and U in the ui): after_update_notices names the sessions whose `sampan mcp serve` started
@@ -23,26 +25,124 @@ import shlex
 import shutil
 import subprocess
 import threading
+import tomllib
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as metadata_version
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from . import procs
+from . import paths, procs
 from .fsutil import PRIVATE_FILE, atomic_write, private_dir
 from .tmux import Tmux
 
-REPO = "https://github.com/royalroylo/sampan"
+DEFAULT_REPO = "https://github.com/royalroylo/sampan"
+REPO_ENV = "SAMPAN_REPO"
 PACKAGE = "sampan"
 TTL = timedelta(hours=6)
 TIMEOUT = 10
 CACHE = "update-check.json"
-UPGRADE = ["uv", "tool", "upgrade", PACKAGE]
 
 
-def reinstall_cmd(tag=None):
+class RepoError(ValueError):
+    """An update source that is not acceptable. The message never contains the URL (it may carry a token)."""
+
+
+def validate_repo(url, *, allow_insecure=False):
+    """The normal form of an update source: https://host[:port]/path, no .git, no trailing slash, lower-case host.
+    A user:token@ part, whitespace, control characters, a query or a fragment are refused (a token in the URL would reach
+    ps, uv's install record and the printed command). http:// and file:// only with allow_insecure, which tests pass:
+    nothing in the program or its settings turns it on."""
+    if not isinstance(url, str) or not url.strip() or url != url.strip():
+        raise RepoError("更新來源要是 https 網址")
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        raise RepoError("更新來源不可含空白或控制字元")
+    if "@" in url:
+        raise RepoError("更新來源不可含帳號或 token（user:token@）；token 用 sampan token set 設定")
+    if "?" in url or "#" in url:
+        raise RepoError("更新來源不可含 ? 或 #")
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise RepoError("更新來源不是有效的網址") from None
+    ok = ("https", "http", "file") if allow_insecure else ("https",)
+    if parts.scheme not in ok:
+        raise RepoError("更新來源要是 https 網址" if not allow_insecure else "更新來源的通訊協定不認得")
+    if parts.scheme != "file" and not parts.hostname:
+        raise RepoError("更新來源缺少主機")
+    path = parts.path.rstrip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    if parts.scheme != "file" and not path.strip("/"):
+        raise RepoError("更新來源缺少路徑")
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host + (f":{port}" if port else "")
+    return f"{parts.scheme}://{netloc}{path}"
+
+
+def configured_repo(env=None):
+    """[update] repo of config.toml read straight from the file (no load_config: `sampan update` and `sampan token set` work on
+    a machine without a config, and a broken unrelated setting must not stop an update). Missing, unreadable or without the key → None."""
+    env = os.environ if env is None else env
+    try:
+        data = tomllib.loads(paths.config_path(env).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    table = data.get("update")
+    value = table.get("repo") if isinstance(table, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def repo_origin(env=None):
+    """Where repo() takes the source from: "env" (SAMPAN_REPO), "config" ([update] repo) or "default"."""
+    env = os.environ if env is None else env
+    if env.get(REPO_ENV):
+        return "env"
+    return "config" if configured_repo(env) is not None else "default"
+
+
+def repo(env=None, *, allow_insecure=False):
+    """The update source: SAMPAN_REPO, else [update] repo, else DEFAULT_REPO. Raises RepoError for one that is not acceptable
+    (never falls back to the default behind the user's back)."""
+    env = os.environ if env is None else env
+    value = env.get(REPO_ENV) or configured_repo(env)
+    return validate_repo(value, allow_insecure=allow_insecure) if value else DEFAULT_REPO
+
+
+def reinstall_cmd(tag=None, *, source=None):
     """uv tool install --reinstall from the source repo, pinned to vTAG when the tag is known (else unpinned)."""
-    return ["uv", "tool", "install", "--reinstall", f"git+{REPO}" + (f"@v{tag}" if tag else "")]
+    return ["uv", "tool", "install", "--reinstall", f"git+{source or repo()}" + (f"@v{tag}" if tag else "")]
+
+
+def git_env(base=None):
+    """The environment of a child process that reaches the network: git never stops to ask for credentials (no terminal
+    prompt, no Git Credential Manager window, no askpass program of an editor or of Windows)."""
+    env = dict(os.environ if base is None else base)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    for k in ("GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"):
+        env.pop(k, None)
+    return env
+
+
+def installed_source(run=None):
+    """The source the installed sampan was installed from, in validate_repo's normal form (the query uv records, ?rev= or
+    ?tag=, is dropped; a file:// development install is returned as it is). Unreadable or unknown shape → None."""
+    run = run or _run
+    try:
+        r = run(["uv", "tool", "dir"])
+        if r.returncode != 0:
+            return None
+        text = (Path((r.stdout or "").strip()) / PACKAGE / "uv-receipt.toml").read_text(encoding="utf-8")
+        reqs = tomllib.loads(text)["tool"]["requirements"]
+        git = next(q["git"] for q in reqs if q.get("name") == PACKAGE and isinstance(q.get("git"), str))
+        parts = urlsplit(git)
+        return validate_repo(parts._replace(query="", fragment="").geturl(), allow_insecure=True)
+    except (OSError, ValueError, KeyError, StopIteration, TypeError):
+        return None
 
 
 _TAG = re.compile(r"refs/tags/v(\d+)\.(\d+)\.(\d+)$")
@@ -72,11 +172,11 @@ def _run(args, *, env=None):
         return subprocess.CompletedProcess(list(args), 127, "", str(e))
 
 
-def _stream(args, on_line):
+def _stream(args, on_line, env=None):
     """Run args, handing stdout/stderr to on_line line by line; returns the exit code (127 if the program is not found)."""
     try:
         p = subprocess.Popen(list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             text=True, bufsize=1)
+                             text=True, bufsize=1, env=env)
     except OSError as e:
         on_line(str(e))
         return 127
@@ -103,21 +203,36 @@ def clean_release(v):
     return m.group(1) if m else None
 
 
-def latest_tag(run=_run):
-    """The highest vX.Y.Z in the repo (without the v, e.g. "0.4.6"); None on any failure."""
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-    try:
-        r = run(["git", "ls-remote", "--tags", "--refs", REPO], env=env)
-    except Exception:  # noqa: BLE001  a failed version check must not affect anything
-        return None
-    if r.returncode != 0:
-        return None
+def _highest(stdout):
     found = []
-    for line in (r.stdout or "").splitlines():
+    for line in (stdout or "").splitlines():
         m = _TAG.search(line.strip())
         if m:
             found.append(tuple(int(x) for x in m.groups()))
     return ".".join(map(str, max(found))) if found else None
+
+
+def probe(run=_run, source=None):
+    """(latest tag or None, reason): one git ls-remote of the source. reason is "" on success, "none" when the repo answered with no
+    vX.Y.Z tag, "timeout", "error" for any other failure. The raw git output is never returned (it may name the URL)."""
+    try:
+        r = run(["git", "ls-remote", "--tags", "--refs", source or repo()], env=git_env())
+    except Exception:  # noqa: BLE001  a failed version check must not affect anything
+        return None, "error"
+    if r.returncode == 124:
+        return None, "timeout"
+    if r.returncode != 0:
+        return None, "error"
+    latest = _highest(r.stdout)
+    return latest, "" if latest else "none"
+
+
+def latest_tag(run=_run):
+    """The highest vX.Y.Z in the repo (without the v, e.g. "0.4.6"); None on any failure (an unusable source included)."""
+    try:
+        return probe(run)[0]
+    except RepoError:
+        return None
 
 
 def newer(current, latest):
@@ -129,24 +244,37 @@ def newer(current, latest):
 # ── cache ──
 
 
-def read_cache(state_dir):
-    """(latest or None, checked_at); file missing or broken → None."""
+def _current_source():
+    """The normal form of the configured source, or None when it is not acceptable (the cache is then neither read nor written)."""
+    try:
+        return repo()
+    except RepoError:
+        return None
+
+
+def read_cache(state_dir, source=None):
+    """(latest or None, checked_at); file missing or broken → None. source: the repo the answer must come from; a cache written
+    for another source is no answer (a file without a repo field was written for the default)."""
     try:
         data = json.loads((Path(state_dir) / CACHE).read_text())
         at = datetime.fromisoformat(data["checked_at"])
         latest = data["latest"]
+        cached_from = data.get("repo", DEFAULT_REPO)
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if at.tzinfo is None or not (latest is None or isinstance(latest, str)):
         return None
+    if source is not None and cached_from != source:
+        return None
     return latest, at
 
 
-def write_cache(state_dir, latest, at):
+def write_cache(state_dir, latest, at, source=None):
     path = Path(state_dir) / CACHE
     try:
         private_dir(path.parent)
-        atomic_write(path, json.dumps({"checked_at": at.isoformat(), "latest": latest}) + "\n", mode=PRIVATE_FILE)
+        data = {"checked_at": at.isoformat(), "latest": latest, "repo": source or DEFAULT_REPO}
+        atomic_write(path, json.dumps(data) + "\n", mode=PRIVATE_FILE)
     except OSError:
         pass
 
@@ -159,11 +287,14 @@ def check(state_dir, *, run=_run, now=_now, force=False):
     """(latest or None, checked_at): use the cache while it is fresh (within 6 hours), otherwise query the network and write the cache back (null is recorded too if nothing was found).
     force=True: skip the cache and query now (U in the ui, sampan update)."""
     t = now()
-    cached = None if force else read_cache(state_dir)
+    source = _current_source()
+    if source is None:
+        return None, t
+    cached = None if force else read_cache(state_dir, source)
     if cached is not None and fresh(cached[1], t):
         return cached
     latest = latest_tag(run)
-    write_cache(state_dir, latest, t)
+    write_cache(state_dir, latest, t, source)
     return latest, t
 
 
@@ -181,7 +312,7 @@ class Checker:
 
     def load_cache(self):
         """Read the cache only (however old, no network): for --plain."""
-        cached = read_cache(self.state_dir)
+        cached = read_cache(self.state_dir, _current_source())
         if cached is not None:
             self.latest, self.checked_at = cached
 
@@ -231,39 +362,34 @@ def installed_version(run=_run):
 def do_update(out, *, current, stream=_stream, run=_run, which=shutil.which, latest=None, force=False,
               reopen=True):
     """Update sampan; returns whether it succeeded (the caller restarts sampan on success). Output goes line by line to out.
-    Without force, success = the version really changed.
+    One step: uv tool install --reinstall from the source repo. Without force, success = the version really changed.
     latest: the version to pin (e.g. "0.6.1"); if not given, look up the highest tag in the repo now, and reinstall unpinned if that fails.
-    force=True: skip uv tool upgrade and reinstall right away; returns True when the reinstall exits 0 and the installed version is
-    readable, even when that version equals current.
+    force=True: returns True when the reinstall exits 0 and the installed version is readable, even when that version equals current.
     reopen=False (sampan update): the success line does not say sampan reopens."""
-    if which("uv") is None:
-        out(f"❌ 找不到 uv；請在終端機手動更新：{' '.join(UPGRADE)}（不行再 {' '.join(reinstall_cmd(latest))}）")
+    try:
+        source = repo()
+    except RepoError as e:
+        out(f"❌ {e}")
         return False
-    tag = latest
+    if which("uv") is None:
+        out(f"❌ 找不到 uv；請在終端機手動更新：{' '.join(reinstall_cmd(latest, source=source))}")
+        return False
+    tag = latest if latest is not None else latest_tag(run)
+    cmd = reinstall_cmd(tag, source=source)
+    out(f"▶ {' '.join(cmd)}")
+    rc = stream(cmd, lambda line: out(f"  {line}"), env=git_env())
+    after = installed_version(run)
     if force:
-        if tag is None:
-            tag = latest_tag(run)
-        cmd = reinstall_cmd(tag)
-        out(f"▶ {' '.join(cmd)}")
-        rc = stream(cmd, lambda line: out(f"  {line}"))
-        after = installed_version(run)
         if rc == 0 and after:
             out(f"✔ 已重新安裝 {after}" + ("，重新開啟 sampan…" if reopen else ""))
             return True
         out(f"❌ 重新安裝沒有成功（exit {rc}，版本 {after or '讀不到'}）；可以在終端機手動執行：{' '.join(cmd)}")
         return False
-    for step in ("upgrade", "reinstall"):
-        if step == "reinstall" and tag is None:
-            tag = latest_tag(run)
-        cmd = UPGRADE if step == "upgrade" else reinstall_cmd(tag)
-        out(f"▶ {' '.join(cmd)}")
-        rc = stream(cmd, lambda line: out(f"  {line}"))
-        after = installed_version(run)
-        if after and after != current:
-            out(f"✔ 已更新到 {after}" + ("，重新開啟 sampan…" if reopen else ""))
-            return True
-        out(f"⚠ 執行後版本仍是 {after or '（讀不到）'}" + (f"（exit {rc}）" if rc else ""))
-    out(f"❌ 更新沒有成功，仍是 {current}；可以在終端機手動執行：{' '.join(reinstall_cmd(tag))}")
+    if after and after != current:
+        out(f"✔ 已更新到 {after}" + ("，重新開啟 sampan…" if reopen else ""))
+        return True
+    out(f"⚠ 執行後版本仍是 {after or '（讀不到）'}" + (f"（exit {rc}）" if rc else ""))
+    out(f"❌ 更新沒有成功，仍是 {current}；可以在終端機手動執行：{' '.join(cmd)}")
     return False
 
 

@@ -1,6 +1,7 @@
 import tomllib
 import unittest
 
+from sampan import config_edit
 from sampan.config_edit import (
     add_marketplace,
     add_plugin,
@@ -115,6 +116,30 @@ config_dir = "~/c"
 [codex]
 enabled = true
 '''
+
+
+class SetUpdateRepoTest(unittest.TestCase):
+    URL = "https://git.example.com/o/r"
+
+    def test_adds_the_table_at_the_end(self):
+        text = 'version = 1\n\n[profiles.a]\nconfig_dir = "~/.claude"\n'
+        self.assertEqual(config_edit.set_update_repo(text, self.URL), text + f'\n[update]\nrepo = "{self.URL}"\n')
+        self.assertEqual(config_edit.set_update_repo("", self.URL), f'[update]\nrepo = "{self.URL}"\n')
+
+    def test_replaces_the_line_and_keeps_everything_else(self):
+        text = 'version = 1\n[update]\n# keep me\nrepo = "https://old.example.com/a/b"  \n\n[profiles.a]\nx = 1\n'
+        self.assertEqual(config_edit.set_update_repo(text, self.URL),
+                         f'version = 1\n[update]\n# keep me\nrepo = "{self.URL}"\n\n[profiles.a]\nx = 1\n')
+
+    def test_adds_the_key_to_an_existing_table(self):
+        text = "version = 1\n[update]\n\n[profiles.a]\nx = 1\n"
+        self.assertEqual(config_edit.set_update_repo(text, self.URL), f'version = 1\n[update]\nrepo = "{self.URL}"\n\n[profiles.a]\nx = 1\n')
+        self.assertEqual(config_edit.set_update_repo("[update]", self.URL), f'[update]\nrepo = "{self.URL}"\n')
+
+    def test_the_result_loads_back(self):
+        import tomllib
+        for text in ("", "version = 1\n", "[update]\n", '[update]\nrepo = "x"\n'):
+            self.assertEqual(tomllib.loads(config_edit.set_update_repo(text, self.URL))["update"]["repo"], self.URL)
 
 
 class ProfileSectionTest(unittest.TestCase):

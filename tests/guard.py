@@ -63,6 +63,18 @@ def _git_subcommand(args):
     return None
 
 
+def _blocked_git(words):
+    """git subcommand names that must not run for real: the network ones, and `git config --global/--system` (it would write
+    the machine's real ~/.gitconfig or /etc/gitconfig; a test that needs git config sets GIT_CONFIG_GLOBAL to a temp file
+    and allows git with allow_real_commands("git"))."""
+    sub = _git_subcommand(words)
+    if sub in BLOCKED_GIT_SUBCOMMANDS:
+        return f"git {sub}"
+    if sub == "config" and any(a in ("--global", "--system") for a in words):
+        return f"git config {'--system' if '--system' in words else '--global'}"
+    return None
+
+
 def _argv(args):
     if isinstance(args, (str, bytes, os.PathLike)):
         args = os.fsdecode(args).split()
@@ -93,8 +105,8 @@ def _blocked_in_shell(text):
             name = os.path.basename(w)
             if name in BLOCKED and name not in _allowed:
                 return name
-            if name == "git" and "git" not in _allowed and _git_subcommand(words[i:]) in BLOCKED_GIT_SUBCOMMANDS:
-                return f"git {_git_subcommand(words[i:])}"
+            if name == "git" and "git" not in _allowed and (hit := _blocked_git(words[i:])) is not None:
+                return hit
     return None
 
 
@@ -111,7 +123,7 @@ def check(args):
     if word is not None:
         blocked_calls.append(argv)
         raise RealCommandBlocked(f"tests must not run the real command {word!r} through a shell: {argv!r}")
-    if name in BLOCKED or (name == "git" and _git_subcommand(argv) in BLOCKED_GIT_SUBCOMMANDS):
+    if name in BLOCKED or (name == "git" and _blocked_git(argv) is not None):
         blocked_calls.append(argv)
         raise RealCommandBlocked(
             f"tests must not run the real command {argv!r}; use FakeRunner (or, if truly needed, "

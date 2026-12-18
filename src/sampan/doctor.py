@@ -11,7 +11,7 @@ import tomllib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from . import actionlog, codex_approval, codex_daemon, heartbeat, launchd, mcp_install, migrate, procs, store, verified
 from . import deps as deps_mod
@@ -890,6 +890,14 @@ def _deps(cfg, which, env, platform):
             if d.level != "ok" or d.name in ("tmux", "claude")]
 
 
+def _source_host():
+    """The host of the update source for a message (never the whole URL); an unusable source says so."""
+    try:
+        return urlsplit(update_mod.repo()).hostname or "（本機）"
+    except update_mod.RepoError:
+        return "（設定不能用）"
+
+
 def _version(current, latest_fn):
     """sampan version and the latest version (latest_fn looks up the repo tag, cached)."""
     try:
@@ -898,10 +906,10 @@ def _version(current, latest_fn):
         latest = None
     if latest is None:
         return [Check("info", f"sampan 版本：{current}（查不到最新版本）",
-                      f"連不到 {update_mod.REPO}（沒有網路或沒有權限）；6 小時後再查")]
+                      f"連不到更新來源 {_source_host()}（沒有網路或沒有權限）；6 小時後再查")]
     if update_mod.newer(current, latest):
         return [Check("warn", f"sampan 版本：{current}（最新 v{latest}，sampan 畫面按 U 更新）",
-                      f"或在終端機執行：{' '.join(update_mod.UPGRADE)}")]
+                      f"或在終端機執行：{' '.join(update_mod.reinstall_cmd(latest))}")]
     if update_mod.base_version(current) is None:
         return [Check("info", f"sampan 版本：{current}（最新 v{latest}；這個版本號無法比較）")]
     return [Check("ok", f"sampan 版本：{current}（已是最新）")]

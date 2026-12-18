@@ -310,3 +310,24 @@ def remove_table(text, header):
     if m is None:
         return None
     return _cut_section(text, m.start(), _section_end(text, m))
+
+
+_REPO_LINE_RE = re.compile(r"^[ \t]*repo[ \t]*=.*$", re.M)
+
+
+def set_update_repo(text, url):
+    """Set `repo` in [update]: add the table at the end when it is missing, replace the line when it has one, add the line when
+    the table has none. Every byte outside that spot stays."""
+    line = f"repo = {_s(url)}"
+    m = _table_header("update").search(text)
+    if m is None:
+        return append_section(text, f"[update]\n{line}")
+    start, end = _line_end(text, m.end()), _section_end(text, m)
+    body = text[start:end]
+    mm = _REPO_LINE_RE.search(body)
+    if mm is not None:
+        return text[:start + mm.start()] + line + text[start + mm.end():]
+    head, tail = text[:start], text[start:]
+    if not head.endswith("\n"):
+        head += "\n"
+    return head + line + "\n" + tail

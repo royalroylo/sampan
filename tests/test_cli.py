@@ -904,7 +904,7 @@ class UpdateCmdTest(unittest.TestCase):
             self.run.on(["git", "ls-remote"], cp(out=f"{SHA}\trefs/tags/v{latest}\n"))
         self.run.on(["sampan", "--version"], cp(out=f"sampan {after or latest or current}\n"))
 
-        def stream(args, on_line):
+        def stream(args, on_line, env=None):
             self.streamed.append(args)
             return 0
 
@@ -916,10 +916,11 @@ class UpdateCmdTest(unittest.TestCase):
                                    isatty=lambda: tty, current=current, state_dir=self.state, notices=notices)
 
     def test_newer_with_yes_updates(self):
+        from sampan import update
         self.assertEqual(self.call(yes=True, cache="0.6.0"), 0)  # fresh cache says 0.6.0: ignored
         self.assertEqual(self.msgs[0], "目前 0.6.0，最新 0.6.1")
         self.assertEqual(self.asked, [])
-        self.assertEqual(self.streamed, [["uv", "tool", "upgrade", "sampan"]])
+        self.assertEqual(self.streamed, [["uv", "tool", "install", "--reinstall", f"git+{update.DEFAULT_REPO}@v0.6.1"]])
         self.assertIn("✔ 已更新到 0.6.1", self.msgs)
         self.assertFalse(any("重新開啟" in m for m in self.msgs), self.msgs)
 
@@ -967,19 +968,21 @@ class UpdateCmdTest(unittest.TestCase):
         self.assertEqual(self.asked, [])
 
     def test_force_asks_and_runs_reinstall_only(self):
+        from sampan import update
         self.assertEqual(self.call(latest="0.6.0", force=True), 0)
         self.assertEqual(self.asked, ["要重新安裝 v0.6.0？(y/N): "])
-        self.assertEqual(self.streamed, [["uv", "tool", "install", "--reinstall", "git+https://github.com/royalroylo/sampan@v0.6.0"]])
+        self.assertEqual(self.streamed, [["uv", "tool", "install", "--reinstall", f"git+{update.DEFAULT_REPO}@v0.6.0"]])
         self.assertIn("✔ 已重新安裝 0.6.0", self.msgs)
         self.assertFalse(any("重新開啟" in m for m in self.msgs), self.msgs)
 
     def test_force_with_unknown_latest_pins_clean_current(self):
+        from sampan import update
         self.call(latest=None, force=True, answer="n")
         self.assertEqual(self.msgs[0], "目前 0.6.0，最新 查不到")
         self.assertEqual(self.asked, ["要重新安裝 v0.6.0？(y/N): "])
         self.msgs, self.streamed, self.asked = [], [], []
         self.assertEqual(self.call(latest=None, force=True, yes=True, after="0.6.0"), 0)
-        self.assertEqual(self.streamed, [["uv", "tool", "install", "--reinstall", "git+https://github.com/royalroylo/sampan@v0.6.0"]])
+        self.assertEqual(self.streamed, [["uv", "tool", "install", "--reinstall", f"git+{update.DEFAULT_REPO}@v0.6.0"]])
         self.assertEqual(len(self.run.called(["git", "ls-remote"])), 1)  # no second lookup inside do_update
 
     def test_force_with_unknown_latest_and_dev_build_refuses(self):
