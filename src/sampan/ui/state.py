@@ -2,6 +2,7 @@
 import time
 
 from .. import folders as F
+from ..lights import UNSEEN
 from ..restart import confirm_line, plan_restart, skip_text, stop_line
 from ..status import State, _fmt_tokens
 from .text import BACKSPACE, ENTER, MOVES, pad
@@ -482,6 +483,12 @@ class Picker:
             if names:
                 return ("tell", names)
             self._notice = "資料夾裡沒有 session"
+            return None
+        if k == "c":  # mark seen: clears 等人 / 待看 without going in (my decision: c = clear)
+            names = [n for n in self._names(*self._targets()) if self.lights.get(n) == UNSEEN]
+            if names:
+                return ("seen", names)
+            self._notice = "沒有「待看」的 session 可以標成已讀"
             return None
         if k == "S":
             self._ask_restart()

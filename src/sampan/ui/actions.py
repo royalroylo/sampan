@@ -4,11 +4,11 @@ from pathlib import Path
 
 from .. import adopt as adopt_mod
 from .. import folders as folders_mod
+from .. import lights, session_run
 from .. import restart as restart_mod
 from .. import restore as restore_mod
 from .. import save as save_mod
 from .. import send as send_mod
-from .. import session_run
 from .. import update as update_mod
 from ..prompts import recording
 from ..registry import RegistryError, load_rows
@@ -286,7 +286,8 @@ def _forget(cfg, run, out, ask, name, forget_fn):
 
 def tell_flow(cfg, run, out, ask, names):
     """t: ask for a message, then send it from the terminal. One name goes through send.submit (a busy one is queued),
-    several through send.submit_batch (the busy ones are skipped and listed). A message starting with / asks once
+    several through send.submit_batch (the busy ones are skipped and listed); each session that got one is marked seen.
+    A message starting with / asks once
     whether to send it directly (only y / Y); empty or cancelled records nothing. 0 sent or cancelled, 1 refused."""
     message = _ask(ask, "訊息：")
     if not message:
@@ -309,6 +310,8 @@ def tell_flow(cfg, run, out, ask, names):
         out(f"派工 {d.id} → {d.to_name}：{send_mod.state_label(d)}" + (f"（{d.reason}）" if d.reason else ""))
     for name, why in skipped:
         out(f"跳過 {name}：{why}")
+    for d in items:  # a message sent to it counts as handled: 等人 (待看) clears
+        lights.mark_seen(cfg.state_dir, d.to_name, now)
     return 0
 
 

@@ -1050,9 +1050,9 @@ class FolderScreenTest(unittest.TestCase):
         s = self.screen(["q"])
         s.pick(self.rows, None)
         lines = self.shown()
-        self.assertIn("▾ 客戶 (3)　1 執行中", lines[1])  # open or collapsed, a folder counts what runs under it
-        self.assertIn("  ▸ 甲 (3)　1 執行中", lines[2])
-        self.assertRegex(lines[3], r"^ +1 +◆ d +claude")  # hidden sessions are not numbered; d is the first shown
+        self.assertRegex(lines[1], r"^ +1 +◆ d +claude")  # the level's own session comes first; hidden ones are not numbered
+        self.assertIn("▾ 客戶 (3)　1 執行中", lines[2])  # open or collapsed, a folder counts what runs under it
+        self.assertIn("  ▸ 甲 (3)　1 執行中", lines[3])
         self.assertNotIn(" a ", "\n".join(lines[1:5]))
 
     def test_session_rows_indented_under_folder(self):
@@ -1060,11 +1060,12 @@ class FolderScreenTest(unittest.TestCase):
         s = self.screen(["q"])
         s.pick(self.rows, None)
         lines = self.shown()
-        self.assertIn("▾ 客戶 (2)", lines[1])
-        self.assertIn("  ▾ 甲 (1)", lines[2])
-        self.assertIn(" 1       ◆ b", lines[3])  # number, mark, then two spaces per level, then the light
-        self.assertIn(" 2     ◆ a", lines[4])
-        self.assertIn(" 3     c", lines[5])  # stopped: no light, a blank cell
+        self.assertIn(" 1     c", lines[1])  # stopped: no light, a blank cell; top-level sessions come first
+        self.assertIn(" 2   ◆ d", lines[2])
+        self.assertIn("▾ 客戶 (2)", lines[3])
+        self.assertIn(" 3     ◆ a", lines[4])  # a folder's own sessions before its subfolders
+        self.assertIn("  ▾ 甲 (1)", lines[5])
+        self.assertIn(" 4       ◆ b", lines[6])  # number, mark, then two spaces per level, then the light
 
     def test_search_shows_folder_path_before_name(self):
         self.tree(lambda t: self.F.place_session(t, "b", "客戶/甲"))
@@ -1076,9 +1077,9 @@ class FolderScreenTest(unittest.TestCase):
     def test_folder_card_keys(self):
         self.tree(lambda t: (self.F.place_session(t, "a", "客戶"), self.F.place_session(t, "b", "客戶"),
                              self.F.place_session(t, "c", "客戶/甲")))
-        s = self.screen(["q"], w=200)
+        s = self.screen(["j", "q"], w=200)  # d, then the folder row
         s.pick(self.rows, None)
-        text = "\n".join(self.shown())
+        text = "\n".join(self.shown(-1))
         self.assertIn("│ 客戶", text)
         self.assertIn("session 數 3", text)
         self.assertIn("執行中 2　已停止 1　retired 0　忙 1", text)
@@ -1127,7 +1128,7 @@ class FolderScreenTest(unittest.TestCase):
 
     def test_enter_on_folder_collapses_in_place_and_saves(self):
         self.tree(lambda t: self.F.place_session(t, "a", "客戶"))
-        s = self.screen([" ", "KEY_UP", "\n", "q"])  # mark a, back to the folder row, collapse
+        s = self.screen([" ", "j", "j", "\n", "q"])  # mark b, down to the folder row (after b, c, d), collapse
         self.assertEqual(s.pick(self.rows, None), ("quit", []))
         self.assertTrue(self.F.load(self.cfg.state_dir).folders["客戶"])
         last = "\n".join(self.shown(-1))
@@ -1217,9 +1218,9 @@ class HelpPageTest(unittest.TestCase):
         singles = {e[0] for _g, keys in KEY_GROUPS for e in keys if len(e[0]) == 1 and e[0] not in "←"}
         for k in sorted(singles):
             p = Picker([list_row("a"), list_row("b")], None)
-            before = (p.cursor, set(p.marked), p.query, p.filter_name, p._stop, p._restart)
+            before = (p.cursor, set(p.marked), p.query, p.filter_name, p._stop, p._restart, p._notice)
             res = p.key(k)
-            after = (p.cursor, set(p.marked), p.query, p.filter_name, p._stop, p._restart)
+            after = (p.cursor, set(p.marked), p.query, p.filter_name, p._stop, p._restart, p._notice)
             self.assertTrue(res is not None or before != after, f"{k} does nothing")
 
     def test_footer_fits_120_columns(self):
@@ -1302,7 +1303,7 @@ class EscapeKeyTest(unittest.TestCase):
     def test_bracket_waits_three_seconds_for_the_rest_on_the_list(self):
         # 0.16: "[" then 2 s of nothing then "A": still the arrow (cursor up), not adopt
         self.assertEqual(self.timed_pick(["KEY_DOWN", "[", TICK, TICK, "A", "\n"]), ("attach", ["a"]))
-        self.assertEqual(self.timed_pick(["KEY_DOWN", "[", TICK, TICK, "B", "\n"]), ("attach", ["b"]))
+        self.assertEqual(self.timed_pick(["[", TICK, TICK, "B", "\n"]), ("attach", ["b"]))
         # past 3 s it is a key of its own again
         self.assertEqual(self.timed_pick(["KEY_DOWN", "[", TICK, TICK, TICK, TICK, "A"]), ("adopt", []))
         # ESC "[" whose rest is cut off (1 s inside the sequence), then "A" 1 s later: still the arrow

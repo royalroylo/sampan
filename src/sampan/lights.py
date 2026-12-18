@@ -2,7 +2,8 @@
 
 待看 (UNSEEN) is a finished session nobody has looked at since it last produced output; it counts as 等人.
 "What looking is" comes from three places, the newest of which wins: tmux's session_last_attached, the time the sampan
-screen previewed the row for SEEN_DWELL_S (seen.json), and when the last dispatch to it was collected.
+screen marked it handled (seen.json: the c key, or a message sent with t), and when the last
+dispatch to it was collected. Previewing a row never counts: it stays 等人 until something above happens.
 """
 import fcntl
 import json
@@ -14,7 +15,6 @@ from .fsutil import PRIVATE_FILE, atomic_write, private_dir, try_chmod
 from .status import State
 
 RUNNING, WAITING, UNSEEN, IDLE = "執行中", "等人", "待看", "閒置"
-SEEN_DWELL_S = 3  # a preview shown this long counts as looked at
 
 
 def light(row, *, attached, last_attached, seen, replied):

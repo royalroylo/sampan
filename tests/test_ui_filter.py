@@ -38,14 +38,14 @@ class MatchesTest(unittest.TestCase):
         return [f for f in FILTERS if matches(r, f)]
 
     def test_filters_in_tab_order(self):
-        self.assertEqual(FILTERS, ("全部", "等人", "執行中", "閒置", "已停止", "異常"))
+        self.assertEqual(FILTERS, ("全部", "等人", "線上", "執行中", "閒置", "已停止", "異常"))
 
     def test_each_row_is_in_all_and_at_most_one_other(self):
-        self.assertEqual(self.kinds("idle1"), ["全部", "閒置"])
-        self.assertEqual(self.kinds("busy1"), ["全部", "執行中"])
-        self.assertEqual(self.kinds("wait1"), ["全部", "等人"])
-        for n in ("unk1", "dash1"):  # no light: only under 全部
-            self.assertEqual(self.kinds(n), ["全部"], n)
+        self.assertEqual(self.kinds("idle1"), ["全部", "線上", "閒置"])  # 線上: any running agent
+        self.assertEqual(self.kinds("busy1"), ["全部", "線上", "執行中"])
+        self.assertEqual(self.kinds("wait1"), ["全部", "等人", "線上"])
+        for n in ("unk1", "dash1"):  # no light: 全部 and 線上 (the agent runs) only
+            self.assertEqual(self.kinds(n), ["全部", "線上"], n)
         self.assertEqual(self.kinds("stop1"), ["全部", "已停止"])
         self.assertEqual(self.kinds("old1"), ["全部"])
         for n in ("trust1", "prof1", "multi1", "unreg1", "noag1", "agmis1", "unknown1"):
@@ -78,16 +78,16 @@ class PickerFilterTest(unittest.TestCase):
         p = self.picker()
         self.assertEqual(p.filter_name, "全部")
         seen = []
-        for _ in range(6):
+        for _ in range(7):
             self.assertIsNone(p.key("\t"))
             seen.append(p.filter_name)
-        self.assertEqual(seen, ["等人", "執行中", "閒置", "已停止", "異常", "全部"])
+        self.assertEqual(seen, ["等人", "線上", "執行中", "閒置", "已停止", "異常", "全部"])
         p.key("KEY_BTAB")
         self.assertEqual(p.filter_name, "異常")
 
     def test_filter_lists_only_matching_and_keeps_the_cursor_session(self):
         p = self.picker(current="a1")
-        tab(p, 3)  # 閒置
+        tab(p, 4)  # 閒置
         self.assertEqual(names(p), ["a1", "top"])
         self.assertEqual(p.visible[p.cursor].name, "a1")
         self.assertEqual(p.filter_count, 2)
@@ -98,7 +98,7 @@ class PickerFilterTest(unittest.TestCase):
     def test_folders_show_only_matches_and_hide_empty_ones(self):
         p = self.picker(t=tree())
         self.assertIn("空", names(p))
-        tab(p, 4)  # 已停止
+        tab(p, 5)  # 已停止
         self.assertEqual(names(p), ["客戶", "客戶/甲", "s1"])
         self.assertEqual([it.total for it in p.visible if isinstance(it, FolderItem)], [1, 1])
 
@@ -115,7 +115,7 @@ class PickerFilterTest(unittest.TestCase):
 
     def test_search_stacks_on_filter_and_tab_is_not_text(self):
         p = self.picker(rows=frows() + [row("a2")])
-        tab(p, 3)  # 閒置: a1 top a2
+        tab(p, 4)  # 閒置: a1 top a2
         p.key("/")
         p.key("a")
         self.assertEqual(names(p), ["a1", "a2"])
@@ -128,25 +128,25 @@ class PickerFilterTest(unittest.TestCase):
         other = NS(name="\x00other:t", thread=NS(name="t"))
         p = self.picker(others=[other])
         self.assertEqual(len(p.visible), 5)
-        tab(p, 3)
+        tab(p, 4)
         self.assertEqual(names(p), ["a1", "top"])
         self.assertEqual(p.n_rows, len(p.visible))
 
     def test_digits_count_the_filtered_rows(self):
         p = self.picker()
-        tab(p, 3)  # 閒置: a1 top
+        tab(p, 4)  # 閒置: a1 top
         p.key("2")
         self.assertEqual(p.visible[p.cursor].name, "top")
 
     def test_marks_follow_the_filter(self):
         p = self.picker(current="s1")
         p.key(" ")  # mark s1 (stopped)
-        tab(p, 3)  # 閒置: s1 is not shown, so it is no longer a target
+        tab(p, 4)  # 閒置: s1 is not shown, so it is no longer a target
         self.assertEqual(p.marked, set())
 
     def test_folder_targets_only_the_matching_sessions(self):
         p = self.picker(t=tree())
-        tab(p, 2)  # 執行中: 客戶, 客戶/甲, b1
+        tab(p, 3)  # 執行中: 客戶, 客戶/甲, b1
         self.assertEqual(p.key("s"), None)
         self.assertEqual(p.key("y"), ("stop!", ["b1"]))
 
@@ -154,7 +154,7 @@ class PickerFilterTest(unittest.TestCase):
 class BangTest(unittest.TestCase):
     def test_bang_jumps_to_waiting_and_back(self):
         from sampan.lights import IDLE, UNSEEN
-        p = Picker(frows() + [row("w1", agent_status="waiting")], None, filter=3,
+        p = Picker(frows() + [row("w1", agent_status="waiting")], None, filter=4,
                    lights={"a1": UNSEEN, "top": IDLE})
         self.assertIsNone(p.key("!"))
         self.assertEqual(p.filter_name, "等人")
@@ -182,7 +182,7 @@ class FilterRefreshTest(unittest.TestCase):
     def test_marks_lost_on_refresh_refuse_instead_of_using_the_cursor(self):
         rows = [row("a"), row("b"), row("c")]
         p = Picker(rows, "a")
-        tab(p, 3)  # 閒置
+        tab(p, 4)  # 閒置
         p.key(" ")  # mark a; cursor on b
         p.reload([row("a", agent_status="busy"), row("b"), row("c")])
         self.assertEqual(p.marked, set())
@@ -195,20 +195,20 @@ class FilterRefreshTest(unittest.TestCase):
     def test_marking_again_clears_the_refusal(self):
         p = Picker([row("a"), row("b")], "a")
         p.key(" ")
-        tab(p, 2)  # 執行中: a is hidden, mark dropped
+        tab(p, 3)  # 執行中: a is hidden, mark dropped
         tab(p, 4)  # back to 全部
         p.key("*")
         p.key("s")
         self.assertEqual(p.key("y"), ("stop!", ["a", "b"]))
 
     def test_filter_survives_a_new_picker_and_reload_keeps_it(self):
-        p = Picker(frows(), None, filter=3)
+        p = Picker(frows(), None, filter=4)
         self.assertEqual(names(p), ["a1", "top"])
         p.reload(frows() + [row("new")])
         self.assertEqual(names(p), ["a1", "top", "new"])
 
     def test_collapse_and_set_tree_under_a_filter(self):
-        p = Picker(frows(), None, tree=tree(), filter=4)  # 已停止: 客戶, 客戶/甲, s1
+        p = Picker(frows(), None, tree=tree(), filter=5)  # 已停止: 客戶, 客戶/甲, s1
         self.assertEqual(p.key("\n"), ("collapse", ["客戶", "1"]))
         self.assertEqual(names(p), ["客戶"])
         t = tree()
@@ -220,7 +220,7 @@ class FilterRefreshTest(unittest.TestCase):
 class SelectAllTest(unittest.TestCase):
     def test_star_marks_visible_sessions_then_clears(self):
         p = Picker(frows(), None, tree=tree())
-        tab(p, 3)  # 閒置: 客戶, a1, top
+        tab(p, 4)  # 閒置: 客戶, a1, top
         self.assertIsNone(p.key("*"))
         self.assertEqual(p.marked, {"a1", "top"})
         self.assertEqual(p.marked_folders, set())
@@ -244,14 +244,14 @@ class SelectAllTest(unittest.TestCase):
 
     def test_star_then_S_restarts_the_idle_ones(self):
         p = Picker(frows(), None)
-        tab(p, 3)
+        tab(p, 4)
         p.key("*")
         p.key("S")
         self.assertEqual(p.key("y"), ("restart!", ["a1", "top"]))
 
     def test_star_then_S_under_stopped_resumes_them(self):
         p = Picker(frows(), None)
-        tab(p, 4)
+        tab(p, 5)
         p.key("*")
         p.key("S")
         self.assertEqual(p.key("y"), ("restart!", ["s1"]))
@@ -274,14 +274,14 @@ class ScreenTest(unittest.TestCase):
         from tests.test_ui_screen import NOW, FakeScr
         cfg = make_env(Path(tempfile.mkdtemp()))
         r = FakeRunner(strict=True).on(["tmux", "-u", "list-panes"], cp()).on(["tmux", "-u", "list-windows"], cp())
-        scr = FakeScr(["\t", "\t", "\t", "\t", "\t", "q"])
+        scr = FakeScr(["\t", "\t", "\t", "\t", "\t", "\t", "q"])
         s = CursesScreen(scr, cfg, r, now_fn=lambda: NOW, rows_fn=lambda cfg, run: [])
         s.pick([row("a1"), row("b1", agent_status="busy")], None)
         self.assertNotIn("›", scr.screens[0][0])
         self.assertIn("› 等人（0）", scr.screens[1][0])
-        self.assertIn("› 閒置（1）", scr.screens[3][0])
-        self.assertIn("› 異常（0）", scr.screens[5][0])
-        self.assertIn("沒有異常的 session", "\n".join(scr.screens[5]))
+        self.assertIn("› 閒置（1）", scr.screens[4][0])
+        self.assertIn("› 異常（0）", scr.screens[6][0])
+        self.assertIn("沒有異常的 session", "\n".join(scr.screens[6]))
         self.assertIn("Tab 篩選　! 等人", KEYS_HELP)
         self.assertIn("? 說明", KEYS_HELP)  # v 預覽 moved to the ? page to make room
         self.assertIn("空白 勾選　* 全選", KEYS_HELP)  # marking keys stay listed (batch sends use the marks)
@@ -289,7 +289,7 @@ class ScreenTest(unittest.TestCase):
         self.assertIn("D 派工", KEYS_HELP)
         from sampan.ui.text import text_width
         self.assertLessEqual(text_width(" " + KEYS_HELP), 119)  # one line at 120 columns (render gets width - 1)
-        self.assertTrue(scr.screens[2][1].lstrip().startswith("1   ◆ b1"), scr.screens[2][1])  # numbered within the filter
+        self.assertTrue(scr.screens[3][1].lstrip().startswith("1   ◆ b1"), scr.screens[3][1])  # numbered within the filter
 
     def test_filter_stays_after_an_action(self):
         from sampan.ui.screen import CursesScreen

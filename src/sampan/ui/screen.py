@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from .. import codex_daemon, dispatch
 from .. import folders as F
 from ..fsutil import PRIVATE_FILE, atomic_write, private_dir
-from ..lights import SEEN_DWELL_S, light, load_seen, mark_seen, replied_at
+from ..lights import light, load_seen, mark_seen, replied_at
 from ..marketplace_view import build_market_rows, market_card, market_choices
 from ..plugin_apply import check_latest
 from ..plugin_view import NO_SOURCE, _mkt, build_rows, catalog, profile_choices, snapshot
@@ -129,26 +129,6 @@ def save_preview_on(state_dir, on):
         atomic_write(state_dir / UI_FILE, json.dumps(data, ensure_ascii=False), mode=PRIVATE_FILE, encoding="utf-8")
     except (OSError, ValueError, TypeError):
         pass
-
-
-class Dwell:
-    """How long the preview has stayed on one row: due once it has been shown for SEEN_DWELL_S without a break;
-    once per stay (moving away and back starts over)."""
-
-    def __init__(self):
-        self.name, self.since, self.done = None, None, False
-
-    def see(self, name, now):
-        """The row whose preview this frame shows (None: no preview)."""
-        if name != self.name:
-            self.name, self.since, self.done = name, now, False
-
-    def due(self, name, now):
-        """True the first time name has been looked at long enough (name: the row under the cursor now)."""
-        if name is None or name != self.name or self.done or now - self.since < SEEN_DWELL_S:
-            return False
-        self.done = True
-        return True
 
 
 def tmp_roots():
@@ -508,11 +488,12 @@ class CursesScreen:
                                 replied=replied.get(r.name))
         return out
 
-    def _mark_seen(self, name):
-        """The preview stayed SEEN_DWELL_S on name: record it (seen.json and the lights at once)."""
+    def _mark_seen(self, names):
+        """The c key: record these sessions as handled (seen.json and the lights at once)."""
         now = self.now_fn()
-        mark_seen(self.cfg.state_dir, name, now)
-        self._looks[1][name] = now
+        for name in names:
+            mark_seen(self.cfg.state_dir, name, now)
+            self._looks[1][name] = now
 
     def _apply_snap(self, rows):
         """Give rows the watcher's latest Codex thread states. Returns True when the snapshot is a new one since the
@@ -699,7 +680,7 @@ class CursesScreen:
 
     def pick(self, rows, current):
         """Arrow-key menu. While waiting for a key, re-capture the pane screen of the row under the cursor (a row with a tmux session) every TICK_MS and re-read the list every REFRESH_S seconds.
-        A preview that stays on one row for SEEN_DWELL_S marks that session seen; v hides / shows the preview."""
+        A preview never marks a session seen (c does); v hides / shows the preview."""
         def load():
             return (gather_cards(self.cfg, self.run, rows) if self.cfg is not None else {}), self.now_fn(), {}
         cards, now, built = load()
@@ -717,7 +698,7 @@ class CursesScreen:
         picker = Picker(rows, self.last_name if self.last_name in names else current, clock=self.clock,
                         others=others, tree=tree, own_pane=self.own_pane, filter=self.last_filter,
                         lights=self._lights(rows))
-        shot, tick, refreshed, dwell = (None, None), False, self.clock(), Dwell()
+        shot, tick, refreshed = (None, None), False, self.clock()
         self._timeout(TICK_MS)
         try:
             while True:
@@ -726,9 +707,6 @@ class CursesScreen:
                 others, extra, down = self._others(rows, now)
                 if others != picker.others:
                     picker.reload(rows, others)
-                under = picker.visible[picker.cursor].name if picker.visible else None
-                if self.preview_on and dwell.due(under, self.clock()):
-                    self._mark_seen(under)
                 picker.set_lights(self._lights(rows))  # the snapshot or a seen mark may have changed them
                 card, preview = [], None
                 if picker.visible:
@@ -750,8 +728,6 @@ class CursesScreen:
                         if name not in built:
                             built[name] = card_lines(self.cfg, r, info, now)
                         card = built[name]
-                looked = preview is not None and preview not in ([NO_SCREEN], [SELF_SCREEN])  # a real screen only
-                dwell.see(picker.visible[picker.cursor].name if looked else None, self.clock())
                 left, cursor, name_w = self._left(picker, rows, current, now, extra, down)
                 title = self.title if not picker.filter else f"{self.title} › {picker.filter_name}（{picker.filter_count}）"
                 self.view = dict(title=title, left=left, cursor=cursor, card=card, preview=preview,
@@ -784,6 +760,10 @@ class CursesScreen:
                 self.last_filter = picker.filter
                 if action is not None and action[0] == "help":
                     self._help_page()
+                    continue
+                if action is not None and action[0] == "seen":  # c: marked here, the list stays as it is
+                    if self.cfg is not None:
+                        self._mark_seen(action[1])
                     continue
                 if action is not None and action[0] == "preview":
                     self.preview_on = not self.preview_on

@@ -285,7 +285,7 @@ class PickPreviewTest(unittest.TestCase):
 
 
 class LightsPreviewTest(unittest.TestCase):
-    """Lights on the list: a preview held SEEN_DWELL_S marks the row seen, v hides the preview (kept in ui.json)."""
+    """Lights on the list: only c (or a sent message) marks a row seen, never the preview; v hides the preview (kept in ui.json)."""
     capture, rows_fn, screen, captures, rows = (PickPreviewTest.capture, PickPreviewTest.rows_fn,
                                                 PickPreviewTest.screen, PickPreviewTest.captures, PickPreviewTest.rows)
 
@@ -305,26 +305,35 @@ class LightsPreviewTest(unittest.TestCase):
         rows[0].last = NOW - timedelta(minutes=5)  # a finished, nobody has looked: 待看
         return rows
 
-    def test_dwell_three_seconds_marks_seen(self):
+    def test_preview_dwell_never_marks_seen(self):
         from unittest import mock
 
         from sampan import lights
         self.rows_now = self.lit_rows()
-        self.steps = [2.9, 0.1, 1.0, 2.0, 1.0]
-        calls = []
-
-        def spy(state_dir, name, now):
-            calls.append((name, now))
-            lights.mark_seen(state_dir, name, now)
-        with mock.patch("sampan.ui.screen.mark_seen", spy):
-            s = self.screen([TICK, TICK, TICK, "KEY_DOWN", "KEY_UP", TICK, TICK, "q"])
+        self.steps = [2.9, 0.1, 1.0, 2.0, 1.0, 5.0, 5.0]
+        with mock.patch("sampan.ui.screen.mark_seen") as spy:
+            s = self.screen([TICK] * 7 + ["q"])
             s.pick(self.rows_now, None)
-        # t=2.9 nothing; t=3.0 once; t=4.0 same row, not again; away and back at t=4 restarts: t=6 no, t=7 yes
-        self.assertEqual(calls, [("a", NOW), ("a", NOW)])
+        spy.assert_not_called()  # a preview held for 20 s on the row still does not count as handled
+        self.assertEqual(lights.load_seen(self.cfg.state_dir), {})
+        self.assertIn("待看", "\n".join(self.scr.screens[-1]))
+
+    def test_c_marks_the_row_seen_and_the_light_goes_back_to_idle(self):
+        from sampan import lights
+        self.rows_now = self.lit_rows()
+        s = self.screen([TICK, "c", TICK, "q"])
+        self.assertEqual(s.pick(self.rows_now, None), ("quit", []))
         self.assertIn("a", lights.load_seen(self.cfg.state_dir))
-        first, after = "\n".join(self.scr.screens[0]), "\n".join(self.scr.screens[2])
+        first, after = "\n".join(self.scr.screens[0]), "\n".join(self.scr.screens[-1])
         self.assertIn("待看", first)
-        self.assertNotIn("待看", after)  # seen: the light goes back to 閒置 at once
+        self.assertNotIn("待看", after)  # seen: 閒置 at once, without leaving the list
+
+    def test_c_on_a_row_that_is_not_waiting_marks_nothing(self):
+        from unittest import mock
+        self.rows_now = self.rows()  # nobody is 待看
+        with mock.patch("sampan.ui.screen.mark_seen") as spy:
+            self.screen(["c", "q"]).pick(self.rows_now, None)
+        spy.assert_not_called()
 
     def test_no_screen_is_not_looking(self):
         from unittest import mock

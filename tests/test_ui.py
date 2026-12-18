@@ -620,13 +620,20 @@ class PickerTest(unittest.TestCase):
     def test_cursor_starts_on_current_session(self):
         self.assertEqual(self.p.cursor, 1)
 
-    def test_moves_and_clamps(self):
-        for k in ("KEY_DOWN", "KEY_DOWN", "j"):
-            self.p.key(k)
+    def test_moves(self):
+        self.p.key("KEY_DOWN")
         self.assertEqual(self.p.cursor, 2)
-        for k in ("KEY_UP", "k", "k", "k"):
+        for k in ("KEY_UP", "k"):
             self.p.key(k)
         self.assertEqual(self.p.cursor, 0)
+
+    def test_cursor_wraps_around_both_ways(self):
+        n = len(self.p.visible)
+        self.p.cursor = n - 1
+        self.p.key("KEY_DOWN")
+        self.assertEqual(self.p.cursor, 0)
+        self.p.key("k")
+        self.assertEqual(self.p.cursor, n - 1)
 
     def test_e_renames_cursor_row(self):
         self.assertEqual(self.p.key("e"), ("rename", ["b"]))
@@ -883,7 +890,7 @@ class PickerJumpSearchTest(unittest.TestCase):
 
 from sampan.folders import Tree  # noqa: E402
 from sampan.textwidth import text_width  # noqa: E402
-from sampan.ui.tree import FolderItem  # noqa: E402
+from sampan.ui.tree import FolderItem, folder_key  # noqa: E402
 
 
 def folder_rows():
@@ -902,10 +909,13 @@ def here(p):
 
 
 class PickerFolderTest(unittest.TestCase):
-    """Visible order: 客戶, 客戶/甲, b1, x, a1, top."""
+    """Visible order: top, 客戶, a1, 客戶/甲, b1, x (a level's sessions first, then its folders)."""
 
     def picker(self, current=None, tree=None, rows=None, others=()):
         return Picker(rows or folder_rows(), current, clock=Clock(), tree=tree or folder_tree(), others=others)
+
+    def at_folder(self, path="客戶", **kw):
+        return self.picker(current=folder_key(path), **kw)
 
     def press(self, p, *keys):
         out = None
@@ -917,20 +927,18 @@ class PickerFolderTest(unittest.TestCase):
         p = self.picker(current="a1")
         self.assertEqual(here(p), ("session", "a1"))
         self.assertEqual(p.n_rows, 6)
-        self.assertTrue(isinstance(p.visible[0], FolderItem))
+        self.assertTrue(isinstance(p.visible[1], FolderItem))  # top (a session) comes before the folder 客戶
         self.assertTrue(p.on_folder() is False and p.here_folder() is None)
         p.key("k")
-        p.key("k")
-        p.key("k")
-        self.assertEqual(here(p), ("folder", "客戶/甲"))
+        self.assertEqual(here(p), ("folder", "客戶"))
         self.assertTrue(p.on_folder())
-        self.assertEqual(p.here_folder(), "客戶/甲")
+        self.assertEqual(p.here_folder(), "客戶")
 
     def test_enter_on_folder_collapses(self):
-        p = self.picker()
+        p = self.at_folder()
         self.assertEqual(p.key("\n"), ("collapse", ["客戶", "1"]))
         self.assertEqual([here(p)], [("folder", "客戶")])
-        self.assertEqual([getattr(i, "path", i.name) for i in p.visible], ["客戶", "top"])
+        self.assertEqual([getattr(i, "path", i.name) for i in p.visible], ["top", "客戶"])
         self.assertTrue(p.tree.folders["客戶"])
         self.assertEqual(p.key("KEY_ENTER"), ("collapse", ["客戶", "0"]))
         self.assertEqual(p.n_rows, 6)
@@ -943,7 +951,8 @@ class PickerFolderTest(unittest.TestCase):
         self.assertEqual(p.key("KEY_LEFT"), ("collapse", ["客戶/甲", "1"]))
         self.assertIsNone(p.key("KEY_LEFT"))  # already collapsed: go to the parent folder row
         self.assertEqual(here(p), ("folder", "客戶"))
-        p.key("j")
+        self.press(p, "j", "j")  # 客戶 → a1 → 客戶/甲
+        self.assertEqual(here(p), ("folder", "客戶/甲"))
         self.assertEqual(p.key("KEY_RIGHT"), ("collapse", ["客戶/甲", "0"]))
         self.assertIsNone(p.key("KEY_RIGHT"))  # already open
         p = self.picker(current="top")
@@ -953,26 +962,28 @@ class PickerFolderTest(unittest.TestCase):
     def test_digits_count_sessions_only(self):
         p = self.picker()
         p.key("1")
+        self.assertEqual(here(p), ("session", "top"))
+        p.key("3")
         self.assertEqual(here(p), ("session", "b1"))
         p.key("4")
-        self.assertEqual(here(p), ("session", "top"))
-        p = self.picker()
-        p.key("\n")  # collapse 客戶: the first session row is now top
+        self.assertEqual(here(p), ("session", "x"))
+        p = self.at_folder()
+        p.key("\n")  # collapse 客戶: the only session row left is top
         p.key("1")
         self.assertEqual(here(p), ("session", "top"))
 
     def test_space_marks_folder(self):
-        p = self.picker()
+        p = self.at_folder()
         p.key(" ")
         self.assertEqual(p.marked_folders, {"客戶"})
         self.assertEqual(p.marked, set())
-        self.assertEqual(p.cursor, 1)
+        self.assertEqual(p.cursor, 2)
         p.key("k")
         p.key(" ")
         self.assertEqual(p.marked_folders, set())
 
     def test_ui_p_on_folder_row_goes_batch(self):
-        p = self.picker()  # cursor on the folder 客戶
+        p = self.at_folder()  # cursor on the folder 客戶
         self.assertEqual(p.key("P"), ("switch_many", ["a1", "b1", "x"]))
         p = self.picker(current="a1")
         self.assertEqual(p.key("P"), ("switch", ["a1"]))  # one session: the single flow
@@ -980,15 +991,15 @@ class PickerFolderTest(unittest.TestCase):
         names = p.key("P")
         self.assertEqual(names[0], "switch_many")
         self.assertEqual(len(names[1]), 2)
-        p = self.picker(current="a1")
-        p.key(" ")  # one session marked: still the single flow, on the cursor row
+        p = self.picker(current="b1")
+        p.key(" ")  # one session marked (the cursor moves on to the session x): still the single flow
         self.assertEqual(p.key("P")[0], "switch")
 
     def test_g_returns_marked_items(self):
         p = self.picker(current="top")
         p.key(" ")  # top
-        self.press(p, "k", "k", "k", "k", " ")  # 客戶/甲
-        self.assertEqual(p.key("g"), ("group", ["folder:客戶/甲", "session:top"]))
+        self.press(p, "j", "j", " ")  # top marked moved the cursor to 客戶; two down is 客戶/甲
+        self.assertEqual(p.key("g"), ("group", ["session:top", "folder:客戶/甲"]))
         self.assertEqual((p.marked, p.marked_folders), ({"top"}, {"客戶/甲"}))  # cleared by the caller
         p.clear_marks()
         self.assertEqual((p.marked, p.marked_folders), (set(), set()))
@@ -996,13 +1007,13 @@ class PickerFolderTest(unittest.TestCase):
     def test_f_without_marks_uses_cursor_item(self):
         p = self.picker(current="a1")
         self.assertEqual(p.key("f"), ("file", ["session:a1"]))
-        p.key("1")
-        self.press(p, "k", "k")
+        p.key("1")  # top
+        p.key("j")
         self.assertEqual(p.key("f"), ("file", ["folder:客戶"]))
         self.assertEqual(p.key("g"), ("group", ["folder:客戶"]))
 
     def test_folder_row_e_x_and_inert_keys(self):
-        p = self.picker()
+        p = self.at_folder()
         self.assertEqual(p.key("e"), ("rename_folder", ["客戶"]))
         self.assertEqual(p.key("X"), ("rm_folder", ["客戶"]))
         for k in "mra":
@@ -1012,21 +1023,20 @@ class PickerFolderTest(unittest.TestCase):
         self.assertEqual(p.key("X"), ("forget", ["a1"]))
 
     def test_stop_on_collapsed_folder_lists_hidden_names(self):
-        p = self.picker()
+        p = self.at_folder()
         p.key("\n")  # collapse 客戶
         self.assertIsNone(p.key("s"))
         self.assertEqual(p.prompt, "將停掉：a1、b1、x　確定？(y/N)")
         self.assertEqual(p.key("y"), ("stop!", ["a1", "b1", "x"]))
 
     def test_stop_mixed_marks_deduplicates(self):
-        p = self.picker()
-        self.press(p, "j", " ", " ")  # 客戶/甲 and b1
+        p = self.at_folder()
+        self.press(p, "j", "j", " ", " ")  # 客戶/甲 and b1
         p.key("s")
         self.assertEqual(p.prompt, "將停掉：b1、x　確定？(y/N)")
 
     def test_restart_on_folder_skips_stopped(self):
-        p = self.picker()
-        p.key("j")
+        p = self.at_folder("客戶/甲")
         self.assertIsNone(p.key("S"))
         self.assertEqual(p.prompt, "將重開：b1　略過：x（已停止）　確定？(y/N)")
         self.assertEqual(p.key("y"), ("restart!", ["b1"]))
@@ -1045,12 +1055,12 @@ class PickerFolderTest(unittest.TestCase):
         self.press(p, " ", " ", "S")  # marks b1, x: only sessions
         self.assertEqual(p.key("y"), ("restart!", ["b1", "x"]))
         p = self.picker(current="x")
-        self.press(p, " ", "1", "k", " ", "S")  # x marked itself and the folder 客戶/甲: x was asked for by name
+        self.press(p, " ", "1", "j", "j", "j", " ", "S")  # x marked itself and the folder 客戶/甲: x was asked for by name
         self.assertEqual(p.key("y"), ("restart!", ["b1", "x"]))
 
     def test_restart_folder_plus_session_keeps_folder_only_stopped_stopped(self):
         p = self.picker(current="top")
-        self.press(p, " ", "1", "k", " ", "S")  # top and the folder 客戶/甲 (b1, stopped x)
+        self.press(p, " ", "j", "j", " ", "S")  # top and the folder 客戶/甲 (b1, stopped x)
         self.assertEqual(p.key("y"), ("restart!", ["b1", "top"]))
         self.assertEqual(p.restart_plan.skip, [("x", "已停止")])
 
@@ -1073,7 +1083,7 @@ class PickerFolderTest(unittest.TestCase):
     def test_restart_nothing_to_do_shows_reason(self):
         rows = folder_rows()
         tree = Tree({"維運": False}, {"x": "維運"})
-        p = self.picker(rows=rows, tree=tree)
+        p = self.picker(rows=rows, tree=tree, current=folder_key("維運"))
         self.assertIsNone(p.key("S"))
         self.assertEqual(p.prompt, "沒有可以重開的：x（已停止）")
         self.assertIsNone(p.key("y"))  # nothing was waiting for a y
@@ -1088,8 +1098,7 @@ class PickerFolderTest(unittest.TestCase):
         self.assertEqual(p.prompt, "將重開：b　略過：a（sampan 就在這個 pane）　確定？(y/N)")
 
     def test_new_targets_cursor_folder(self):
-        p = self.picker()
-        p.key("j")
+        p = self.at_folder("客戶/甲")
         self.assertEqual(p.key("n"), ("new", ["客戶/甲"]))
         self.assertEqual(p.here_parent(), "客戶/甲")
         p = self.picker(current="a1")
@@ -1109,10 +1118,10 @@ class PickerFolderTest(unittest.TestCase):
         self.assertEqual(p.tree.folders, {"客戶": False, "客戶/甲": False})
 
     def test_search_never_lands_on_a_folder_row(self):
-        p = self.picker()  # cursor on the folder 客戶
+        p = self.at_folder()
         self.assertEqual(p.key("/"), None)
         self.assertTrue(all(not isinstance(i, FolderItem) for i in p.visible))
-        self.assertEqual(p.key("\n"), ("attach", ["a1"]))  # the first match, never the folder
+        self.assertEqual(p.key("\n"), ("attach", ["a1"]))  # a session near the cursor, never the folder
         p = self.picker()
         p.key("/")
         for _ in range(6):
@@ -1144,7 +1153,7 @@ class PickerFolderTest(unittest.TestCase):
         p.key("k")
         p.set_tree(Tree({"開發": False}, {"b1": "開發"}))
         self.assertEqual(here(p), ("session", "b1"))
-        self.assertEqual([getattr(i, "path", i.name) for i in p.visible], ["開發", "b1", "a1", "top", "x"])
+        self.assertEqual([getattr(i, "path", i.name) for i in p.visible], ["a1", "top", "x", "開發", "b1"])
         self.assertEqual(p.marked, {"b1"})
 
     def test_folder_rows_are_not_others(self):
@@ -1500,10 +1509,10 @@ class FolderUiTest(unittest.TestCase):
     def test_plain_lists_folder_prefix_and_S_restarts(self):
         from sampan import folders
         self.tree(lambda t: folders.place_session(t, "b", "客戶"))
-        self.ui(["S", "1 2", "y"])
+        self.ui(["S", "1 3", "y"])
         text = self.text()
-        self.assertIn("[ 1] 客戶 · b", text)  # the tree's order: folders first
-        self.assertIn("[ 2] a ", text)
+        self.assertIn("[ 1] a ", text)  # the tree's order: a level's sessions first, then its folders
+        self.assertIn("[ 3] 客戶 · b", text)
         self.assertIn("將重開：a　略過：b（忙）", text)
         self.assertEqual([c[0] for c in self.calls], ["stop"])
         self.assertEqual(self.calls[0][1]["names"], ("a",))
@@ -1575,7 +1584,7 @@ class DetachKeyUiTest(unittest.TestCase):
 
 
 class TellPickerTest(unittest.TestCase):
-    """t: the keys only; the flow is TellFlowTest. Visible order: 客戶, 客戶/甲, b1, x, a1, top."""
+    """t: the keys only; the flow is TellFlowTest. Visible order: top, 客戶, a1, 客戶/甲, b1, x."""
 
     def picker(self, tree=None, others=()):
         return Picker(folder_rows(), "a1", clock=Clock(), tree=tree or folder_tree(), others=others)
@@ -1585,19 +1594,19 @@ class TellPickerTest(unittest.TestCase):
 
     def test_t_on_marked_rows_in_display_order(self):
         p = self.picker()
-        p.cursor = 2
+        p.cursor = 4
         p.key(" ")  # b1 (cursor moves on to x)
         p.key(" ")  # x
         self.assertEqual(p.key("t"), ("tell", ["b1", "x"]))
 
     def test_t_on_a_folder_row_targets_its_sessions(self):
         p = self.picker()
-        p.cursor = 0
+        p.cursor = 1
         self.assertEqual(p.key("t"), ("tell", ["a1", "b1", "x"]))
 
     def test_t_on_an_empty_folder_says_so(self):
         p = self.picker(tree=Tree({"空": False}, {}))
-        p.cursor = 0
+        p.cursor = len(p.visible) - 1  # the sessions come first, the folder last
         self.assertTrue(p.on_folder())
         self.assertIsNone(p.key("t"))
         self.assertIn("沒有 session", p._notice)
@@ -1696,3 +1705,58 @@ class TellFlowTest(unittest.TestCase):
                 "b000", [], [])):
             self.tell(["a1", "b1", "x"], ["hi"])
         self.assertEqual(seen, [["a1", "b1", "x"]])
+
+
+class MarkSeenKeyTest(unittest.TestCase):
+    """c: 待看 sessions are marked read without going in (the screen writes seen.json; the picker only returns the names)."""
+
+    def picker(self, lights, **kw):
+        return Picker([row("a"), row("b"), row("c")], None, clock=Clock(), lights=lights, **kw)
+
+    def test_c_returns_the_unseen_session_under_the_cursor(self):
+        from sampan.lights import IDLE, UNSEEN
+        p = self.picker({"a": UNSEEN, "b": IDLE, "c": UNSEEN})
+        self.assertEqual(p.key("c"), ("seen", ["a"]))
+
+    def test_c_on_marked_rows_takes_only_the_unseen_ones(self):
+        from sampan.lights import IDLE, UNSEEN
+        p = self.picker({"a": UNSEEN, "b": IDLE, "c": UNSEEN})
+        self.press(p, " ", " ", " ")
+        self.assertEqual(p.key("c"), ("seen", ["a", "c"]))
+
+    def test_c_with_nothing_unseen_says_so_and_does_nothing(self):
+        from sampan.lights import IDLE, RUNNING, WAITING
+        p = self.picker({"a": WAITING, "b": RUNNING, "c": IDLE})  # 等人 because the agent asks: seen does not change it
+        self.assertIsNone(p.key("c"))
+        self.assertIn("待看", p._notice)
+
+    def test_c_on_a_folder_takes_the_unseen_sessions_under_it(self):
+        from sampan.lights import IDLE, UNSEEN
+        tree = Tree({"甲": False}, {"b": "甲", "c": "甲"})
+        p = self.picker({"a": UNSEEN, "b": UNSEEN, "c": IDLE}, tree=tree)
+        p.cursor = [i for i, it in enumerate(p.visible) if isinstance(it, FolderItem)][0]
+        self.assertEqual(p.key("c"), ("seen", ["b"]))
+
+    def press(self, p, *keys):
+        for k in keys:
+            p.key(k)
+
+
+class MarkSeenOnTellTest(unittest.TestCase):
+    setUp, text = UiTest.setUp, UiTest.text
+    ui_keys = InteractiveUiTest.ui_keys
+
+    def test_a_sent_message_marks_the_session_seen(self):
+        from sampan import lights
+        from sampan.dispatch import Dispatch
+
+        def submit(cfg, run, caller, to, message, **kw):
+            return Dispatch("1a2b", "終端機", "", "", to, "claude", "alice", "x", "queued", "2026-10-31T00:00:00Z")
+        with mock.patch("sampan.send.submit", submit):
+            self.ui_keys(("tell", ["b"]), ["請看一下"])
+        self.assertIn("b", lights.load_seen(self.cfg.state_dir))
+
+    def test_a_cancelled_message_does_not(self):
+        from sampan import lights
+        self.ui_keys(("tell", ["b"]), [""])
+        self.assertEqual(lights.load_seen(self.cfg.state_dir), {})
