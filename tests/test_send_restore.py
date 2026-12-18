@@ -3,7 +3,7 @@ import dataclasses
 import unittest
 from unittest import mock
 
-from sampan import dispatch, send, send_restore
+from sampan import dispatch, send, send_restore, wakeswitch
 from sampan.registry import Row
 from sampan.send_restore import decide
 from sampan.status import State
@@ -566,6 +566,88 @@ class RestoreProfileTest(RestoreBase):
         send.cmd_send(self.cfg, FakeRunner(strict=True), lines.append, "d", "hi", wait=False, now_fn=lambda: NOW,
                       status_fn=self.status_fn, profile="work")
         self.assertEqual(lines[-1], f"❌ {send_restore.NEEDS_RESTORE}")
+
+
+class RoomBackoffTest(RestoreBase):
+    """0.39: a plain `send --restore` that finds no room is looked at again every ROOM_RETRY_S, as a wake is. Any
+    no-room wait counts, whatever count_mode says (the memory red light waits in warn mode too): room_hint is the one
+    that says "no room", and the wait after it is the same."""
+
+    def setUp(self):
+        super().setUp()
+        self.hint = self.patch("sampan.send.limits.room_hint", return_value="執行中 4／上限 4")
+
+    def look(self, did, seconds=0):
+        return self.advance(FakeRunner(strict=True), did, later(seconds))
+
+    def test_looked_at_again_only_after_five_minutes(self):
+        d = self.restore_submit()
+        d = self.look(d.id)
+        self.assertEqual(self.hint.call_count, 1)
+        self.assertIn(wakeswitch.ROOM_AT, self.stored(d.id).extra)
+        self.assertEqual(d.reason, "排隊等額度（執行中 4／上限 4）；約 5 分鐘後再看")
+        for s in (5, 60, 241):  # inside the window: not asked again
+            d = self.look(d.id, s)
+        self.assertEqual(self.hint.call_count, 1)
+        self.assertEqual(d.reason, "排隊等額度（執行中 4／上限 4）；約 1 分鐘後再看")  # and it says how long is left
+        self.look(d.id, 301)
+        self.assertEqual(self.hint.call_count, 2)
+        self.start.assert_not_called()
+
+    def test_the_mark_goes_when_room_comes_back(self):
+        d = self.restore_submit()
+        self.look(d.id)
+        self.hint.return_value = ""
+        d = self.look(d.id, 301)
+        self.start.assert_called_once()
+        self.assertNotIn(wakeswitch.ROOM_AT, self.stored(d.id).extra)
+        self.assertNotIn(wakeswitch.ROOM_WHY, self.stored(d.id).extra)
+
+    def test_the_thirty_minute_limit_still_ends_it(self):
+        d = self.restore_submit()
+        self.look(d.id)
+        d = self.stored(d.id)
+        send._expire(self.cfg, d, later(send.QUEUE_LIMIT_S + 60))
+        self.assertEqual(d.state, "failed")
+        self.assertIn("最後一次：排隊等額度（執行中 4／上限 4）", d.reason)
+        self.assertNotIn("分鐘後再看", d.reason)  # a failure does not end on "look again in 5 minutes"
+
+    def test_resend_forgets_the_wait(self):
+        d = self.restore_submit()
+        self.look(d.id)
+        with dispatch.transaction(self.cfg.state_dir, keep_days=90, ids=[d.id]) as items:
+            for x in items:
+                x.state, x.status = "failed", "failed"
+        r = send.resend(self.cfg, d.id, now=later(60), by_person=True)
+        self.assertNotIsInstance(r, str, r)
+        extra = self.stored(d.id).extra
+        self.assertNotIn(wakeswitch.ROOM_AT, extra)
+        self.assertNotIn(wakeswitch.ROOM_WHY, extra)
+
+    def test_a_restore_child_is_never_held_back_by_a_plain_one(self):
+        from sampan.dispatch import Dispatch
+        t = later(0).isoformat()
+        plain = Dispatch("p1", "a", "", "", "b", "claude", "alice", "t", "queued", t,
+                         extra={send_restore.RESTORE: True, wakeswitch.ROOM_AT: t})
+        tree_one = Dispatch("t1", "a", "", "", "b", "claude", "alice", "t", "queued", t,
+                            extra={send_restore.RESTORE: True, "tree": {"x": 1}})
+        woke = Dispatch("w1", "a", "", "", "b", "claude", "alice", "t", "queued", t, extra={wakeswitch.CHANNEL_MARK: True})
+        self.assertEqual([x.id for x in send._room_group([plain])], ["p1"])
+        self.assertEqual([x.id for x in send._room_group([plain, tree_one])], [])
+        self.assertEqual([x.id for x in send._room_group([plain, woke, tree_one])], ["w1"])
+
+    def test_a_refused_final_check_waits_the_same_five_minutes(self):
+        d = self.restore_submit()
+        gate = mock.Mock(outcome=mock.Mock(verdict=mock.Mock(reason="執行中 5／上限 4")))
+        with dispatch.transaction(self.cfg.state_dir, keep_days=90, ids=[d.id]) as items:
+            for x in items:
+                x.extra = {**x.extra, send_restore.PHASE: "launching", send_restore.LAUNCHES: 1}
+        send._back_to_waiting(self.cfg, [d.id], gate, later(0))
+        back = self.stored(d.id)
+        self.assertEqual(back.reason, "排隊等額度（執行中 5／上限 4）；約 5 分鐘後再看")
+        self.assertIn(wakeswitch.ROOM_AT, back.extra)
+        self.look(d.id, 10)
+        self.assertEqual(self.hint.call_count, 0)  # inside the window: not even the hint is asked
 
 
 if __name__ == "__main__":

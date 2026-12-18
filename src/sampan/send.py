@@ -920,8 +920,9 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
             and not _orphan(x, now)}
     tree_ids = tuple(x.id for x in group if x.extra.get("tree"))  # restore_child's own: judged by the final Gate alone, in block mode
     woken = [x for x in group if x.extra.get(wakeswitch.CHANNEL_MARK)]  # channel messages that wake it (0.38)
-    if woken and phase == "" and (left := _room_retry_left(woken, now)) > 0:
-        d.reason = _room_reason(woken, left)  # no room at the last look: looked at again every ROOM_RETRY_S, not every round
+    waiting = _room_group(group)  # who waits for room as a unit: the whole group, but never a restore_child's (judged by the final Gate alone)
+    if waiting and phase == "" and (left := _room_retry_left(waiting, now)) > 0:
+        d.reason = _room_reason(waiting, left)  # no room at the last look: looked at again every ROOM_RETRY_S, not every round
         return True
     # a wake counts against the limit in block mode whatever count_mode says: a full machine is one it cannot wake (W4)
     over = None if run is None or tree_ids else (lambda: limits.room_hint(cfg, run, row, items, block=bool(woken)))
@@ -929,14 +930,14 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
     if step.kind == "wait" and step.reason.startswith(send_restore.REASON_LIMIT[:5]):
         for x in group:  # the queue limit counts from the first time it had to wait for room
             x.extra.setdefault(send_restore.LIMIT_WAIT_AT, _iso(now))
-        _note_no_room(woken, step.reason, now)
-        if woken:
-            d.reason = _room_reason(woken, wakeswitch.ROOM_RETRY_S)
+        _note_no_room(waiting, step.reason, now)
+        if waiting:
+            d.reason = _room_reason(waiting, wakeswitch.ROOM_RETRY_S)
             save()
             return True
     if step.kind == "ready":
         _set_phase(group, send_restore.READY_PHASE, now)
-        for x in woken:
+        for x in group:
             _clear_room(x)
         if woken and phase in (send_restore.STARTING, send_restore.RC):
             _woke(cfg, row.name, row.id, woken, now)
@@ -967,8 +968,9 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
         group = _context_recheck(cfg, group, row, now)  # an agent's reattach of a big conversation: once, here
         if not group:
             return True
-        for x in woken:  # a ring from before it stopped is the old process's: the one that comes up is rung afresh
+        for x in group:
             _clear_room(x)
+        for x in woken:  # a ring from before it stopped is the old process's: the one that comes up is rung afresh
             if x.status == "rung":
                 doorbell.drop_from_ring(items.conn, x.to_id, x.id)
                 x.status = ""
@@ -1045,17 +1047,29 @@ def _woke(cfg, name, target_id, woken, now):
     actionlog.append(cfg, "wake", [f"已叫醒 {name}#{target_id[:8]}（派工 {'、'.join(x.id for x in woken)}）"])
 
 
+def _room_group(group):
+    """The dispatches of a reattach group that wait for room together (0.39): all of them, so a sender's own
+    `send --restore` in block mode is looked at again every ROOM_RETRY_S too, not every round. A group with a
+    restore_child in it keeps only the channel messages that wake (the 0.38 rule): a tree restore is judged by the
+    final Gate alone and never held back by somebody else's note."""
+    if any(x.extra.get("tree") for x in group):
+        return [x for x in group if x.extra.get(wakeswitch.CHANNEL_MARK)]
+    return list(group)
+
+
 def _room_retry_left(woken, now):
-    """Seconds before a wake that found no room is looked at again (0: now)."""
+    """Seconds before a reattach that found no room is looked at again (0: now). (The extra keys are named wake_room_*
+    since 0.38, when only a wake used them; a plain reattach uses them too since 0.39.)"""
     last = [t for t in (parse_iso(x.extra.get(wakeswitch.ROOM_AT)) for x in woken) if t is not None]
     if not last:
         return 0
     return max(0, wakeswitch.ROOM_RETRY_S - int((now - max(last)).total_seconds()))
 
 
-def _room_reason(woken, left):
-    why = next((x.extra.get(wakeswitch.ROOM_WHY) for x in woken if x.extra.get(wakeswitch.ROOM_WHY)), "")
-    return wakeswitch.ROOM_TEXT.format(why=why or "沒有位置", minutes=max(1, -(-left // 60)))
+def _room_reason(waiting, left):
+    why = next((x.extra.get(wakeswitch.ROOM_WHY) for x in waiting if x.extra.get(wakeswitch.ROOM_WHY)), "")
+    text = wakeswitch.ROOM_TEXT if any(x.extra.get(wakeswitch.CHANNEL_MARK) for x in waiting) else send_restore.REASON_ROOM
+    return text.format(why=why or "沒有位置", minutes=max(1, -(-left // 60)))
 
 
 def _clear_room(x):
@@ -1221,10 +1235,10 @@ def _back_to_waiting(cfg, ids, gate, now, why=None):
                            send_restore.LAUNCHES: n}
                 x.extra.setdefault(send_restore.LIMIT_WAIT_AT, _iso(now))
                 x.reason = send_restore.REASON_LIMIT.format(why=why)
-            woken = [x for x in group if x.extra.get(wakeswitch.CHANNEL_MARK)]
-            _note_no_room(woken, send_restore.REASON_LIMIT.format(why=why), now)
-            for x in woken:
-                x.reason = _room_reason(woken, wakeswitch.ROOM_RETRY_S)
+            waiting = _room_group(group)
+            _note_no_room(waiting, send_restore.REASON_LIMIT.format(why=why), now)
+            for x in waiting:
+                x.reason = _room_reason(waiting, wakeswitch.ROOM_RETRY_S)
         _log(cfg, "send", f"派工 {'、'.join(ids)}：{send_restore.REASON_LIMIT.format(why=why)}")
     except (dispatch.DispatchError, OSError) as e:
         _log(cfg, "send", f"派工 {'、'.join(ids)}：沒有額度，狀態寫不回去：{e}")
@@ -1385,7 +1399,7 @@ def _expire(cfg, d, now):
         return
     if d.reason in WAITING or d.reason.startswith("對方狀態：") or send_restore.waiting(d.reason):
         return
-    last = f"（最後一次：{d.reason}）" if d.reason else ""
+    last = f"（最後一次：{d.reason.split(send_restore.ROOM_SEP)[0]}）" if d.reason else ""  # not "…約 5 分鐘後再看" on a failure
     _finish(d, "failed", now, f"排隊 {QUEUE_LIMIT_S // 60} 分鐘還送不出去{last}")
     _log(cfg, "send", f"派工 {d.id}：{d.reason}")
 
@@ -1914,7 +1928,7 @@ def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row
             d.state, d.status = "queued", "queued"
             d.extra = {**{k: v for k, v in d.extra.items()
                           if k not in (send_restore.PHASE, send_restore.PHASE_AT, send_restore.LIMIT_WAIT_AT,
-                                       ctxcheck.CONTEXT_K)},
+                                       wakeswitch.ROOM_AT, wakeswitch.ROOM_WHY, ctxcheck.CONTEXT_K)},
                        REQUEUED_AT: _iso(now),
                        **({ctxcheck.CONTEXT_K: context_k} if context_k is not None and d.extra.get(send_restore.RESTORE)
                           else {})}
