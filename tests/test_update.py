@@ -62,7 +62,7 @@ class ValidateRepoTest(unittest.TestCase):
         for bad in ("https://u:s3cr3t@git.example.com/o/r", "https://s3cr3t@git.example.com/o/r", "ssh://git.example.com/o/r",
                     "http://git.example.com/o/r", "file:///tmp/r", "https://git.example.com/o/r s3cr3t", "https://git.example.com/o/r?x=s3cr3t",
                     "https://git.example.com/o/r#s3cr3t", "https://git.example.com", "https:///o/r", "", " https://git.example.com/o/r",
-                    "https://git.example.com/o/r\n", "git.example.com/o/r", None):
+                    "https://git.example.com/o/r\n", "git.example.com/o/r", None, "https://git$(x).example.com/o/r", "https://a_b.example.com/o/r"):
             with self.subTest(bad=bad), self.assertRaises(update.RepoError) as cm:
                 update.validate_repo(bad)
             self.assertNotIn("s3cr3t", str(cm.exception))

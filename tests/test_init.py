@@ -186,6 +186,22 @@ class RenderTests(unittest.TestCase):
 
 
 class InitFirstRunTests(Base):
+    def test_first_run_writes_the_update_source_from_SAMPAN_REPO(self):
+        self.env = {**self.env, "SAMPAN_REPO": "https://git.example.com/org/sampan"}
+        self.assertEqual(self.init(self.runner(), asker({}, [])), 0)
+        self.assertEqual(load_config(self.cfg_path, home=self.home).update_repo, "https://git.example.com/org/sampan")
+        self.assertIn('repo = "https://git.example.com/org/sampan"', self.text())  # shown before it is written
+
+    def test_the_default_source_is_not_written(self):
+        self.assertEqual(self.init(self.runner(), asker({}, [])), 0)
+        self.assertNotIn("[update]", self.cfg_path.read_text())
+
+    def test_a_bad_SAMPAN_REPO_stops_before_anything_is_written(self):
+        self.env = {**self.env, "SAMPAN_REPO": "https://u:s3cr3t@git.example.com/org/sampan"}
+        self.assertEqual(self.init(self.runner(), asker({}, [])), 2)
+        self.assertFalse(self.cfg_path.exists())
+        self.assertNotIn("s3cr3t", self.text())
+
     def test_first_run_writes_config_installs_launchd(self):
         r = self.runner()
         prompts = []

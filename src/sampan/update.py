@@ -77,6 +77,8 @@ def validate_repo(url, *, allow_insecure=False):
     if parts.scheme != "file" and not path.strip("/"):
         raise RepoError("更新來源缺少路徑")
     host = (parts.hostname or "").lower()
+    if parts.scheme != "file" and not re.fullmatch(r"[a-z0-9.-]+|[0-9a-f:.]+", host):
+        raise RepoError("更新來源的主機名稱不對")
     if ":" in host:
         host = f"[{host}]"
     netloc = host + (f":{port}" if port else "")

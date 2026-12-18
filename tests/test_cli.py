@@ -958,6 +958,22 @@ class UpdateCmdTest(unittest.TestCase):
         self.assertEqual(self.msgs, ["目前 0.6.0，最新 0.6.0", "已是最新版"])
         self.assertEqual((self.asked, self.streamed), ([], []))
 
+    def test_a_private_source_is_named_and_used(self):
+        from sampan import update
+        with mock.patch.dict("os.environ", {"SAMPAN_REPO": "https://git.example.com/org/sampan"}):
+            self.assertEqual(self.call(yes=True), 0)
+        self.assertEqual(self.msgs[0], "更新來源：git.example.com（環境變數 SAMPAN_REPO）")
+        self.assertEqual(self.run.called(["git", "ls-remote"])[0]["args"][-1], "https://git.example.com/org/sampan")
+        self.assertEqual(self.streamed, [["uv", "tool", "install", "--reinstall", "git+https://git.example.com/org/sampan@v0.6.1"]])
+        self.assertNotEqual(update.repo(), "https://git.example.com/org/sampan")  # the environment was only for that call
+
+    def test_an_unusable_source_stops_the_command(self):
+        with mock.patch.dict("os.environ", {"SAMPAN_REPO": "https://u:s3cr3t@git.example.com/org/sampan"}):
+            self.assertEqual(self.call(yes=True), 1)
+        self.assertEqual(self.streamed, [])
+        self.assertEqual(len(self.msgs), 1)
+        self.assertNotIn("s3cr3t", self.msgs[0])
+
     def test_force_yes_reinstalls(self):
         with mock.patch("sampan.update.do_update", return_value=True) as du:
             self.assertEqual(self.call(latest="0.6.0", force=True, yes=True), 0)
@@ -987,7 +1003,7 @@ class UpdateCmdTest(unittest.TestCase):
 
     def test_force_with_unknown_latest_and_dev_build_refuses(self):
         self.assertEqual(self.call(latest=None, current="0.6.1.dev2+gabc", force=True, yes=True), 1)
-        self.assertEqual(self.msgs[-1], "查不到最新版（離線或連不到 GitHub）")
+        self.assertEqual(self.msgs[-1], "查不到最新版（離線、連不到更新來源，或沒有權限；sampan doctor 會說明）")
         self.assertEqual((self.asked, self.streamed), ([], []))
 
     def test_dev_build_ahead_of_latest(self):
@@ -1010,7 +1026,7 @@ class UpdateCmdTest(unittest.TestCase):
         self.assertEqual((du.call_args.kwargs["latest"], du.call_args.kwargs["force"]), ("0.6.1", True))
         self.msgs = []
         self.assertEqual(self.call(current="unknown", latest=None, force=True, yes=True), 1)
-        self.assertEqual(self.msgs[-1], "查不到最新版（離線或連不到 GitHub）")
+        self.assertEqual(self.msgs[-1], "查不到最新版（離線、連不到更新來源，或沒有權限；sampan doctor 會說明）")
 
     def test_not_a_tty_without_yes_refuses_when_it_would_ask(self):
         for kw in ({}, {"latest": "0.6.0", "force": True}):

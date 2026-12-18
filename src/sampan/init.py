@@ -171,7 +171,7 @@ def _profile_section(name, config_dir, default, label, plugins, skipped):
     return "\n".join(lines) + "\n"
 
 
-def render_config(detected, *, codex_enabled, codex_home, recent_days=7, home=None):
+def render_config(detected, *, codex_enabled, codex_home, recent_days=7, home=None, update_repo=None):
     chosen, sections = {}, []
     for d in sorted(detected, key=lambda d: not d.default):
         keep, skipped = _select(d, chosen)
@@ -187,6 +187,7 @@ def render_config(detected, *, codex_enabled, codex_home, recent_days=7, home=No
         f"enabled = {'true' if codex_enabled else 'false'}",
         f"home = {_s(_disp(codex_home, home))}",
         "",
+        *(["[update]", f"repo = {_s(update_repo)}", ""] if update_repo else []),
         "[marketplaces]",
         *(f"{_k(n)} = {_s(r)}" for n, r in chosen.items()),
         "",
@@ -393,7 +394,14 @@ def cmd_init(cfg_path, state_dir, run, out, ask, *, home, sampan_path, env=None,
         taken = set()
         detected = [_ask_name(d, ask, out, taken, home) for d in detected]
         codex_enabled, codex_home = detect_codex(home, env, which)
-        text = render_config(detected, codex_enabled=codex_enabled, codex_home=codex_home, home=home)
+        from . import update
+        try:
+            source = update.repo(env)
+        except update.RepoError as e:
+            out(f"❌ 環境變數 SAMPAN_REPO 不能用：{e}")
+            return 2
+        text = render_config(detected, codex_enabled=codex_enabled, codex_home=codex_home, home=home,
+                             update_repo=source if source != update.DEFAULT_REPO else None)
         out(f"▶ 將寫入 {cfg_path}：")
         out(text)
         if not no_launchd and platform == "darwin":

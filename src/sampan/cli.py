@@ -1,11 +1,14 @@
 import argparse
+import os
 import shutil
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import paths
 from . import person as person_check
 from .config import ConfigError, bare_config, load_config
+from .fsutil import atomic_write
 from .update import current_version as version  # the single implementation, shared with doctor and ui
 
 
@@ -284,6 +287,10 @@ def build_parser():
     up = sub.add_parser("update", help="檢查並更新 sampan（不看快取）")
     up.add_argument("--yes", action="store_true", help="不問，直接更新（或 --force 時直接重新安裝）")
     up.add_argument("--force", action="store_true", help="已是最新版也重新安裝")
+    up.add_argument("--set-repo", metavar="網址", help="把更新來源存進設定檔的 [update] repo（只有人能做；不更新、不查版本）")
+    tk = sub.add_parser("token", help="私有更新來源的 token（只有人能做）").add_subparsers(dest="action", required=True)
+    ts = tk.add_parser("set", help="從 stdin 讀 token，存成專用憑證檔並設定 git（不連網；用 sampan doctor 驗證）")
+    ts.add_argument("--user", default="sampan-bot", help="憑證的使用者名稱（預設 sampan-bot）")
     pf = sub.add_parser("profile", help="profile 管理").add_subparsers(dest="action", required=True)
     pa = pf.add_parser("add", help="新增 profile：建立 ~/.claude-profiles/<名稱>（--codex 則是 ~/.codex-profiles/<名稱>）並登入；--dir 用既有目錄（不建、不登入）")
     pa.add_argument("name")
@@ -616,6 +623,15 @@ def _update_cmd(yes, force, *, run=None, stream=None, which=None, ask=input, isa
     which = which or shutil.which
     current = current or version()
     tty = isatty() if isatty is not None else bool(sys.stdin and sys.stdin.isatty())
+    try:
+        source = update.repo()
+    except update.RepoError as e:
+        out(f"❌ {e}")
+        return 1
+    origin = update.repo_origin()
+    if origin != "default":  # the public default is what everybody has always had: nothing to say
+        where = {"env": "環境變數 SAMPAN_REPO", "config": "設定檔的 [update] repo"}[origin]
+        out(f"更新來源：{urlsplit(source).netloc or source}（{where}）")
     latest, _at = update.check(state_dir or paths.state_dir(), run=run, force=True)
     out(f"目前 {current}，最新 {latest or '查不到'}")
     is_newer = update.newer(current, latest)
@@ -625,7 +641,7 @@ def _update_cmd(yes, force, *, run=None, stream=None, which=None, ask=input, isa
             out("讀不到目前版本；要重新安裝請加 --force")
             return 1
         if latest is None:
-            out("查不到最新版（離線或連不到 GitHub）")
+            out("查不到最新版（離線、連不到更新來源，或沒有權限；sampan doctor 會說明）")
             return 1
         question = f"要重新安裝 v{latest}？(y/N): "
     elif is_newer:
@@ -636,7 +652,7 @@ def _update_cmd(yes, force, *, run=None, stream=None, which=None, ask=input, isa
             return 1
         pin = update.clean_release(current)
         if pin is None:  # a dev build and no known release: nothing sensible to reinstall
-            out("查不到最新版（離線或連不到 GitHub）")
+            out("查不到最新版（離線、連不到更新來源，或沒有權限；sampan doctor 會說明）")
             return 1
         question = f"要重新安裝 v{pin}？(y/N): "
     elif update.newer(latest, current):  # a dev build ahead of the newest release
@@ -671,6 +687,58 @@ def _update_cmd(yes, force, *, run=None, stream=None, which=None, ask=input, isa
     return 0 if ok else 1
 
 
+def _person_or_refuse(args, run):
+    """For a command that is dispatched before the config is loaded (no config needed): the same refusal of an agent as in
+    _dispatch, with the bare config (the agent gate stays on). Returns True when refused; who runs it unknown counts as an agent."""
+    cmd = person_check.needs_person(args.cmd, args, True)
+    return cmd is not None and person_check.refuse(bare_config(paths.config_path(), state_dir=paths.state_dir()), run, out, cmd)
+
+
+def _token_cmd(args):
+    from . import tokencmd
+    from .runner import run
+    if _person_or_refuse(args, run):
+        return 2
+    try:
+        token = tokencmd.read_token()
+    except tokencmd.TokenError as e:
+        out(f"❌ {e}")
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        out("\n已取消")
+        return 130
+    return tokencmd.set_token(run, out, token, user=args.user)
+
+
+def _set_repo_cmd(url):
+    """sampan update --set-repo URL: write [update] repo into the config file (a person's: it decides what gets installed)."""
+    from . import config_edit
+    from .runner import run
+    if _person_or_refuse(argparse.Namespace(cmd="update", set_repo=url), run):
+        return 2
+    from . import update
+    try:
+        norm = update.validate_repo(url)
+    except update.RepoError as e:
+        out(f"❌ {e}")
+        return 1
+    path = paths.config_path()
+    if not path.exists():
+        out(f"❌ 找不到設定檔 {path}；先執行 sampan init（第一次 init 會從環境變數 SAMPAN_REPO 寫入來源）")
+        return 1
+    try:
+        text = path.read_text(encoding="utf-8")
+        atomic_write(path, config_edit.set_update_repo(text, norm))
+        load_config(path, state_dir=paths.state_dir())
+    except (OSError, ConfigError) as e:
+        out(f"❌ 寫入或驗證失敗：{e}")
+        return 1
+    out(f"✔ 已把更新來源設為 {norm}（{path} 的 [update] repo）")
+    if os.environ.get(update.REPO_ENV):
+        out("⚠ 環境變數 SAMPAN_REPO 有設，它會蓋過設定檔；要用設定檔的來源請 unset SAMPAN_REPO")
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:2] == ["hook", "session-start"]:
@@ -691,8 +759,12 @@ def main(argv=None):
         args = build_parser().parse_args(argv)
     if args.cmd == "init":
         return _init(args.no_launchd, args.yes, args.hook)
+    if args.cmd == "token":
+        return _token_cmd(args)
     if args.cmd == "update":
         try:
+            if args.set_repo is not None:
+                return _set_repo_cmd(args.set_repo)
             return _update_cmd(args.yes, args.force)
         except KeyboardInterrupt:
             out("\n已取消")

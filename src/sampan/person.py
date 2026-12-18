@@ -18,7 +18,7 @@ UNSURE = "查不出是誰在執行（{reason}），請在一般終端機再試�
 
 PERSON = "person"
 ALLOWED = "allowed"
-FLAGS = "flags"  # only with --restore or --raw
+FLAGS = "flags"  # only with --restore, --raw or --set-repo
 ACTIONS = "actions"  # decided per action, see ACTION_TABLE
 
 # every sub-command of build_parser(): a test reads the parser and fails when one is missing here
@@ -33,7 +33,8 @@ COMMAND_TABLE = {
     "save": ALLOWED, "limits": ALLOWED, "rc": ALLOWED, "connect": ALLOWED, "channel": ALLOWED,
     "local-channel": ALLOWED, "hub": ALLOWED, "machine": ALLOWED, "folder": ALLOWED, "tree": ALLOWED,
     "notify": ALLOWED, "tree-op": ALLOWED, "mcp": ALLOWED, "status": ALLOWED, "plugins": ALLOWED, "doctor": ALLOWED, "migrate": ALLOWED,
-    "init": ALLOWED, "update": ALLOWED, "statusline": ALLOWED, "hook": ALLOWED,
+    "init": ALLOWED, "update": FLAGS, "statusline": ALLOWED, "hook": ALLOWED,
+    "token": PERSON,  # keeps a credential and changes the global git settings
 }
 
 # (command, action) for the commands marked ACTIONS; the key None is the no-action default
@@ -55,8 +56,10 @@ GUARDED_BY_CONFIRM = frozenset({"send", "send-batch", ("dispatches", "resend")})
 def label(cmd, args):
     """The command as the person would type it (for the refusal text)."""
     action = getattr(args, "action", None)
-    if cmd in ("dispatches", "profile", "wake") and action:
+    if cmd in ("dispatches", "profile", "wake", "token") and action:
         return f"sampan {cmd} {action}"
+    if cmd == "update" and getattr(args, "set_repo", None) is not None:
+        return "sampan update --set-repo"
     return f"sampan {cmd}"
 
 
@@ -70,7 +73,8 @@ def needs_person(cmd, args, confirm=False):
     else:
         guarded = cmd in GUARDED_BY_CONFIRM
     if kind == FLAGS:
-        kind = PERSON if getattr(args, "restore", False) or getattr(args, "raw", False) else ALLOWED
+        kind = PERSON if (getattr(args, "restore", False) or getattr(args, "raw", False)
+                          or getattr(args, "set_repo", None) is not None) else ALLOWED
     if kind != PERSON:
         return None
     if getattr(args, "dry_run", False):  # read-only: plans only
