@@ -73,7 +73,7 @@ The hub (`hub/`, the `sampan hub` side on a hub host): `core.py` (machines, enve
 | `limits-reservations.json` (`limits.lock`) | places of agents that are starting and not yet in `ps`: name, writer's pid and start time, expiry (about 2 minutes); only the file and a read-only look at the dispatches are touched under the lock |
 | `heal-skip.json` | Codex rows whose parent conversation `sampan save` could not find (name, conversation, time): left alone for an hour so the same lookups and warning do not repeat every 5 minutes |
 | `hooks/<pid>.json` | written by the optional SessionStart hook |
-| `update-check.json` | cached newest version tag (6 hours) |
+| `update-check.json` | cached newest version tag and the source it came from (6 hours) |
 | `~/Library/LaunchAgents/io.github.royalroylo.sampan-save.plist` | macOS save every 5 minutes |
 
 The file formats are documented in [docs/en/reference.md](docs/en/reference.md) (zh-TW: [docs/reference.md](docs/reference.md)).

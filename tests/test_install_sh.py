@@ -1,4 +1,5 @@
 """install.sh: syntax and the options that exit before doing anything. The real test is scripts/linux-smoke/install-test.sh."""
+import re
 import subprocess
 import tempfile
 import unittest
@@ -52,6 +53,12 @@ class InstallShTest(unittest.TestCase):
         self.assertIn("tool install --reinstall", text)
         self.assertNotIn("install --force", text)
 
+    def test_no_prompt_of_any_kind_for_the_lookup(self):
+        text = SCRIPT.read_text()
+        for needle in ("GCM_INTERACTIVE=never", "GIT_TERMINAL_PROMPT=0", "unset GIT_ASKPASS SSH_ASKPASS", "git -c core.askPass= ls-remote", 'REPO_URL="${SAMPAN_REPO:-$DEFAULT_REPO_URL}"',
+                       'FALLBACK_VERSION="v0.38.1"'):
+            self.assertIn(needle, text)
+
     def test_version_without_v_is_normalised(self):
         self.assertIn('case "$VERSION" in "" | v*) ;; *) VERSION="v$VERSION" ;; esac', SCRIPT.read_text())
 
@@ -82,11 +89,11 @@ class StubbedInstallTest(unittest.TestCase):
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
-    def run_sh(self, *args, tty=None, install_rc="0", init_rc="0"):
+    def run_sh(self, *args, tty=None, install_rc="0", init_rc="0", extra_env=None):
         home = self.root / "home"
         (home / ".local" / "bin").mkdir(parents=True, exist_ok=True)
         env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(home), "STUB_UV_INSTALL_RC": install_rc,
-               "SAMPAN_INSTALL_TTY": str(tty or self.root / "no-such-tty"), "STUB_INIT_RC": init_rc}
+               "SAMPAN_INSTALL_TTY": str(tty or self.root / "no-such-tty"), "STUB_INIT_RC": init_rc, **(extra_env or {})}
         return subprocess.run(["sh", str(SCRIPT), *args], capture_output=True, text=True, timeout=30,
                               stdin=subprocess.DEVNULL, env=env)
 
@@ -106,8 +113,80 @@ class StubbedInstallTest(unittest.TestCase):
 
     def test_fallback_version_is_installed_with_reinstall_when_the_lookup_fails(self):
         self.run_sh("--no-init")
-        self.assertTrue(any(c.startswith("tool install --reinstall git+") and c.endswith("@v0.38.0") for c in self.calls()), self.calls())
+        self.assertTrue(any(c.startswith("tool install --reinstall git+") and c.endswith("@v0.38.1") for c in self.calls()), self.calls())
         self.assertFalse([c for c in self.calls() if "uninstall" in c])
+
+    PRIVATE = "https://git.example.com:8443/org/sampan"
+
+    def test_a_source_with_a_token_or_a_query_is_refused_before_anything_runs(self):
+        for bad in ("https://sampan-bot:s3cr3t@git.example.com/o/r", "http://git.example.com/o/r", "https://git.example.com/o/r x",
+                    "https://git.example.com/o/r'x", "https://git.example.com/o/r&x", "https://git.example.com/o/r$(x)",
+                    "https://git.example.com/o/r?a=b", "https://git.example.com/o/r#f", "git.example.com/o/r"):
+            with self.subTest(bad=bad):
+                r = self.run_sh("--no-init", extra_env={"SAMPAN_REPO": bad})
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("SAMPAN_REPO", r.stderr)
+                self.assertNotIn("s3cr3t", r.stdout + r.stderr)
+                self.assertEqual(self.calls(), [])
+
+    def test_a_private_source_that_cannot_be_reached_never_falls_back(self):
+        r = self.run_sh("--no-init", extra_env={"SAMPAN_REPO": self.PRIVATE})  # the git stub fails the ls-remote
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.calls(), [])  # nothing was installed
+        self.assertNotIn("v0.38.1", r.stdout + r.stderr)
+        for needle in ("<TOKEN>", "source-credential-git.example.com_8443", "credential.https://git.example.com:8443.helper",
+                       "test \"$1\" = get", "--version vX.Y.Z", "chmod 600"):
+            self.assertIn(needle, r.stderr)
+
+    def test_the_by_hand_helper_is_the_one_sampan_sets(self):
+        """install.sh's by-hand lines are what `sampan token set` does: the same file name, the same helper string character for
+        character (sampan doctor compares them), also for a HOME with a space or a quote and a host in capitals."""
+        import shlex
+
+        from sampan import tokencmd
+        for home_name in ("home", "Dev User", "it's"):
+            with self.subTest(home=home_name):
+                home = self.root / home_name
+                (home / ".local" / "bin").mkdir(parents=True, exist_ok=True)
+                env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(home), "SAMPAN_INSTALL_TTY": str(self.root / "no-tty"),
+                       "SAMPAN_REPO": "https://Git.Example.com:8443/org/sampan"}
+                r = subprocess.run(["sh", str(SCRIPT), "--no-init"], capture_output=True, text=True, timeout=30,
+                                   stdin=subprocess.DEVNULL, env=env)
+                self.assertEqual(r.returncode, 1)
+                path = home / ".config" / "sampan" / "source-credential-git.example.com_8443"
+                lines = [shlex.split(line) for line in r.stderr.splitlines() if line.startswith("  git config")]
+                key = "credential.https://git.example.com:8443.helper"
+                self.assertEqual(lines, [["git", "config", "--global", "--unset-all", key], ["git", "config", "--global", "--add", key, ""],
+                                         ["git", "config", "--global", "--add", key, tokencmd.helper_string(path)]])
+                self.assertIn(f"> {shlex.quote(str(path))} )", r.stderr)
+
+    def test_a_given_version_skips_the_lookup_for_a_private_source(self):
+        self.run_sh("--no-init", "--version", "0.38.1", extra_env={"SAMPAN_REPO": self.PRIVATE})
+        self.assertTrue(any(c == f"tool install --reinstall git+{self.PRIVATE}@v0.38.1" for c in self.calls()), self.calls())
+
+    def test_the_private_source_is_reminded_when_it_is_not_saved(self):
+        self.with_init_stubs()  # a sampan binary where uv says the tool bin dir is
+        r = self.run_sh("--no-init", "--version", "0.38.1", extra_env={"SAMPAN_REPO": self.PRIVATE})
+        self.assertIn(f"SAMPAN_REPO={self.PRIVATE} sampan init", r.stdout)
+        self.assertIn(f"sampan update --set-repo {self.PRIVATE}", r.stdout)
+        self.assertIn("sampan token set --host git.example.com:8443", r.stdout)
+        self.assertIsNone(re.search(r"://[^/\s]*@", r.stdout + r.stderr))  # no user:token@ in anything printed
+        cfg = self.root / "home" / ".config" / "sampan"
+        cfg.mkdir(parents=True)
+        (cfg / "config.toml").write_text("version = 1\n")
+        r = self.run_sh("--no-init", "--version", "0.38.1", extra_env={"SAMPAN_REPO": self.PRIVATE})
+        self.assertIn(f"sampan update --set-repo {self.PRIVATE}", r.stdout)
+        self.assertNotIn("sampan init   ", r.stdout)
+        (cfg / "config.toml").write_text("version = 1\n[update]\n")  # a table without the key is not saved either
+        r = self.run_sh("--no-init", "--version", "0.38.1", extra_env={"SAMPAN_REPO": self.PRIVATE})
+        self.assertIn(f"sampan update --set-repo {self.PRIVATE}", r.stdout)
+        (cfg / "config.toml").write_text(f'version = 1\n[update]\nrepo = "{self.PRIVATE}"\n')
+        r = self.run_sh("--no-init", "--version", "0.38.1", extra_env={"SAMPAN_REPO": self.PRIVATE})
+        self.assertNotIn("is not saved", r.stdout)
+
+    def test_the_public_default_says_nothing_about_a_source(self):
+        r = self.run_sh("--no-init")
+        self.assertNotIn("update source", r.stdout)
 
     def test_failed_install_fails_the_script(self):
         r = self.run_sh("--yes", "--no-init", install_rc="1")

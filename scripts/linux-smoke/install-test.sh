@@ -67,6 +67,12 @@ step "E: bad option / --help"
 expect "--help exits 0" sh "$SRC/install.sh" --help
 expect "unknown option exits 1" bash -c '! sh "$0" --nope >/dev/null 2>&1' "$SRC/install.sh"
 
+step "F: SAMPAN_REPO with a token in it is refused before anything runs (no network)"
+out=$(SAMPAN_REPO="https://bot:s3cr3t@git.example.com/o/r" sh "$SRC/install.sh" --no-init </dev/null 2>&1); rc=$?
+expect "exit 1" test "$rc" = 1
+expect "names SAMPAN_REPO" has "SAMPAN_REPO must be" "$out"
+expect "does not echo the token" bash -c '! printf %s "$0" | grep -q s3cr3t' "$out"
+
 step "shellcheck install.sh (installed only now, so it cannot affect the bare machine above)"
 sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq shellcheck >/dev/null
 expect "shellcheck (sh) clean" shellcheck -s sh "$SRC/install.sh"

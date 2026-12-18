@@ -3,6 +3,18 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **The update source is a setting** (a private source for a company): `SAMPAN_REPO` (environment) → `[update] repo` in `config.toml` → the public GitHub repo. Only `https://host/path`; a URL with `user:token@`, `?`, `#` or spaces is refused (a token in a URL would reach `ps`, uv's install record and the screen). `sampan update --set-repo <url>` writes it (a person's command), and the first `sampan init` can write it from `SAMPAN_REPO` (shown in the preview and asked; `--yes` never does). `install.sh` takes `SAMPAN_REPO` too; when a private source cannot be reached it stops with the steps to set the token by hand instead of quietly installing the version it was made for, and it says how to save the source.
+- **`sampan token set --host <host> [--user name]`** (a person's command, checked before the config is read): the token comes from stdin, is kept in a private per-host file, and git is told to ask only that file for that host: an empty `credential.<host>.helper` (clears osxkeychain, Git Credential Manager) and a shell helper that answers only `get`, so the `erase` git sends on a 401 cannot delete the token. Every step is undone when one fails; a HOME that is not the user's, the default source and a `--host` that is not the source's host are refused. No network.
+- **`sampan doctor`** with a non-default source: is it reachable (one `git ls-remote`, shared with the version line), does git ask only sampan's credential file (the helpers git will use are worked out from `git config --list -z` in order), is that file there, 600 and complete; warns when the installed source differs from the setting and when `SAMPAN_REPO` and the config file disagree. Never prints a token or git's own error text. `sampan update` names a non-default source and where it came from.
+
+### Changed
+- **`sampan update` and `U` are one `uv tool install --reinstall`** from the source (no `uv tool upgrade` first: it does nothing for an install pinned to a tag and follows the source recorded at install time). Every child process that reaches the network (`git ls-remote`, `uv`) is started without any way to ask for credentials: no terminal prompt, no Git Credential Manager window, no askpass program.
+- `update-check.json` records the source it answered for (a file without it is the default source's).
+- The `systemd` hint of `sampan init` points to the install guide by name, not by a GitHub address; the tests point `GIT_CONFIG_GLOBAL` at a throwaway file and `tests/guard.py` blocks `git config --global/--system`.
+
 ## [0.38.0] - 2026-12-14
 
 Upgrading: the machine where the session lives only (the hub, its database and the wire protocol do not change; other members' machines need not upgrade). After upgrading, **restart `sampan connect`** (`sampan connect restart`): the wake worker runs inside it. Nothing changes for a session until a person runs `sampan wake on <name>` for it at a terminal. See [docs/en/hub.md](docs/en/hub.md#waking-a-stopped-session-for-a-channel-message-038).

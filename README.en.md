@@ -31,13 +31,13 @@ curl -fsSL https://raw.githubusercontent.com/royalroylo/sampan/main/install.sh |
 Or by hand, two lines:
 
 ```
-uv tool install git+https://github.com/royalroylo/sampan@v0.38.0
+uv tool install git+https://github.com/royalroylo/sampan@v0.38.1
 sampan init
 ```
 
 `sampan init` asks questions — run it yourself in a terminal.
 
-For what the one-liner does, reading it first, Linux, a new machine, PATH and what `sampan init` does, see the [install guide](docs/en/install.md).
+For what the one-liner does, reading it first, a private source, Linux, a new machine, PATH and what `sampan init` does, see the [install guide](docs/en/install.md).
 
 Tip: sampan is a long name to type, and on macOS `sam` plus Tab collides with `/usr/bin/sample`. Add `alias sp=sampan` to your shell rc (sampan does not ship an `sp` binary).
 

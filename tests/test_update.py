@@ -62,7 +62,7 @@ class ValidateRepoTest(unittest.TestCase):
         for bad in ("https://u:s3cr3t@git.example.com/o/r", "https://s3cr3t@git.example.com/o/r", "ssh://git.example.com/o/r",
                     "http://git.example.com/o/r", "file:///tmp/r", "https://git.example.com/o/r s3cr3t", "https://git.example.com/o/r?x=s3cr3t",
                     "https://git.example.com/o/r#s3cr3t", "https://git.example.com", "https:///o/r", "", " https://git.example.com/o/r",
-                    "https://git.example.com/o/r\n", "git.example.com/o/r", None, "https://git$(x).example.com/o/r", "https://a_b.example.com/o/r"):
+                    "https://git.example.com/o/r\n", "git.example.com/o/r", None, "https://git$(x).example.com/o/r", "https://a_b.example.com/o/r", "https://git.example.com/o/r'x", "https://git.example.com/o/a&b"):
             with self.subTest(bad=bad), self.assertRaises(update.RepoError) as cm:
                 update.validate_repo(bad)
             self.assertNotIn("s3cr3t", str(cm.exception))
@@ -118,6 +118,9 @@ class GitEnvTest(unittest.TestCase):
         for k in ("GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"):
             self.assertNotIn(k, env)
         self.assertEqual(base["GIT_ASKPASS"], "/a")  # the caller's mapping is not changed
+        self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]), ("1", "core.askPass", ""))  # a core.askPass program is a prompt too
+        env = update.git_env({**base, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "c"})
+        self.assertEqual((env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_KEY_1"]), ("2", "a.b", "core.askPass"))
 
     def test_latest_tag_and_probe_use_it(self):
         with mock.patch.dict(os.environ, {"GIT_ASKPASS": "/a", "SSH_ASKPASS": "/b"}):

@@ -31,7 +31,7 @@ def no_schedule_note(sampan_path):
     """Said on a machine without launchd: a cron line for this sampan, and where the systemd example is."""
     return ("ℹ 這台不是 macOS，沒有自動存檔排程；沒存到的 session 重開機後接不回來。要自動存檔請自己排，例如 crontab -e 加一行：\n"
             f"   */5 * * * * {shlex.quote(str(sampan_path))} save --quiet\n"
-            "   systemd user timer 的範例見 https://github.com/royalroylo/sampan/blob/main/docs/install.md#linux")
+            "   systemd user timer 的範例見 sampan 的 docs/install.md#linux（Linux 一節）")
 
 
 @dataclass(frozen=True)

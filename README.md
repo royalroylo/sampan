@@ -30,13 +30,13 @@ curl -fsSL https://raw.githubusercontent.com/royalroylo/sampan/main/install.sh |
 或手動兩行：
 
 ```
-uv tool install git+https://github.com/royalroylo/sampan@v0.38.0
+uv tool install git+https://github.com/royalroylo/sampan@v0.38.1
 sampan init
 ```
 
 `sampan init` 會問問題，請自己在終端機執行。
 
-一鍵安裝做了什麼、看過再跑、Linux、新機器、PATH、`sampan init` 做了什麼，見[安裝說明](docs/install.md)。
+一鍵安裝做了什麼、看過再跑、公司私有來源、Linux、新機器、PATH、`sampan init` 做了什麼，見[安裝說明](docs/install.md)。
 
 提示：sampan 名字長，macOS 上 `sam` 加 Tab 會撞到 `/usr/bin/sample`。可在 shell 設定檔加一行 `alias sp=sampan`（sampan 本身不附 `sp`）。
 

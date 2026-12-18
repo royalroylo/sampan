@@ -16,7 +16,7 @@ What it does (it asks before installing anything; `--yes` answers yes to everyth
 - If uv is missing: asks, then runs uv's official installer (`curl -LsSf https://astral.sh/uv/install.sh | sh`). It does not edit your shell startup files.
 - If tmux is missing: on macOS with Homebrew it asks to run `brew install tmux`; without Homebrew it only prints the Homebrew install command and stops (it never installs Homebrew). On Linux it uses apt, dnf, pacman or zypper (with sudo unless you are root); for any other package manager it lists what to install and stops.
 - On Linux it also makes sure `ps`, `lsof` and `git` exist, asking once for everything that is missing.
-- Runs `uv tool install --reinstall git+https://github.com/royalroylo/sampan@<version>` (default: the latest `v*` tag, or `v0.38.0` if it cannot be looked up). If sampan is already installed this upgrades it in place.
+- Runs `uv tool install --reinstall git+<source>@<version>` (the source is GitHub unless set, see "A private source" below; the version is the latest `v*` tag, or `v0.38.1` if it cannot be looked up, and with `SAMPAN_REPO` set an unreachable source stops the install). If sampan is already installed this upgrades it in place.
 - If Claude Code (`claude`) is missing it does **not** install it: it prints `curl -fsSL https://claude.ai/install.sh | bash` and tells you to run `claude` once and log in. sampan is still installed, but `sampan init` is skipped (init stops without claude).
 - If `~/.local/bin` is not on your PATH it prints the exact line to add for your shell (zsh, bash or fish); it never edits rc files.
 - Finally it runs `sampan init` (interactive; answers are read from `/dev/tty`, because under `curl | sh` stdin is the pipe. With no terminal it skips init and tells you to run it) and prints `sampan --version`.
@@ -34,6 +34,37 @@ sh install.sh
 The whole script sits in a `main` function that is called on the last line, so a truncated download runs nothing. The only
 thing it pipes into a shell is uv's official installer; Claude Code is only printed.
 
+## A private source (inside a company)
+
+sampan can install and update from a private git location (the address lives in your settings, never in sampan's code or docs; `git.example.com` stands for it below). The update source is decided in this order: the environment variable `SAMPAN_REPO` → `[update] repo` in the config file → the public GitHub repo. It must be `https://host/path`, and **it must not contain `user:token@`** (it is refused); the token is set separately.
+
+A new machine:
+
+```
+SAMPAN_REPO=https://git.example.com/org/sampan sh install.sh
+```
+
+When the installer cannot reach the source it does not quietly install an older version; it prints the steps to set the token by hand (sampan is not installed yet, so they are the equivalent `git config` commands; put your token in place of `<TOKEN>`). After the install it reminds you to save the source: the first time `SAMPAN_REPO=<url> sampan init` (the preview shows `[update]` and asks; `--yes` never writes it), or once a config exists `sampan update --set-repo <url>`. Without that, the next `sampan update` goes back to GitHub.
+
+A machine that already has sampan (≥ 0.38.1):
+
+```
+sampan update --set-repo https://git.example.com/org/sampan   # a person only
+pbpaste | sampan token set --host git.example.com             # the token comes from stdin, never an argument; on a terminal it asks without echo
+sampan doctor                                                  # reachable, and git asks only sampan's credential file
+sampan update
+```
+
+What `sampan token set` does: it saves the token as `~/.config/sampan/source-credential-<host>` (mode 600, two lines `username=` and `password=`; one file per host), then tells git, for **that host** only: an empty `credential.https://<host>.helper` first (it clears osxkeychain, Git Credential Manager and the like listed before it), then a helper that **answers only `get`**. Only `get` is on purpose: when a login fails (401) git sends `erase` to every helper, and a `store --file` helper would delete the token at the first 401. `--host` is required and must be the host of the update source, so that when the config file was changed by someone else the token does not go elsewhere. Any failing step puts the old settings back; it never touches the network, `sampan doctor` does the checking (and warns after a Git Credential Manager is installed or the gitconfig is replaced).
+
+Notes:
+- `sampan token set` and `sampan update --set-repo` are a person's alone (an agent, Claude's `!` prefix included, is refused); keep the token out of chats, memories and logs.
+- `SAMPAN_REPO` beats the config file and does so silently (the environment of the tmux server, one line in a shell startup file): `sampan update` says where the source came from, and `sampan doctor` warns when the two disagree; unset it to go back to the file's source.
+- The token must have no spaces, `@`, `:` or `/` (Gitea tokens are hexadecimal); a pasted URL is refused.
+- Another OS user (`sudo -u <user>`): HOME may still be the original user's; `token set` refuses a HOME that is not yours. Use the login shell of `sudo -u <user> -i`.
+- WSL: edit `.gitconfig` with a Linux editor (Notepad's CRLF breaks it), and keep the credential file off `/mnt/c`; without a token set first, Git Credential Manager opens a window.
+- When the global git config cannot be written (read-only, managed by another tool), `token set` puts everything back and prints the three commands to run by hand (no token in them).
+
 ## Manual install
 
 Without the script, on a new Mac, top to bottom (skip what you already have; Linux is in the next section):
@@ -46,14 +77,14 @@ brew install tmux uv
 # 3. Claude Code (run claude once afterwards and log in)
 curl -fsSL https://claude.ai/install.sh | bash
 # 4. sampan
-uv tool install git+https://github.com/royalroylo/sampan@v0.38.0
+uv tool install git+https://github.com/royalroylo/sampan@v0.38.1
 sampan init
 ```
 
 The package and the command it installs are both named `sampan`.
 `uv tool install` puts `sampan` in `~/.local/bin`; if that is not on your PATH, add
 `export PATH="$HOME/.local/bin:$PATH"` to your shell's startup file (for zsh, `~/.zshrc`).
-Upgrade: press `U` in the `sampan` screen, run `sampan update [--yes] [--force]`, or `uv tool install --reinstall git+https://github.com/royalroylo/sampan@v<new version>`
+Upgrade: press `U` in the `sampan` screen, run `sampan update [--yes] [--force]` (always a reinstall; `uv tool upgrade` is not tried first), or `uv tool install --reinstall git+https://github.com/royalroylo/sampan@v<new version>`
 (`sampan --version` shows the current one).
 
 ## Linux
@@ -67,7 +98,7 @@ sudo apt-get update && sudo apt-get install -y tmux procps lsof git
 sudo dnf install -y tmux procps-ng lsof git
 # uv, then sampan
 curl -LsSf https://astral.sh/uv/install.sh | sh
-uv tool install git+https://github.com/royalroylo/sampan@v0.38.0
+uv tool install git+https://github.com/royalroylo/sampan@v0.38.1
 sampan init
 ```
 

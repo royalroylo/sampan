@@ -16,6 +16,7 @@
 | `[ui] resource_bar` | 布林，預設 `true`。主列表分隔線右端的資源列（總燈、壓縮、swap、負載、執行中／上限）；`false` 不畫、也不開背景取樣 |
 | `[limits]` | 同時執行的 agent 數量與記憶體保護，**沒寫這一段也用預設值生效**（見下表）。不認得的鍵會忽略（`sampan doctor` 提示）；舊的 `enforce`、`min_sessions` 會報錯並指向 `count_mode`、`pressure_guard`、`min_auto`、`red_floor` |
 | `[mcp] confirm` | 布林，預設 `true`。`sampan mcp serve` 的 `send`、`send_batch`、`new_session`、`cancel_dispatch`、`folder_move`、`resend` 每次都由 agent 自己的權限詢問問你（Claude Code 的權限提示、Codex 的 `approval_mode = "prompt"`）；不確定會先問人的 client 一律拒絕，不跳過。agent 從 Bash 跑 `sampan send`、`sampan send-batch`、`sampan new … --message`、`sampan dispatches cancel`、`sampan dispatches resend` 也被拒絕。`false` 都不問、直接做（照樣記 `actions.log`、可取消）。唯讀的 `list_sessions`、`dispatch_result` 永遠不問；收件用的 `inbox_take`、`reply` 也不經 sampan 問（Claude Code 自己會不會問，看 `sampan mcp install --allow-inbox`） |
+| `[update] repo` | 字串，`https://主機/路徑`（不可含 `帳號:token@`、`?`、`#`；不寫就是預設的 GitHub）。`sampan update`、`U` 與 `install.sh` 的更新來源；環境變數 `SAMPAN_REPO` 優先於它。用 `sampan update --set-repo <網址>` 寫入（只有人能跑），第一次 `sampan init` 也可以從 `SAMPAN_REPO` 寫入（預覽裡看得到、問過才寫，`--yes` 不寫）。其他鍵會報錯 |
 | `[dispatches] keep_days` | 非負整數，預設 `90`。已完成（`done`、`failed`、`cancelled`）超過這麼多天的派工會清掉本文：`text`、回覆與每段回覆、每次送達的文字、`extra`；那一列、編號與統計欄位（`text_len`、`reply_len`…）留著，編號也不會再被用，`purged` 記成 1。不再有筆數上限 |
 | `[save] heal_subagent` | `true` 或 `false`，預設 `true`。登記表裡的 Codex 對話若是審查小代理（不是主對話），`sampan save` 會把它改回父對話：只改這一輪沒認出對話、也沒有 codex 在跑的 session，父對話要在 Codex 資料庫裡、沒封存、不是小代理、目錄相同，沒有別列用著，同目錄也沒有別的 codex 在跑；不然不改，只出警告（`sampan doctor` 也會列）。`sampan save --dry-run` 先看。放在 `[save]`，因為檔案裡有 Codex profile 時 `[codex]` 整段不讀 |
 | `[codex] enabled` | 布林，預設 `true`。沒有任何 `agent = "codex"` 的 profile 時，`[codex]` 在記憶體裡當成一個隱含的 Codex profile，第一次 `sampan profile rename／disable／enable／forget／add --codex` 才轉成 `[profiles.<名稱>]`；只要有任何 `agent = "codex"` 的 profile，整個 `[codex]` 都不再作用；設成 `false` 表示不用 Codex（沒有 Codex profile），forget 最後一個 Codex profile 時會寫入 |
@@ -250,6 +251,16 @@ sampan rc <名稱…> | --all | --profile <p>   [--dry-run] [--yes]
 ## 啟動後的標準步驟與 RC 校正
 
 接回（`restore`／`R`／Enter）、重開（`restart`／`S`）、`switch`、`move`、`adopt` 在 Claude 回到輸入框之後，如果該 profile 開了 Remote Control（`remoteControlAtStartup`），都會做一次 RC 校正：等 session 檔的 `bridgeSessionId` 有值（Remote Control 連上；讀不到檔或沒有這個欄位就退回等畫面出現 `/remote-control is active`），輸入框是空的就打 `/rename <別名，沒設就是名稱>`，成功條件是 session 檔的 `name` 變成別名（同名時看 `nameSince` 或 `updatedAt` 有動）且 `bridgeSessionId` 還在，或畫面出現 `Session renamed to: <別名>`，10 秒內沒確認就印 `改名沒確認`。這樣不斷開、不走選單、手機列表不多一筆。沒有 `bridgeSessionId` 時退回舊的做法：打 `/remote-control`，確認選單的游標停在 `Disconnect this session` 才按 Enter，再打 `/remote-control <別名，沒設就是名稱>`，手機 app 的 RC 列表會多一個新項目、舊的離線。每次啟動都做，不判斷名稱對不對。sampan 只按文字加 Enter、上、Enter、Esc 這幾種鍵；畫面不是預期的樣子就按 Esc，印 `RC 校正沒做：<原因>`，原動作與其他步驟不受影響、結束碼不變。`new` 不做（新對話直接帶對的名稱）；在 sampan 畫面自己那個 pane 原地接回（sampan 先結束）也做不了。畫面上單按 Enter 接回一個 session 會等接回與校正做完才進去：等待時印出 `… <名稱>：RC 校正中（最多約 20 秒）`，這段時間按的鍵會被丟掉（不會變成第二次接回）；校正沒做時訊息會附上「之後按 S 重開（或 `sampan restart <名稱>`）會再校正」。手動做法同樣是 `/remote-control` → `Disconnect this session` → `/remote-control <名稱>`。修一個現有 session 的名稱：先 `sampan alias` 設好，再 `sampan restart <名稱>`（agent 可從自己的 shell 對別的 session 跑，忙碌中的與自己的 pane 略過）。
+
+## `sampan token set --host <主機> [--user 名稱]`、`sampan update --set-repo <網址>`（0.38.1）
+
+私有更新來源用的兩個指令（做法與注意事項見[安裝](install.md#公司私有來源)）。**只有人能執行**：agent 呼叫（含 Claude 的 `!` 前綴）、查不到是誰在執行都被拒絕（結束碼 2）；這個檢查在讀設定檔之前就做，沒有設定檔的機器也一樣。
+
+- `sampan token set`：token 從 stdin 讀（終端機會問、不顯示；不顯示不了就拒絕），不收參數；不可含空白、`@`、`:`、`/`。`--host` 必填，要等於更新來源的主機。寫 `~/.config/sampan/source-credential-<主機>`（600，內容 `username=<名稱>`、`password=<token>`；`--user` 預設 `sampan-bot`），並在全域 git 設定這個主機的 `credential.https://<主機>.helper`：一條空值、一條只回應 `get` 的 shell helper（`!f() { test "$1" = get && cat '<檔案絕對路徑>'; }; f`）。重跑會覆寫、不會越疊越多；git 寫入失敗時還原舊的 helper，憑證檔在最後才換掉。HOME 不是自己的、更新來源是預設 GitHub、`--host` 不符，都拒絕。不連網。
+- `sampan update --set-repo <網址>`：把網址（驗證後的正規形式）寫進設定檔的 `[update] repo`，其餘位元組不動；沒有設定檔就拒絕並指向 `sampan init`。不更新、不查版本。
+- `sampan update`（沒有 `--set-repo`）任何人都能跑；一律是 `uv tool install --reinstall git+<來源>@v<最新版>`（不先跑 `uv tool upgrade`），來源不是預設時會先印一行「更新來源：<主機>（環境變數 SAMPAN_REPO／設定檔的 [update] repo）」。連外的子程序（`git ls-remote`、`uv`）都不會停下來問帳密：不開終端機提示、不開 Git Credential Manager 視窗、不用 askpass 程式。
+- `sampan doctor`：更新來源不是預設時多出：來源可連線（`git ls-remote`，跟版本那一行共用同一次查詢）、git 只問 sampan 的憑證檔（`git config --list -z` 依序算出這個主機實際會用的 helper，必須剛好是 sampan 設的那一個；憑證檔要在、600、兩行齊全）、安裝時的來源跟設定的不同、`SAMPAN_REPO` 跟設定檔不一致。輸出不含 token，也不含 git 自己的錯誤文字。
+- `update-check.json` 現在記錄查到的是哪個來源，換來源後第一次會重查。
 
 ## `sampan alias <名稱> <別名>`、`sampan alias <名稱> --clear`
 

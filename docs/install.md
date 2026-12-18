@@ -16,7 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/royalroylo/sampan/main/install.sh |
 - 缺 uv：問過後用 uv 官方安裝程式（`curl -LsSf https://astral.sh/uv/install.sh | sh`）安裝；不會幫你改 shell 設定檔。
 - 缺 tmux：macOS 有 Homebrew 就問你要不要 `brew install tmux`；沒有 Homebrew 只印出 Homebrew 的安裝指令然後停止（不替你裝 Homebrew）。Linux 用 apt、dnf、pacman 或 zypper（不是 root 時用 sudo）；認不得的套件管理員就列出要裝什麼然後停止。
 - Linux 另外確認 `ps`、`lsof`、`git`，缺的一起問、一起裝。
-- 用 `uv tool install --reinstall git+https://github.com/royalroylo/sampan@<版本>` 安裝（預設是最新的 `v*` tag，查不到時用 `v0.38.0`）；已經裝過 sampan 就是原地升級。
+- 用 `uv tool install --reinstall git+<來源>@<版本>` 安裝（來源預設是 GitHub，見下面〈公司私有來源〉；版本預設是最新的 `v*` tag，查不到時用 `v0.38.1`，設了 `SAMPAN_REPO` 則查不到就停下）；已經裝過 sampan 就是原地升級。
 - 沒有 Claude Code（`claude`）：**不會幫你裝**，只印出 `curl -fsSL https://claude.ai/install.sh | bash` 和「裝好後執行一次 `claude` 並登入」；sampan 照裝，但略過 `sampan init`（沒有 claude，init 會停下）。
 - `~/.local/bin` 不在 PATH：印出該加到你的 shell（zsh、bash、fish）的那一行，不會自己改設定檔。
 - 最後執行 `sampan init`（互動式，答案從終端機讀；`curl | sh` 的 stdin 是管線，所以改讀 `/dev/tty`；沒有終端機時略過並提示你自己跑），並印出 `sampan --version`。
@@ -33,6 +33,37 @@ sh install.sh
 
 腳本全部包在 `main` 函式裡、最後一行才呼叫，下載被截斷時不會執行到一半。唯一會「`curl | sh`」的是 uv 的官方安裝程式；Claude Code 只會印出指令。
 
+## 公司私有來源
+
+sampan 可以從私有的 git 位置安裝與更新（網址只放在你的設定裡，不在 sampan 的程式或文件裡；下面用 `git.example.com` 代替）。更新來源的決定順序：環境變數 `SAMPAN_REPO` → 設定檔的 `[update] repo` → 預設的 GitHub。來源必須是 `https://主機/路徑`，**網址裡不能有 `帳號:token@`**（會被拒絕）；token 另外設。
+
+新機器：
+
+```
+SAMPAN_REPO=https://git.example.com/org/sampan sh install.sh
+```
+
+腳本找不到 token 時不會悄悄裝舊版，而是印出手動設定 token 的步驟（sampan 還沒裝，所以是等價的 `git config` 指令；`<TOKEN>` 換成你拿到的 token）。裝好後腳本會提醒把來源存起來：第一次 `SAMPAN_REPO=<網址> sampan init`（預覽裡看得到 `[update]`、問過才寫；`--yes` 不會寫），或有設定檔之後 `sampan update --set-repo <網址>`。沒存的話，下次 `sampan update` 會回到 GitHub。
+
+已經有 sampan（≥ 0.38.1）：
+
+```
+sampan update --set-repo https://git.example.com/org/sampan   # 只有人能跑
+pbpaste | sampan token set --host git.example.com             # token 從 stdin 讀，不收參數；終端機裡直接執行會問、不顯示輸入
+sampan doctor                                                  # 確認連得上、git 只問 sampan 的憑證檔
+sampan update
+```
+
+`sampan token set` 做的事：token 存成 `~/.config/sampan/source-credential-<主機>`（權限 600，兩行 `username=`／`password=`；一個主機一個檔），再對**這個主機**設定 git：先一條空的 `credential.https://<主機>.helper`（清掉前面的 osxkeychain、Git Credential Manager），再加一個**只回應 `get`** 的 helper。只回應 `get` 是故意的：git 在登入失敗（401）時會對所有 helper 送 `erase`，用 `store --file` 的話第一次 401 就會把檔裡的 token 刪掉。`--host` 一定要寫，而且要跟更新來源的主機一樣，設定檔被別人改過時 token 才不會送到別處。任何一步失敗都會還原舊設定；不連網，驗證交給 `sampan doctor`（它也會在裝了 Git Credential Manager 或換了 gitconfig 之後亮黃燈）。
+
+注意：
+- `sampan token set` 和 `sampan update --set-repo` 只有人能執行（agent、含 Claude 的 `!` 前綴都不行）；token 不要貼進對話、記憶或 log。
+- `SAMPAN_REPO` 優先於設定檔，會默默蓋過它（tmux server 的環境、shell 啟動檔裡的一行都算）：`sampan update` 會印出來源出處，`sampan doctor` 在兩者不一致時警告；要回到設定檔的來源就 unset 它。
+- token 只接受不含空白、`@`、`:`、`/` 的字串（Gitea 的 token 是十六進位）；貼成整串網址會被擋下。
+- 換 OS 使用者（例如 `sudo -u <使用者>`）：HOME 可能還是原本那個，`token set` 發現 HOME 不是自己的就拒絕；請用 `sudo -u <使用者> -i` 的登入 shell。
+- WSL：用 Linux 的編輯器改 `.gitconfig`（Windows 記事本的 CRLF 會讓它出錯），憑證檔不要放在 `/mnt/c`；沒設好時 Git Credential Manager 會跳視窗，所以先做 `token set`。
+- 全域 git 設定寫不進去（唯讀、由別的工具管理）時，`token set` 會還原並印出要手動執行的三行指令（沒有 token）。
+
 ## 手動安裝
 
 不想用安裝腳本時，新機器照順序從上往下貼（已經有的步驟跳過；以下是 macOS，Linux 見下一節）：
@@ -45,13 +76,13 @@ brew install tmux uv
 # 3. Claude Code（裝好後執行一次 claude 並登入）
 curl -fsSL https://claude.ai/install.sh | bash
 # 4. sampan
-uv tool install git+https://github.com/royalroylo/sampan@v0.38.0
+uv tool install git+https://github.com/royalroylo/sampan@v0.38.1
 sampan init
 ```
 
 套件名和安裝後的指令都是 `sampan`。
 `uv tool install` 把 `sampan` 裝在 `~/.local/bin`；若不在 PATH，在 `~/.zshrc` 加上 `export PATH="$HOME/.local/bin:$PATH"`。
-升級：在 `sampan` 畫面按 `U`、執行 `sampan update [--yes] [--force]`，或 `uv tool install --reinstall git+https://github.com/royalroylo/sampan@v<新版號>`（`sampan --version` 看版本）。
+升級：在 `sampan` 畫面按 `U`、執行 `sampan update [--yes] [--force]`（一律是重新安裝，不先跑 `uv tool upgrade`），或 `uv tool install --reinstall git+https://github.com/royalroylo/sampan@v<新版號>`（`sampan --version` 看版本）。
 
 ## Linux
 
@@ -64,7 +95,7 @@ sudo apt-get update && sudo apt-get install -y tmux procps lsof git
 sudo dnf install -y tmux procps-ng lsof git
 # uv，然後 sampan
 curl -LsSf https://astral.sh/uv/install.sh | sh
-uv tool install git+https://github.com/royalroylo/sampan@v0.38.0
+uv tool install git+https://github.com/royalroylo/sampan@v0.38.1
 sampan init
 ```
 

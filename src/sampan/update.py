@@ -72,6 +72,8 @@ def validate_repo(url, *, allow_insecure=False):
     if parts.scheme != "file" and not parts.hostname:
         raise RepoError("更新來源缺少主機")
     path = parts.path.rstrip("/")
+    if not re.fullmatch(r"[A-Za-z0-9._~/%+=,-]*", path):
+        raise RepoError("更新來源的路徑只能有英數字與 . _ ~ / % + = , -")
     if path.endswith(".git"):
         path = path[:-4]
     if parts.scheme != "file" and not path.strip("/"):
@@ -127,6 +129,12 @@ def git_env(base=None):
     env["GCM_INTERACTIVE"] = "never"
     for k in ("GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"):
         env.pop(k, None)
+    # a core.askPass program in the user's git settings is a prompt too: blank it for this child (git 2.31+; older ones ignore it)
+    try:
+        n = int(env.get("GIT_CONFIG_COUNT") or 0)
+    except ValueError:
+        n = 0
+    env.update({"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "core.askPass", f"GIT_CONFIG_VALUE_{n}": ""})
     return env
 
 

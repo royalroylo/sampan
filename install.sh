@@ -1,16 +1,19 @@
 #!/bin/sh
 # sampan installer for macOS and Linux.
 #   curl -fsSL https://raw.githubusercontent.com/royalroylo/sampan/main/install.sh | sh
-#   curl -fsSL .../install.sh | sh -s -- --yes --version v0.38.0
+#   curl -fsSL .../install.sh | sh -s -- --yes --version v0.38.1
 # Read it first if you like: download it, open it, then run `sh install.sh`.
 # Options: --yes (assume yes to every question, and run `sampan init --yes` so init takes its defaults)  --no-init (do not run `sampan init`)  --version vX.Y.Z  --help
+# Environment: SAMPAN_REPO (https URL of a private source to install from, no user:token@ in it; default: the GitHub repo above;
+#   it is remembered by `sampan init` or `sampan update --set-repo`, and the token is set with `sampan token set`).
 # Testing overrides (env): SAMPAN_INSTALL_SPEC (exact spec for `uv tool install`, e.g. a local path),
 #   SAMPAN_INSTALL_TTY (file to read answers from instead of /dev/tty).
 # Everything lives in main(), called on the last line, so a truncated download runs nothing.
 set -eu
 
-REPO_URL="https://github.com/royalroylo/sampan"
-FALLBACK_VERSION="v0.38.0"
+DEFAULT_REPO_URL="https://github.com/royalroylo/sampan"
+REPO_URL="${SAMPAN_REPO:-$DEFAULT_REPO_URL}"
+FALLBACK_VERSION="v0.38.1"
 
 say() { printf '%s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
@@ -26,7 +29,10 @@ Installs sampan (package sampan) with uv, after offering to install what is miss
 
   --yes             assume yes to every question; `sampan init` also takes its defaults (`sampan init --yes`)
   --no-init         do not run `sampan init`
-  --version vX.Y.Z  install this tag (default: the latest v* tag, or v0.38.0 if it cannot be found)
+  --version vX.Y.Z  install this tag (default: the latest v* tag, or v0.38.1 if it cannot be found; with SAMPAN_REPO set
+                    there is no fallback: a source that cannot be reached is an error)
+
+Environment: SAMPAN_REPO=https://host/path  install from this private source instead of GitHub (no user:token@ in it)
 USAGE
 }
 
@@ -158,15 +164,79 @@ ensure_uv() {
     UV="$HOME/.local/bin/uv"
 }
 
+# check_repo_url: a source is a plain https URL; a token in it would reach ps, uv's install record and the screen.
+check_repo_url() {
+    case "$REPO_URL" in
+        https://*) ;;
+        *) die "SAMPAN_REPO must be an https URL" ;;
+    esac
+    # a plain URL: letters, digits and . _ ~ : / % + = , [ ] - only. No user:token@, no spaces, no ? or #, nothing a shell would read.
+    case "$REPO_URL" in
+        *[!]A-Za-z0-9._~:/%+=,[-]*) die "SAMPAN_REPO must be a plain https URL: no user:token@, spaces, quotes, ? or # (the token is set separately with 'sampan token set --host <host>')" ;;
+    esac
+}
+
+# is_private_source: SAMPAN_REPO names a source other than the public default.
+is_private_source() { [ "$REPO_URL" != "$DEFAULT_REPO_URL" ]; }
+
+repo_host() { h="${REPO_URL#*://}"; echo "${h%%/*}"; }
+
+# sq STRING: STRING as one shell word, in the form Python's shlex.quote gives it (`sampan doctor` compares the helper
+# character for character with the one `sampan token set` writes).
+sq() {
+    case "$1" in
+        *[!A-Za-z0-9_@%+=:,./-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\"'\"'/g")" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# no_token_help: what to do when the private source cannot be reached (usually: the token is not set yet). sampan itself is
+# not installed yet, so this is the same thing `sampan token set` does, by hand. <TOKEN> stays a placeholder.
+no_token_help() {
+    host=$(repo_host)
+    # the file name sampan uses (credential_path): the lower-case host, anything but letters, digits . and - turned into _
+    hostfile=$(printf '%s' "$host" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9.-' '_')
+    credfile="$HOME/.config/sampan/source-credential-$hostfile"
+    key="credential.https://$(printf '%s' "$host" | tr 'A-Z' 'a-z').helper"
+    helper="!f() { test \"\$1\" = get && cat $(sq "$credfile"); }; f"
+    warn "error: cannot reach $REPO_URL (no token set yet, a wrong or revoked token, or no network)."
+    warn "Set the token first (sampan is not installed yet, so by hand; put your own token in place of <TOKEN>;"
+    warn "start the first line with a space so a shell that honours it keeps the token out of its history):"
+    warn "   mkdir -p ~/.config/sampan; ( umask 077; printf 'username=sampan-bot\\npassword=%s\\n' '<TOKEN>' > $(sq "$credfile") ); chmod 600 $(sq "$credfile")"
+    warn "  git config --global --unset-all $(sq "$key")"
+    warn "  git config --global --add $(sq "$key") ''"
+    warn "  git config --global --add $(sq "$key") $(sq "$helper")"
+    warn "then run this installer again (or pass --version vX.Y.Z). On WSL: edit with a Linux editor, and keep the file off /mnt/c."
+    exit 1
+}
+
 latest_version() {
     if have git; then
-        # GIT_TERMINAL_PROMPT=0: never stop to ask for credentials (the repo may not be reachable).
-        tag=$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$REPO_URL" 2>/dev/null |
+        # no prompt of any kind: never stop to ask for credentials (the repo may not be reachable), and no askpass window.
+        tag=$(unset GIT_ASKPASS SSH_ASKPASS SSH_ASKPASS_REQUIRE; GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git -c core.askPass= ls-remote --tags --refs "$REPO_URL" 2>/dev/null |
             sed 's|.*refs/tags/v||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1) || tag=""
         [ -z "$tag" ] || tag="v$tag"
         if [ -n "$tag" ]; then echo "$tag"; return 0; fi
     fi
     return 0  # prints nothing when the lookup failed; the caller then uses FALLBACK_VERSION
+}
+
+# source_hint: the update source is only remembered by `sampan init` or `sampan update --set-repo`; without that the next
+# `sampan update` goes back to GitHub. Tells the exact command, and the token step.
+source_hint() {
+    is_private_source || return 0
+    cfg="${SAMPAN_CONFIG:-$HOME/.config/sampan/config.toml}"
+    url=$(sq "$REPO_URL")
+    say ""
+    if [ ! -f "$cfg" ]; then
+        say "The update source is not saved yet. Run 'sampan init' like this (it shows [update] repo in the preview and asks):"
+        say "  SAMPAN_REPO=$url sampan init"
+        say "or, once a config exists:  sampan update --set-repo $url"
+    elif ! grep -Eq '^[[:space:]]*repo[[:space:]]*=' "$cfg" 2>/dev/null; then
+        say "The update source is not saved in $cfg. Run:"
+        say "  sampan update --set-repo $url"
+    fi
+    say "Without it the next 'sampan update' goes back to GitHub. Token for $(repo_host): sampan token set --host $(repo_host) < token-file, then sampan doctor."
 }
 
 path_hint() {
@@ -192,7 +262,7 @@ main() {
             --yes | -y) ASSUME_YES=1 ;;
             --no-init) DO_INIT=0 ;;
             --version)
-                [ $# -ge 2 ] || die "--version needs a value, e.g. --version v0.38.0"
+                [ $# -ge 2 ] || die "--version needs a value, e.g. --version v0.38.1"
                 VERSION="$2"
                 shift
                 ;;
@@ -209,14 +279,18 @@ main() {
         *) die "unsupported system $(uname -s): sampan runs on macOS and Linux" ;;
     esac
     detect_tty
+    check_repo_url
 
     ensure_system_tools
     ensure_uv
 
-    case "$VERSION" in "" | v*) ;; *) VERSION="v$VERSION" ;; esac  # --version 0.38.0 means v0.38.0
+    case "$VERSION" in "" | v*) ;; *) VERSION="v$VERSION" ;; esac  # --version 0.38.1 means v0.38.1
     if [ -z "$VERSION" ]; then
         VERSION=$(latest_version)
         if [ -z "$VERSION" ]; then
+            # the public default may fall back to the version this script was made for; a private source that cannot be
+            # reached is an error, not a reason to install an older one from somewhere else
+            is_private_source && no_token_help
             VERSION="$FALLBACK_VERSION"
         fi
     fi
@@ -263,6 +337,7 @@ main() {
         say "Skipped 'sampan init': $skip_init. Run 'sampan init' yourself when ready."
     fi
 
+    source_hint
     path_hint
     say ""
     "$BIN_DIR/sampan" --version
