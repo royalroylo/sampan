@@ -921,7 +921,7 @@ def _restoring(cfg, d, row, now, save, items, work, run=None):
     tree_ids = tuple(x.id for x in group if x.extra.get("tree"))  # restore_child's own: judged by the final Gate alone, in block mode
     woken = [x for x in group if x.extra.get(wakeswitch.CHANNEL_MARK)]  # channel messages that wake it (0.38)
     waiting = _room_group(group)  # who waits for room as a unit: the whole group, but never a restore_child's (judged by the final Gate alone)
-    if waiting and phase == "" and (left := _room_retry_left(waiting, now)) > 0:
+    if waiting and phase == "" and (left := min(_room_retry_left(waiting, now), _queue_left(d, now))) > 0:
         d.reason = _room_reason(waiting, left)  # no room at the last look: looked at again every ROOM_RETRY_S, not every round
         return True
     # a wake counts against the limit in block mode whatever count_mode says: a full machine is one it cannot wake (W4)
@@ -1060,10 +1060,25 @@ def _room_group(group):
 def _room_retry_left(woken, now):
     """Seconds before a reattach that found no room is looked at again (0: now). (The extra keys are named wake_room_*
     since 0.38, when only a wake used them; a plain reattach uses them too since 0.39.)"""
-    last = [t for t in (parse_iso(x.extra.get(wakeswitch.ROOM_AT)) for x in woken) if t is not None]
+    # a look older than the newest resend in the group is no look at all: a resend starts over for the whole group
+    again = max((t for t in (parse_iso(x.extra.get(REQUEUED_AT)) for x in woken) if t is not None), default=None)
+    last = [t for t in (parse_iso(x.extra.get(wakeswitch.ROOM_AT)) for x in woken)
+            if t is not None and (again is None or t > again)]
     if not last:
         return 0
     return max(0, wakeswitch.ROOM_RETRY_S - int((now - max(last)).total_seconds()))
+
+
+def _queue_left(d, now):
+    """Seconds before the queue limit (QUEUE_LIMIT_S, counted as _expire counts it) ends d: a wait for room is never
+    held past it, so the last look at the room is made at the limit and not up to 5 minutes before it."""
+    created = parse_iso(d.extra.get(REQUEUED_AT)) or parse_iso(d.created)
+    waited = parse_iso(d.extra.get(send_restore.LIMIT_WAIT_AT))
+    if waited is not None and (created is None or waited > created):
+        created = waited
+    if created is None:
+        return QUEUE_LIMIT_S
+    return max(0, QUEUE_LIMIT_S - int((now - created).total_seconds()))
 
 
 def _room_reason(waiting, left):
@@ -1236,6 +1251,8 @@ def _back_to_waiting(cfg, ids, gate, now, why=None):
                 x.extra.setdefault(send_restore.LIMIT_WAIT_AT, _iso(now))
                 x.reason = send_restore.REASON_LIMIT.format(why=why)
             waiting = _room_group(group)
+            if why == wakeswitch.NO_TMUX:  # no tmux server is not a lack of room: only a wake (which says so) is held back for it
+                waiting = [x for x in waiting if x.extra.get(wakeswitch.CHANNEL_MARK)]
             _note_no_room(waiting, send_restore.REASON_LIMIT.format(why=why), now)
             for x in waiting:
                 x.reason = _room_reason(waiting, wakeswitch.ROOM_RETRY_S)
@@ -2004,13 +2021,17 @@ def cmd_cancel(cfg, out, did):
     return 0
 
 
-def _advance_until(cfg, run, did, wait_s, *, sleep, clock, snapshot_fn, status_fn, now_fn):
-    """Advance once, then every 2 s while it is not finished and wait_s has not passed. The last copy."""
-    start = clock()
+def _advance_until(cfg, run, did, wait_s, *, sleep, clock, snapshot_fn, status_fn, now_fn, out=None):
+    """Advance once, then every 2 s while it is not finished and wait_s has not passed. The last copy. out: a wait for
+    room (the reattach is looked at every 5 minutes) is said when its text changes, so a long wait is not silent."""
+    start, said = clock(), None
     while True:
         d = advance(cfg, run, did, sleep=sleep, snapshot_fn=snapshot_fn, status_fn=status_fn, now=now_fn())
         if d.state in dispatch.FINISHED or clock() - start >= wait_s:
             return d
+        if out is not None and d.state == "queued" and send_restore.waiting_for_room(d.reason) and d.reason != said:
+            said = d.reason
+            out(f"… {said}")
         sleep(POLL_S)
 
 
@@ -2025,7 +2046,7 @@ def _restore_until_sent(cfg, run, ids, out, *, sleep, clock, snapshot_fn, status
     while True:
         queued = [d for d in (advance(cfg, run, i, sleep=sleep, snapshot_fn=snapshot_fn, status_fn=status_fn,
                                       now=now_fn()) for i in ids) if d.state == "queued"]
-        waiting = [d for d in queued if send_restore.waiting(d.reason)]
+        waiting = [d for d in queued if send_restore.waiting(d.reason) or send_restore.waiting_for_room(d.reason)]
         if not waiting or clock() - start >= RESTORE_CLI_S:
             return
         if waiting[0].reason != said:
@@ -2055,7 +2076,7 @@ def cmd_send(cfg, run, out, to, message, *, wait, timeout=600, sleep=time.sleep,
                 _restore_until_sent(cfg, run, [did], out, sleep=sleep, clock=clock, snapshot_fn=snapshot_fn,
                                     status_fn=status_fn, now_fn=now_fn)
             d = _advance_until(cfg, run, did, timeout if wait else 0, sleep=sleep, clock=clock,
-                               snapshot_fn=snapshot_fn, status_fn=status_fn, now_fn=now_fn)
+                               snapshot_fn=snapshot_fn, status_fn=status_fn, now_fn=now_fn, out=out)
         except (dispatch.DispatchError, RegistryError) as e:
             out(f"❌ {e}")
             return 2

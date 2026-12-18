@@ -65,6 +65,12 @@ def waiting(reason):
     return reason.startswith(WAIT_PREFIXES)
 
 
+def waiting_for_room(reason):
+    """A wait for room (REASON_LIMIT, or REASON_ROOM with the minutes left): not in WAIT_PREFIXES, so the 30-minute
+    queue limit applies to it, but a terminal's `send --restore` keeps looking at it (0.39)."""
+    return reason.startswith(REASON_LIMIT.split("{")[0])
+
+
 @dataclass(frozen=True)
 class Step:
     """What a look at a restoring target decides. kind: wait (reason), launch / rc (claim the phase, then do it),

@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from sampan import dispatch, send, send_restore, wakeswitch
+from sampan.dispatch import Dispatch
 from sampan.registry import Row
 from sampan.send_restore import decide
 from sampan.status import State
@@ -577,6 +578,10 @@ class RoomBackoffTest(RestoreBase):
         super().setUp()
         self.hint = self.patch("sampan.send.limits.room_hint", return_value="執行中 4／上限 4")
 
+    def clock(self):
+        t = iter(range(0, 10_000, 2))
+        return lambda: next(t)
+
     def look(self, did, seconds=0):
         return self.advance(FakeRunner(strict=True), did, later(seconds))
 
@@ -618,14 +623,70 @@ class RoomBackoffTest(RestoreBase):
         with dispatch.transaction(self.cfg.state_dir, keep_days=90, ids=[d.id]) as items:
             for x in items:
                 x.state, x.status = "failed", "failed"
+        self.assertIn(wakeswitch.ROOM_AT, self.stored(d.id).extra)  # there is something to forget
         r = send.resend(self.cfg, d.id, now=later(60), by_person=True)
         self.assertNotIsInstance(r, str, r)
         extra = self.stored(d.id).extra
         self.assertNotIn(wakeswitch.ROOM_AT, extra)
         self.assertNotIn(wakeswitch.ROOM_WHY, extra)
 
+    def test_a_resend_is_not_held_by_the_look_of_another_dispatch_of_the_group(self):
+        from datetime import timedelta
+        t0 = later(0)
+        old = Dispatch("o1", "a", "", "", "b", "claude", "alice", "t", "queued", t0.isoformat(),
+                       extra={send_restore.RESTORE: True, wakeswitch.CHANNEL_MARK: True,
+                              wakeswitch.ROOM_AT: (t0 + timedelta(seconds=30)).isoformat()})
+        resent = Dispatch("r1", "a", "", "", "b", "claude", "alice", "t", "queued", t0.isoformat(),
+                          extra={send_restore.RESTORE: True, send.REQUEUED_AT: (t0 + timedelta(seconds=60)).isoformat()})
+        now = t0 + timedelta(seconds=90)
+        self.assertEqual(send._room_retry_left([old], now), 240)  # the other one's look is 60 s old: 4 minutes to go
+        self.assertEqual(send._room_retry_left([old, resent], now), 0)  # but a resend since then starts the group over
+
+    def test_the_last_look_is_made_at_the_queue_limit_not_five_minutes_before(self):
+        from datetime import timedelta
+        d = self.restore_submit()
+        self.look(d.id, 100)  # the first wait: the 30-minute limit counts from here
+        with dispatch.transaction(self.cfg.state_dir, keep_days=90, ids=[d.id]) as items:
+            for x in items:  # the last look was at 1700 s: its five minutes would end after the limit (1900 s)
+                x.extra[wakeswitch.ROOM_AT] = (later(0) + timedelta(seconds=1700)).isoformat()
+        self.hint.reset_mock()
+        self.look(d.id, 1850)
+        self.hint.assert_not_called()  # still held: 50 s to the limit
+        self.look(d.id, 1900)
+        self.hint.assert_called_once()  # the last look is made at the limit itself, then it ends
+
+    def test_no_tmux_server_is_not_a_lack_of_room_for_a_plain_dispatch(self):
+        t = later(0)
+        plain = Dispatch("p1", "a", "", "", "b", "claude", "alice", "t", "queued", t.isoformat(), extra={send_restore.RESTORE: True})
+        woke = Dispatch("w1", "a", "", "", "b", "claude", "alice", "t", "queued", t.isoformat(),
+                        extra={send_restore.RESTORE: True, wakeswitch.CHANNEL_MARK: True})
+        with dispatch.transaction(self.cfg.state_dir, keep_days=90) as items:
+            items.extend([plain, woke])
+        send._back_to_waiting(self.cfg, ["p1", "w1"], None, t, why=wakeswitch.NO_TMUX)
+        p, w = (self.stored(i) for i in ("p1", "w1"))
+        self.assertNotIn(wakeswitch.ROOM_AT, p.extra)
+        self.assertIn(wakeswitch.ROOM_AT, w.extra)
+
+    def test_within_the_window_neither_the_hint_nor_the_launch_gate_is_asked(self):
+        d = self.restore_submit()
+        self.look(d.id)
+        gate = self.patch("sampan.send._launch_gate")
+        self.hint.reset_mock()
+        for s in (10, 120, 280):
+            self.look(d.id, s)
+        self.hint.assert_not_called()
+        gate.assert_not_called()
+
+    def test_a_terminal_send_keeps_looking_while_it_waits_for_room_and_says_so(self):
+        lines = []
+        rc = send.cmd_send(self.cfg, tmux_runner(), lines.append, "b", "hi", wait=False, sleep=self.sleeps.append,
+                           clock=self.clock(), status_fn=lambda cfg, run, snapshot_fn=None: list(self.rows.values()),
+                           now_fn=lambda: NOW, restore=True)
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(l.startswith("… 排隊等額度（執行中 4／上限 4）") for l in lines), lines)
+        self.assertGreater(len(self.sleeps), 20)  # it stayed (up to RESTORE_CLI_S), it did not return at the first look
+
     def test_a_restore_child_is_never_held_back_by_a_plain_one(self):
-        from sampan.dispatch import Dispatch
         t = later(0).isoformat()
         plain = Dispatch("p1", "a", "", "", "b", "claude", "alice", "t", "queued", t,
                          extra={send_restore.RESTORE: True, wakeswitch.ROOM_AT: t})
@@ -648,6 +709,16 @@ class RoomBackoffTest(RestoreBase):
         self.assertIn(wakeswitch.ROOM_AT, back.extra)
         self.look(d.id, 10)
         self.assertEqual(self.hint.call_count, 0)  # inside the window: not even the hint is asked
+
+    def test_a_stale_plain_look_does_not_hold_a_restore_child_that_is_driven_through_restoring(self):
+        d = self.restore_submit()
+        with dispatch.transaction(self.cfg.state_dir, keep_days=90, ids=[d.id]) as items:
+            for x in items:
+                x.extra = {**x.extra, "tree": {"parent": "x"}, wakeswitch.ROOM_AT: later(0).isoformat()}  # a fresh look, in the window
+        self.hint.reset_mock()
+        d = self.look(d.id, 10)
+        self.hint.assert_not_called()  # a restore_child never asks the hint and is never held by a plain look
+        self.assertFalse(d.reason.startswith("排隊等額度"), d.reason)
 
 
 if __name__ == "__main__":
