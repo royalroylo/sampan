@@ -35,7 +35,9 @@ class Picker:
     s does not return immediately: it first sets prompt to a confirmation question, and on the next key y/Y returns ("stop!", name) (confirmed), any other key cancels.
     Digits jump to that row number (jump holds the digits typed so far); / starts a search (query is the text, None when not
     searching) and every key is text until Esc, Enter or Backspace on an empty query. visible is the list shown (filtered while
-    query is non-empty) and cursor indexes it.
+    query is non-empty) and cursor indexes it. The cursor wraps around at both ends. The state filter (FILTERS) has 線上
+    (any running agent) after 等人; c returns ("seen", names) for the 待看 sessions it applies to (the marks, else the cursor
+    item or a folder's sessions) and clears the marks; the screen writes seen.json.
     others (the main list's「Codex 其他對話」, codex_others.OtherRow) follow the rows in visible: the cursor moves onto
     them and a search matches their thread name, but digits count only rows, a space does not mark them, and every
     row action key there (Enter s m P e X r a) returns ("desktop", []) — they are read only.
@@ -461,11 +463,14 @@ class Picker:
             return None
         if k == " ":
             self._lost = False
-        if self._lost and len(k) == 1 and k in "sSgft":
+        if self._lost and len(k) == 1 and k in "sSgftc":
             self._lost = False
             self._notice = "勾選的 session 已不在畫面上（狀態變了或被篩掉），沒有動作；請重新勾選"
             return None
         if self.on_other():  # row-targeted actions on a read-only other row only say where to go
+            if k == "c":
+                self._notice = "「Codex 其他對話」不在 sampan 裡，沒有已讀可標"
+                return None
             return ("desktop", []) if k in ENTER or (len(k) == 1 and k in "smPeXrat") else None
         if k == "g":
             return ("group", self._as_items())
@@ -487,6 +492,7 @@ class Picker:
         if k == "c":  # mark seen: clears 等人 / 待看 without going in (my decision: c = clear)
             names = [n for n in self._names(*self._targets()) if self.lights.get(n) == UNSEEN]
             if names:
+                self.clear_marks()  # handled: the checkmarks go, as after any action on them
                 return ("seen", names)
             self._notice = "沒有「待看」的 session 可以標成已讀"
             return None

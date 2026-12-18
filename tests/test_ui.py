@@ -1742,13 +1742,15 @@ class MarkSeenKeyTest(unittest.TestCase):
             p.key(k)
 
 
+from sampan.dispatch import Dispatch  # noqa: E402
+
+
 class MarkSeenOnTellTest(unittest.TestCase):
     setUp, text = UiTest.setUp, UiTest.text
     ui_keys = InteractiveUiTest.ui_keys
 
     def test_a_sent_message_marks_the_session_seen(self):
         from sampan import lights
-        from sampan.dispatch import Dispatch
 
         def submit(cfg, run, caller, to, message, **kw):
             return Dispatch("1a2b", "終端機", "", "", to, "claude", "alice", "x", "queued", "2026-10-31T00:00:00Z")
@@ -1756,7 +1758,71 @@ class MarkSeenOnTellTest(unittest.TestCase):
             self.ui_keys(("tell", ["b"]), ["請看一下"])
         self.assertIn("b", lights.load_seen(self.cfg.state_dir))
 
+    def test_a_batch_marks_only_the_sessions_that_got_a_dispatch(self):
+        from sampan import lights
+        from sampan.send import Batch
+        d = Dispatch("1111", "終端機", "", "", "a", "claude", "alice", "x", "queued", "2026-10-31T00:00:00Z")
+        with mock.patch("sampan.send.submit_batch", return_value=Batch("b0a1", [d], [("b", "對方在忙")])):
+            self.ui_keys(("tell", ["a", "b"]), ["大家好"])
+        self.assertEqual(set(lights.load_seen(self.cfg.state_dir)), {"a"})  # b was skipped: not handled
+
     def test_a_cancelled_message_does_not(self):
         from sampan import lights
         self.ui_keys(("tell", ["b"]), [""])
         self.assertEqual(lights.load_seen(self.cfg.state_dir), {})
+
+
+class WrapAndMarkTest(unittest.TestCase):
+    def test_wrap_in_search_mode(self):
+        p = Picker([row("a1"), row("a2"), row("b")], None, clock=Clock())
+        self.press(p, "/", "a")
+        self.assertEqual([r.name for r in p.visible], ["a1", "a2"])
+        p.key("KEY_UP")
+        self.assertEqual(p.visible[p.cursor].name, "a2")
+        p.key("KEY_DOWN")
+        self.assertEqual(p.visible[p.cursor].name, "a1")
+
+    def test_wrap_with_a_single_row(self):
+        p = Picker([row("a")], None, clock=Clock())
+        for k in ("KEY_DOWN", "KEY_UP", "j", "k"):
+            p.key(k)
+            self.assertEqual(p.cursor, 0)
+
+    def test_wrap_through_the_codex_others_row(self):
+        other = type("O", (), {"name": "o1", "thread": type("T", (), {"name": "th"})()})()
+        p = Picker([row("a"), row("b")], None, clock=Clock(), others=[other])
+        p.key("KEY_UP")  # from the first row to the last: the other row
+        self.assertTrue(p.on_other())
+        p.key("KEY_DOWN")
+        self.assertEqual(p.visible[p.cursor].name, "a")
+
+    def test_c_on_a_codex_other_row_says_so(self):
+        other = type("O", (), {"name": "o1", "thread": type("T", (), {"name": "th"})()})()
+        p = Picker([row("a")], None, clock=Clock(), others=[other])
+        p.cursor = len(p.visible) - 1
+        self.assertTrue(p.on_other())
+        self.assertIsNone(p.key("c"))
+        self.assertIn("Codex 其他對話", p._notice)
+
+    def test_c_with_lost_marks_refuses_instead_of_using_the_cursor(self):
+        from sampan.lights import RUNNING, UNSEEN, WAITING
+        p = Picker([row("a"), row("b")], None, clock=Clock(), lights={"a": WAITING, "b": UNSEEN})
+        p._set_filter(1)  # 等人: a and b
+        p.key(" ")  # a marked, the cursor moves to b
+        p.set_lights({"a": RUNNING, "b": UNSEEN})  # a leaves 等人
+        self.assertIsNone(p.key("c"))
+        self.assertIn("請重新勾選", p._notice)
+
+    def test_c_clears_the_marks_so_a_following_t_works(self):
+        from sampan.lights import IDLE, UNSEEN, WAITING
+        p = Picker([row("a"), row("b"), row("w")], None, clock=Clock(), lights={"a": UNSEEN, "b": UNSEEN, "w": WAITING})
+        p._set_filter(1)  # 等人: a, b, w
+        self.press(p, " ", " ")
+        self.assertEqual(p.key("c"), ("seen", ["a", "b"]))
+        self.assertEqual((p.marked, p.marked_folders), (set(), set()))
+        p.set_lights({"a": IDLE, "b": IDLE, "w": WAITING})  # the screen's next frame: a and b have left 等人
+        self.assertEqual(p.key("t"), ("tell", ["w"]))  # the cursor row; no "勾選的 session 已不在畫面上"
+
+    def press(self, p, *keys):
+        for k in keys:
+            p.key(k)

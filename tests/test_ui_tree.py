@@ -167,7 +167,9 @@ class FolderStyleTest(unittest.TestCase):
         cells = folder_cells(FolderItem("客戶", 0, False, 2, {}), set())
         self.assertEqual(len(cells), 1)
         self.assertEqual(cells[0][1], FOLDER_STYLE)
-        self.assertEqual(FOLDER_STYLE, "head")  # the bold cyan of the headings
+        from sampan.ui.render import _list_cells
+        name = _list_cells(row("a"), set(), None)[0]  # a session row: plain text, no heading style
+        self.assertIsInstance(name, str)
 
 
 class OrderTest(unittest.TestCase):

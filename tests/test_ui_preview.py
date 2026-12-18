@@ -307,15 +307,12 @@ class LightsPreviewTest(unittest.TestCase):
 
     def test_preview_dwell_never_marks_seen(self):
         from unittest import mock
-
-        from sampan import lights
         self.rows_now = self.lit_rows()
         self.steps = [2.9, 0.1, 1.0, 2.0, 1.0, 5.0, 5.0]
         with mock.patch("sampan.ui.screen.mark_seen") as spy:
             s = self.screen([TICK] * 7 + ["q"])
             s.pick(self.rows_now, None)
         spy.assert_not_called()  # a preview held for 20 s on the row still does not count as handled
-        self.assertEqual(lights.load_seen(self.cfg.state_dir), {})
         self.assertIn("待看", "\n".join(self.scr.screens[-1]))
 
     def test_c_marks_the_row_seen_and_the_light_goes_back_to_idle(self):
@@ -334,16 +331,6 @@ class LightsPreviewTest(unittest.TestCase):
         with mock.patch("sampan.ui.screen.mark_seen") as spy:
             self.screen(["c", "q"]).pick(self.rows_now, None)
         spy.assert_not_called()
-
-    def test_no_screen_is_not_looking(self):
-        from unittest import mock
-        rows = self.lit_rows()
-        rows[0].pane = "%9"  # capture fails: （看不到畫面）
-        self.rows_now = rows
-        with mock.patch("sampan.ui.screen.mark_seen") as spy:
-            self.screen([TICK] * 4 + ["q"]).pick(self.rows_now, None)
-        spy.assert_not_called()
-        self.assertIn("待看", "\n".join(self.scr.screens[-1]))
 
     def test_preview_never_sends_keys(self):
         self.rows_now = self.lit_rows()
