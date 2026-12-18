@@ -6,7 +6,7 @@ from .. import folders as F
 from ..lights import RUNNING, WAITING, is_waiting
 from ..status import State
 
-FILTERS = ("全部", "等人", "執行中", "閒置", "已停止", "異常")  # Tab order of the main list's state filter
+FILTERS = ("全部", "等人", "線上", "執行中", "閒置", "已停止", "異常")  # Tab order of the main list's state filter
 ODD = {State.PROFILE_MISMATCH, State.AGENT_MISMATCH, State.UNREGISTERED, State.NO_AGENT, State.MULTI, State.UNKNOWN,
        State.AWAIT_TRUST}
 
@@ -26,11 +26,13 @@ def name_matches(row, query):
 
 def matches(row, kind, light=None):
     """Whether a status row is listed under filter kind. light is the row's lights.light (None: own_light). 等人 holds
-    waiting and 待看, 執行中 the running ones; 閒置 is what S restarts (running and idle, 待看 included); retired rows
+    waiting and 待看, 線上 every session whose agent is running, 執行中 the busy ones; 閒置 is what S restarts (running and idle, 待看 included); retired rows
     are only under 全部."""
     if kind in ("等人", "執行中"):
         light = light or own_light(row)
         return is_waiting(light) if kind == "等人" else light == RUNNING
+    if kind == "線上":  # an agent is running, busy or idle or waiting: everything but stopped, retired and odd rows
+        return row.state is State.RUNNING
     if kind == "閒置":
         return row.state is State.RUNNING and row.agent_status == "idle"
     if kind == "已停止":
@@ -76,7 +78,7 @@ def _counts(rows, lights):
 def build_items(rows, tree, query, *, hide_empty=False, lights=None):
     """(depth, item) in display order. No tree (broken folders.json) or no folders: every session at depth 0.
     While searching (query not None): only the matching sessions, depth 0, no folders. Otherwise each level lists its
-    subfolders first, then its sessions, both by name; a collapsed folder shows none of what is in it. hide_empty
+    sessions first, then its subfolders, both by name; a collapsed folder shows none of what is in it. hide_empty
     (a state filter is on) leaves out folders with none of rows under them. lights ({name: label}) feeds each folder's
     counts."""
     if query is not None:
@@ -90,6 +92,7 @@ def build_items(rows, tree, query, *, hide_empty=False, lights=None):
     out = []
 
     def level(path, depth):
+        out.extend((depth, r) for r in _by_name(r for r in rows if home[r.name] == path))  # sessions first
         for sub in sorted(p for p in t.folders if F.parent(p) == path):
             inside = F.sessions_under(t, sub)
             under = [r for r in rows if r.name in inside]
@@ -99,7 +102,5 @@ def build_items(rows, tree, query, *, hide_empty=False, lights=None):
             out.append((depth, item))
             if not item.collapsed:
                 level(sub, depth + 1)
-        out.extend((depth, r) for r in _by_name(r for r in rows if home[r.name] == path))
-
     level("", 0)
     return out

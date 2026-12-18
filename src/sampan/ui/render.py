@@ -347,6 +347,7 @@ def _context_cell(r):
 
 
 LIGHT_STYLE = {RUNNING: "info", WAITING: "warn", UNSEEN: "warn", IDLE: "muted"}
+FOLDER_STYLE = "head"  # a folder row is bold cyan, a session row plain: the two read apart at a glance
 LIGHT_DOT = "◆"  # not ●: that is the mark, and the two sit side by side
 
 
@@ -379,7 +380,7 @@ def folder_cells(item, marked, total=0):
     counts = " ".join(f"{n} {k}" for k in ("等人", "執行中") if (n := item.counts.get(k, 0)))
     text = (f"{lead}{mark} {'  ' * item.depth}{'▸' if item.collapsed else '▾'} {item.path.rpartition('/')[2]} "
             f"({item.total}){'　' + counts if counts else ''}")
-    return (text,)
+    return ((text, FOLDER_STYLE),)
 
 
 def _restore_cells(c, box):

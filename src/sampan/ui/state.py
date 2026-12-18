@@ -101,6 +101,11 @@ class Picker:
         if self.jump and (self._jump_at is None or self.clock() - self._jump_at > JUMP_S):
             self.jump = ""
 
+    def _move(self, d):
+        """One row up or down; past the last row it comes round to the first, and above the first to the last."""
+        if self.visible:
+            self.cursor = (self.cursor + d) % len(self.visible)
+
     @property
     def filter_name(self):
         return FILTERS[self.filter]
@@ -264,7 +269,7 @@ class Picker:
                 return None
             self.query = self.query[:-1]
         elif k in ("KEY_UP", "KEY_DOWN"):
-            self.cursor = max(0, min(len(self.visible) - 1, self.cursor + MOVES[k]))
+            self._move(MOVES[k])
             return None
         elif len(k) == 1 and k.isprintable():
             self.query += k
@@ -451,7 +456,7 @@ class Picker:
         if not self.visible:
             return None
         if k in MOVES:
-            self.cursor = max(0, min(len(self.visible) - 1, self.cursor + MOVES[k]))
+            self._move(MOVES[k])
             return None
         if k == " ":
             self._lost = False
