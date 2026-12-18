@@ -290,6 +290,7 @@ def build_parser():
     up.add_argument("--set-repo", metavar="網址", help="把更新來源存進設定檔的 [update] repo（只有人能做；不更新、不查版本）")
     tk = sub.add_parser("token", help="私有更新來源的 token（只有人能做）").add_subparsers(dest="action", required=True)
     ts = tk.add_parser("set", help="從 stdin 讀 token，存成專用憑證檔並設定 git（不連網；用 sampan doctor 驗證）")
+    ts.add_argument("--host", required=True, help="這個 token 是給哪個主機的（要跟更新來源的主機一樣；設定檔被別人改過時，token 不會送錯地方）")
     ts.add_argument("--user", default="sampan-bot", help="憑證的使用者名稱（預設 sampan-bot）")
     pf = sub.add_parser("profile", help="profile 管理").add_subparsers(dest="action", required=True)
     pa = pf.add_parser("add", help="新增 profile：建立 ~/.claude-profiles/<名稱>（--codex 則是 ~/.codex-profiles/<名稱>）並登入；--dir 用既有目錄（不建、不登入）")
@@ -707,7 +708,7 @@ def _token_cmd(args):
     except (KeyboardInterrupt, EOFError):
         out("\n已取消")
         return 130
-    return tokencmd.set_token(run, out, token, user=args.user)
+    return tokencmd.set_token(run, out, token, host=args.host, user=args.user)
 
 
 def _set_repo_cmd(url):

@@ -192,6 +192,12 @@ class InitFirstRunTests(Base):
         self.assertEqual(load_config(self.cfg_path, home=self.home).update_repo, "https://git.example.com/org/sampan")
         self.assertIn('repo = "https://git.example.com/org/sampan"', self.text())  # shown before it is written
 
+    def test_yes_never_writes_the_source(self):
+        self.env = {**self.env, "SAMPAN_REPO": "https://git.example.com/org/sampan"}
+        self.assertEqual(self.init(self.runner(), lambda _p: "", yes=True), 0)
+        self.assertNotIn("[update]", self.cfg_path.read_text())
+        self.assertIn("sampan update --set-repo", self.text())
+
     def test_the_default_source_is_not_written(self):
         self.assertEqual(self.init(self.runner(), asker({}, [])), 0)
         self.assertNotIn("[update]", self.cfg_path.read_text())

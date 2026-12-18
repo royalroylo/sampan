@@ -30,6 +30,7 @@ class Base(unittest.TestCase):
         self.msgs = []
 
     def set(self, run, token=TOKEN, **kw):
+        kw.setdefault("host", "git.example.com")
         return tokencmd.set_token(run, self.msgs.append, token, env=self.env, home=self.dir, **kw)
 
 
@@ -113,7 +114,7 @@ class FakeGitTest(Base):
 
     def test_a_home_that_cannot_be_read_is_refused(self):
         r = FakeRunner(strict=True)
-        self.assertEqual(tokencmd.set_token(r, self.msgs.append, TOKEN, env=self.env, home=self.dir / "missing"), 1)
+        self.assertEqual(tokencmd.set_token(r, self.msgs.append, TOKEN, host="git.example.com", env=self.env, home=self.dir / "missing"), 1)
         self.assertEqual(r.calls, [])
 
     def test_a_first_failure_leaves_no_file_behind(self):
@@ -136,6 +137,13 @@ class FakeGitTest(Base):
         self.assertEqual(self.set(r), 1)
         self.assertIn("公開", self.msgs[-1])
         self.assertEqual((r.calls, list(self.cfgdir.iterdir())), ([], []))
+
+    def test_the_token_goes_only_to_the_host_the_person_named(self):
+        r = FakeRunner(strict=True)
+        self.assertEqual(self.set(r, host="evil.example.net"), 1)
+        self.assertIn("--host", self.msgs[-1])
+        self.assertEqual((r.calls, list(self.cfgdir.iterdir())), ([], []))
+        self.assertEqual(self.set(self.run_ok(), host="GIT.example.com"), 0)  # case does not matter
 
     def test_a_home_that_is_not_the_users_is_refused(self):
         r = FakeRunner(strict=True)
@@ -228,16 +236,16 @@ class WhoMayRunItTest(unittest.TestCase):
 
     def test_an_agent_is_refused_and_nothing_is_read_or_stored(self):
         for lookup in (agent_lookup, unsure_lookup):
-            rc, text, rd, st = self.cli(["token", "set"], lookup)
+            rc, text, rd, st = self.cli(["token", "set", "--host", "git.example.com"], lookup)
             self.assertEqual(rc, 2)
             self.assertIn("sampan token set", text)
             rd.assert_not_called()
             st.assert_not_called()
 
     def test_a_person_gets_through(self):
-        rc, _text, rd, st = self.cli(["token", "set", "--user", "x-bot"], terminal_lookup)
+        rc, _text, rd, st = self.cli(["token", "set", "--host", "git.example.com", "--user", "x-bot"], terminal_lookup)
         self.assertEqual(rc, 0)
-        self.assertEqual(st.call_args.kwargs["user"], "x-bot")
+        self.assertEqual((st.call_args.kwargs["user"], st.call_args.kwargs["host"]), ("x-bot", "git.example.com"))
         self.assertEqual(st.call_args.args[2], TOKEN)
 
     def test_set_repo_is_refused_for_an_agent_even_without_a_config(self):

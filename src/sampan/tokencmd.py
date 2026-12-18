@@ -129,8 +129,10 @@ def _restore(run, key, values):
     return ok
 
 
-def set_token(run, out, token, *, user=DEFAULT_USER, env=None, home=None):
-    """Store the credential for the configured source and point git at it. Returns the exit code; every refusal is a message in out."""
+def set_token(run, out, token, *, host, user=DEFAULT_USER, env=None, home=None):
+    """Store the credential for the configured source and point git at it. Returns the exit code; every refusal is a message in out.
+    host: the host the person says the token is for. The source comes from a file or an environment variable that something
+    else could have changed; a token is only given to the host the person named."""
     env = os.environ if env is None else env
     source = path = None
     try:
@@ -143,6 +145,9 @@ def set_token(run, out, token, *, user=DEFAULT_USER, env=None, home=None):
             raise TokenError(f"❌ {e}") from None
         if source == update.DEFAULT_REPO:
             raise TokenError(NOT_PRIVATE_SOURCE)
+        if (urlsplit(source).netloc or "").lower() != (host or "").strip().lower():
+            raise TokenError(f"❌ 更新來源的主機是 {urlsplit(source).netloc}，跟你指定的 --host 不一樣；沒有設定任何東西。"
+                             "來源不是你設的就先查是誰改的（sampan doctor 會說明來源出處）")
         home = Path(home) if home else Path.home()
         _owned(home, "HOME", must_exist=True)
         path = credential_path(env, source)

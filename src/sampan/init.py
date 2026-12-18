@@ -400,8 +400,13 @@ def cmd_init(cfg_path, state_dir, run, out, ask, *, home, sampan_path, env=None,
         except update.RepoError as e:
             out(f"❌ 環境變數 SAMPAN_REPO 不能用：{e}")
             return 2
+        # The source decides what gets installed on every update: only a person who sees it in the preview and answers the
+        # question below sets it here. --yes (a script, an agent) never writes it; sampan update --set-repo is a person's command.
+        keep = source != update.DEFAULT_REPO and not yes
+        if source != update.DEFAULT_REPO and yes:
+            out("ⓘ --yes 不寫入更新來源（[update] repo）；要設定請在終端機執行 sampan update --set-repo <網址>")
         text = render_config(detected, codex_enabled=codex_enabled, codex_home=codex_home, home=home,
-                             update_repo=source if source != update.DEFAULT_REPO else None)
+                             update_repo=source if keep else None)
         out(f"▶ 將寫入 {cfg_path}：")
         out(text)
         if not no_launchd and platform == "darwin":
