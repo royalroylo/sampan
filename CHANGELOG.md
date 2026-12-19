@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-19
+
 ### Added
 - **The update source is a setting** (a private source for a company): `SAMPAN_REPO` (environment) → `[update] repo` in `config.toml` → the public GitHub repo. Only `https://host/path`; a URL with `user:token@`, `?`, `#` or spaces is refused (a token in a URL would reach `ps`, uv's install record and the screen). `sampan update --set-repo <url>` writes it (a person's command), and the first `sampan init` can write it from `SAMPAN_REPO` (shown in the preview and asked; `--yes` never does). `install.sh` takes `SAMPAN_REPO` too; when a private source cannot be reached it stops with the steps to set the token by hand instead of quietly installing the version it was made for, and it says how to save the source.
 - **`sampan token set --host <host> [--user name]`** (a person's command, checked before the config is read): the token comes from stdin, is kept in a private per-host file, and git is told to ask only that file for that host: an empty `credential.<host>.helper` (clears osxkeychain, Git Credential Manager) and a shell helper that answers only `get`, so the `erase` git sends on a 401 cannot delete the token. Every step is undone when one fails; a HOME that is not the user's, the default source and a `--host` that is not the source's host are refused. No network.
