@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.loopback import needs_loopback
+
 DRILL = Path(__file__).resolve().parent.parent / "scripts" / "hub-drill"
 SRC = Path(__file__).resolve().parent.parent / "src"
 
@@ -53,6 +55,7 @@ class DrillTest(unittest.TestCase):
     def test_the_person_drill_passes_and_leaves_nothing_behind(self):
         self.check("person.sh", ["alice 看不到 bob", "bob 不受影響", "不同意：exit 3", "核准後機器是 active", "connect consent 之後稽核沒有 consent-mismatch", "同一個帳號再登入不用再輸入同意", "整段下來（含登出再登入）稽核沒有 consent-mismatch"])
 
+    @needs_loopback
     def test_both_drills_also_pass_with_the_hub_on_a_unix_socket(self):
         for name in ("revoke.sh", "rotate.sh"):
             done, home, tmpdir = run_drill(self, name, extra=("--unix",))
@@ -78,6 +81,7 @@ class DrillTest(unittest.TestCase):
 
 
 class StubIdpTest(unittest.TestCase):
+    @needs_loopback
     def test_the_stub_hands_out_a_token_only_for_a_right_secret(self):
         import json
         import subprocess as sp

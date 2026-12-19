@@ -23,6 +23,7 @@ from sampan.hubhttp import (
 )
 from sampan.remote_store import RemoteStore
 from tests.hub_helpers import KEYS, Clock, StubIdp, hello_payload, new_hub, principal
+from tests.loopback import needs_loopback
 
 UA = hp.user_agent("0.26.0")
 
@@ -59,25 +60,30 @@ class HttpCase(unittest.TestCase):
 
 
 class EndpointTest(HttpCase):
+    @needs_loopback
     def test_health_needs_no_login_and_says_nothing_else(self):
         status, body = self.raw("/health")
         self.assertEqual((status, json.loads(body)), (200, {"ok": True, "proto": 1}))
 
+    @needs_loopback
     def test_no_token_or_a_bad_one_is_401(self):
         for headers in ({}, {"Authorization": "Bearer nope"}, {"Authorization": "Basic abc"}):
             status, body = self.raw("/v1/peers", headers={"User-Agent": UA, **headers})
             self.assertEqual((status, json.loads(body)["error"]), (401, "unauthorized"), headers)
 
+    @needs_loopback
     def test_the_wrong_user_agent_is_refused(self):
         status, body = self.raw("/v1/peers", headers={"User-Agent": "Python-urllib/3.12", "Authorization": "Bearer stub.client-laptop.x"})
         self.assertEqual(status, 401)  # a stranger is not told what the hub wants from a user agent
         self.assertEqual(json.loads(body), {"error": "unauthorized", "message": hp.ERRORS["unauthorized"][1]})
 
+    @needs_loopback
     def test_unknown_paths_and_methods(self):
         h = {"User-Agent": UA, "Authorization": "Bearer stub.client-laptop.x"}
         self.assertEqual(self.raw("/v1/nothing", headers=h)[0], 404)
         self.assertEqual(self.raw("/v1/send", headers=h)[0], 405)  # a GET to a POST endpoint
 
+    @needs_loopback
     def test_bad_bodies(self):
         h = {"User-Agent": UA, "Authorization": "Bearer stub.client-laptop.x"}
         self.assertEqual(self.raw("/v1/hello", method="POST", body=b"{not json", headers=h)[0], 400)
@@ -85,6 +91,7 @@ class EndpointTest(HttpCase):
         status, body = self.raw("/v1/hello", method="POST", body=b"[]", headers=h)
         self.assertEqual((status, json.loads(body)["error"]), (400, "bad-request"))
 
+    @needs_loopback
     def test_an_internal_error_says_only_that_it_happened(self):
         self.hub.fetch = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SECRET-DETAIL /Users/x/hub.db"))
         self.approve_both()
@@ -92,6 +99,7 @@ class EndpointTest(HttpCase):
         self.assertEqual((status, json.loads(body)), (500, {"error": "internal"}))
         self.assertFalse(any("SECRET" in line for line in self.logs))
 
+    @needs_loopback
     def test_the_log_has_no_tokens_bodies_or_headers(self):
         t = self.transport("laptop")
         t.hello(hello_payload("laptop"))
@@ -128,12 +136,14 @@ class HardeningTest(unittest.TestCase):
         s.close()
         return out
 
+    @needs_loopback
     def test_a_negative_content_length_is_refused_at_once(self):
         srv = self.server()
         out = self.raw(srv, b"POST /v1/hello HTTP/1.0\r\nUser-Agent: " + UA.encode() + b"\r\nAuthorization: Bearer stub.c.s\r\n"
                        b"Content-Length: -1\r\n\r\n")
         self.assertTrue(out.startswith(b"HTTP/1.0 400"), out[:40])
 
+    @needs_loopback
     def test_a_client_that_never_finishes_its_request_is_cut_off(self):
         srv = self.server(request_timeout=0.4)
         started = time.monotonic()
@@ -141,6 +151,7 @@ class HardeningTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 3)
         self.assertEqual(out, b"")  # closed without an answer
 
+    @needs_loopback
     def test_a_client_that_drips_a_byte_at_a_time_is_cut_off_by_the_total_deadline(self):
         # each read is quick (a byte every 0.15 s, under the per-read timeout), but the request as a whole is not
         srv = self.server(request_timeout=0.6)
@@ -161,6 +172,7 @@ class HardeningTest(unittest.TestCase):
         self.assertTrue(closed or elapsed < 4, "the connection was never cut")
         self.assertLess(elapsed, 3.5)
 
+    @needs_loopback
     def test_the_slot_of_a_slow_client_comes_back(self):
         srv = self.server(max_connections=1, request_timeout=0.4)
         slow = socket.create_connection(srv.server_address[:2])
@@ -170,6 +182,7 @@ class HardeningTest(unittest.TestCase):
         slow.close()
         self.assertTrue(self.raw(srv, b"GET /health HTTP/1.0\r\n\r\n").startswith(b"HTTP/1.0 200"))
 
+    @needs_loopback
     def test_a_body_that_never_arrives_is_cut_off(self):
         srv = self.server(request_timeout=0.4)
         started = time.monotonic()
@@ -177,6 +190,7 @@ class HardeningTest(unittest.TestCase):
                  b"Content-Length: 100\r\n\r\n{", wait=5)
         self.assertLess(time.monotonic() - started, 3)
 
+    @needs_loopback
     def test_connections_past_the_limit_get_503_and_the_server_keeps_serving(self):
         srv = self.server(max_connections=2, request_timeout=5)
         idle = [socket.create_connection(srv.server_address[:2]) for _ in range(2)]  # two connections that say nothing
@@ -190,6 +204,7 @@ class HardeningTest(unittest.TestCase):
         time.sleep(0.3)
         self.assertTrue(self.raw(srv, b"GET /health HTTP/1.0\r\n\r\n").startswith(b"HTTP/1.0 200"))
 
+    @needs_loopback
     def test_a_slow_client_does_not_hold_a_long_poll_hostage(self):
         # the read timeout covers the request only: a poll that waits for mail is not cut by it
         srv = self.server(request_timeout=0.3)
@@ -200,6 +215,7 @@ class HardeningTest(unittest.TestCase):
         out = self.raw(srv, req, wait=5)
         self.assertTrue(out.startswith(b"HTTP/1.0 204"), out[:40])
 
+    @needs_loopback
     def test_dev_mode_refuses_anything_that_came_through_a_proxy(self):
         srv = self.server(reject_proxied=True)
         for header in ("CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP", "Forwarded", "CF-Ray"):
@@ -210,6 +226,7 @@ class HardeningTest(unittest.TestCase):
         direct = self.raw(srv, "GET /health HTTP/1.0\r\nCF-Connecting-IP: 1.1.1.1\r\n\r\n".encode())
         self.assertTrue(direct.startswith(b"HTTP/1.0 200"))  # /health says nothing, whoever asks
 
+    @needs_loopback
     def test_without_dev_mode_proxy_headers_are_normal(self):
         srv = self.server(reject_proxied=False)
         req = (f"GET /v1/peers HTTP/1.0\r\nUser-Agent: {UA}\r\nAuthorization: Bearer stub.client-laptop.s\r\nCF-Connecting-IP: 1.2.3.4\r\n\r\n").encode()
@@ -217,6 +234,7 @@ class HardeningTest(unittest.TestCase):
 
 
 class TransportTest(HttpCase):
+    @needs_loopback
     def test_a_message_goes_through_over_http(self):
         self.approve_both()
         a, b = self.transport("laptop"), self.transport("desktop")
@@ -232,10 +250,12 @@ class TransportTest(HttpCase):
         self.assertEqual(a.cancel(env["id"])["state"], "taken")
         self.assertEqual([p["name"] for p in a.peers()], ["desktop"])
 
+    @needs_loopback
     def test_poll_waits_then_answers_nothing(self):
         self.approve_both()
         self.assertEqual(self.transport("desktop").poll(5), [])  # the server caps the wait at 0.3 s
 
+    @needs_loopback
     def test_a_long_poll_is_woken_by_a_send(self):
         self.approve_both()
         got = []
@@ -250,6 +270,7 @@ class TransportTest(HttpCase):
         t.join(5)
         self.assertEqual([e["body"] for e in got], ["wake up"])
 
+    @needs_loopback
     def test_errors_from_the_hub_become_proto_errors(self):
         t = self.transport("laptop")
         with self.assertRaises(hp.ProtoError) as e:
@@ -260,12 +281,14 @@ class TransportTest(HttpCase):
             t.peers()
         self.assertEqual(e.exception.code, "pending-approval")
 
+    @needs_loopback
     def test_a_bad_token_is_unauthorized_not_a_transport_error(self):
         t = HttpTransport(self.server.url, lambda: "garbage", ua=UA)
         with self.assertRaises(hp.ProtoError) as e:
             t.hello(hello_payload("laptop"))
         self.assertEqual(e.exception.code, "unauthorized")
 
+    @needs_loopback
     def test_every_request_has_the_custom_user_agent_including_the_token_endpoint(self):
         self.approve_both()
         self.transport("laptop").poll(0)
@@ -273,6 +296,7 @@ class TransportTest(HttpCase):
         self.assertTrue(all(r["ua"] == UA for r in self.idp.requests))
         self.assertTrue(all("Python-urllib" not in r["ua"] for r in self.idp.requests))
 
+    @needs_loopback
     def test_the_access_service_token_headers_go_to_the_hub_and_never_to_the_token_endpoint(self):
         creds = {"hub_url": self.server.url, "token_url": self.idp.url, "client_id": "client-laptop", "client_secret": "s1",
                  "access_client_id": "abc.access", "access_client_secret": "shh"}
@@ -300,6 +324,7 @@ class TransportTest(HttpCase):
         self.assertEqual(access_headers({"client_id": "x"}), {})
         self.assertEqual(access_headers({"access_client_id": "only-half"}), {})
 
+    @needs_loopback
     def test_the_token_is_reused_until_shortly_before_it_runs_out(self):
         self.idp.expires_in = 900
         t = self.transport("laptop")
@@ -346,6 +371,7 @@ class TransportTest(HttpCase):
         with self.assertRaises(ValueError):
             TokenSource("http://idp.example.com/token", "c", "s", clock=self.clock, ua=UA)
 
+    @needs_loopback
     def test_request_json_does_not_follow_redirects(self):
         self.idp.mode = "redirect"
         with self.assertRaises(TransportError) as e:
@@ -389,6 +415,7 @@ class EndToEndOverHttpTest(HttpCase):
                          keys=KEYS, clock=self.clock)
         return conn, store, delivered, receipts, replies
 
+    @needs_loopback
     def test_send_receive_receipt_and_reply(self):
         a, astore, _, areceipts, areplies = self.node("laptop")
         b, bstore, bdelivered, _, _ = self.node("desktop")
@@ -409,6 +436,7 @@ class EndToEndOverHttpTest(HttpCase):
         self.assertEqual([(r["phase"]) for r in areceipts], ["taken"])
         self.assertEqual([(r["body"], r["status"]) for r in areplies], [("done", "done")])
 
+    @needs_loopback
     def test_revoke_and_expiry_over_http(self):
         a, astore, _, areceipts, _ = self.node("laptop")
         b, _, bdelivered, _, _ = self.node("desktop")
@@ -429,6 +457,7 @@ class EndToEndOverHttpTest(HttpCase):
         self.assertEqual(b.state, "revoked")
         self.assertEqual(bdelivered, [])
 
+    @needs_loopback
     def test_the_hub_going_away_and_coming_back_loses_nothing(self):
         a, astore, _, _, _ = self.node("laptop")
         b, _, bdelivered, _, _ = self.node("desktop")

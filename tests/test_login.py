@@ -18,6 +18,7 @@ from sampan.hub.server import HubServer
 from tests.fakes import FakeRunner
 from tests.helpers import make_env
 from tests.hub_idp import CLIENT, FakeIdp
+from tests.loopback import needs_loopback
 
 
 class Ui(login.Ui):
@@ -112,6 +113,7 @@ class ConfigureTest(Case):
             self.assertEqual(self.configure(**kw)[0], 2, kw)
         self.assertFalse((self.dir / "idp.toml").exists())
 
+    @needs_loopback
     def test_once_logged_in_nothing_changes_without_logging_out(self):
         self.assertEqual(self.log_in()[0], 0)
         before = self.files()
@@ -142,6 +144,7 @@ class ConfigureTest(Case):
 
 
 class DeviceFlowTest(Case):
+    @needs_loopback
     def test_success_with_pending_and_slow_down(self):
         self.idp.script = ["pending", "slow_down", "500", "pending"]
         rc, ui = self.log_in()
@@ -164,6 +167,7 @@ class DeviceFlowTest(Case):
         for secret in (data["refresh_token"], "stub.", login.bound(self.cfg, data["hub_url"])):
             self.assertNotIn(secret, ui.text)
 
+    @needs_loopback
     def test_denied_and_expired_leave_nothing(self):
         for step in ("access_denied", "expired_token"):
             self.idp.script = [step]
@@ -174,6 +178,7 @@ class DeviceFlowTest(Case):
         self.assertEqual(self.log_in()[0], 2)  # the time the code lives
         self.assertFalse((self.dir / "login.toml").exists())
 
+    @needs_loopback
     def test_ctrl_c_leaves_nothing(self):
         self.configure()
         ui = Ui()
@@ -184,6 +189,7 @@ class DeviceFlowTest(Case):
         self.assertEqual(login.log_in(self.cfg, ui), 130)
         self.assertEqual(sorted(n for n in self.files() if n.startswith("login.toml")), [])
 
+    @needs_loopback
     def test_the_metadata_has_to_agree(self):
         self.configure()
         for override in ({"issuer": "https://other.example.com"}, {"token_endpoint": "http://idp.example.com/token"},
@@ -194,6 +200,7 @@ class DeviceFlowTest(Case):
         self.assertIn("device flow", ui.text)
         self.assertFalse((self.dir / "login.toml").exists())
 
+    @needs_loopback
     def test_the_browser_opens_only_where_there_is_one(self):
         for env, platform, opens in (({}, "darwin", True), ({}, "linux", False), ({"DISPLAY": ":0"}, "linux", True),
                                      ({"SSH_TTY": "/dev/x"}, "darwin", False), ({"SSH_CONNECTION": "a", "DISPLAY": ":0"}, "linux", False)):
@@ -205,6 +212,7 @@ class DeviceFlowTest(Case):
         self.assertIn("ABCD-EFGH", ui.text)
         self.assertNotIn("不要輸入", ui.text)
 
+    @needs_loopback
     def test_a_browser_that_will_not_open_prints_the_whole_screen(self):
         rc, ui = self.log_in(Ui(["同意"], platform="darwin", opener_ok=False))
         self.assertEqual(rc, 0)
@@ -216,6 +224,7 @@ class DeviceFlowTest(Case):
 
 
 class NoticeTest(Case):
+    @needs_loopback
     def test_only_the_exact_words_agree(self):
         for answer in ("yes", "同意 ", "i agree", ""):
             rc, ui = self.log_in(Ui([answer]))
@@ -227,6 +236,7 @@ class NoticeTest(Case):
         self.assertEqual(len(self.hub.people()), 1)
         self.assertEqual(self.read("login.toml")["notice"], self.hub.current_notice()["notice_id"])
 
+    @needs_loopback
     def test_needs_a_terminal(self):
         self.configure()
         ui = Ui(tty=False)
@@ -239,6 +249,7 @@ class NoticeTest(Case):
             self.assertIsNone(login.checked_notice(bad))
         self.assertEqual(login.checked_notice("第一行\n　x".replace("　", "")), "第一行\nx")
 
+    @needs_loopback
     def test_a_new_version_halts_the_daemon_until_consent(self):
         self.log_in()
         self.approve()
@@ -264,6 +275,7 @@ class NoticeTest(Case):
         self.assertIsNotNone(fresh())
         store.close()
 
+    @needs_loopback
     def test_a_new_label_for_the_same_words_still_wakes_the_daemon(self):
         self.log_in()
         self.approve()
@@ -309,6 +321,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
     def source(self):
         return login.RefreshTokenSource(self.cfg, clock=lambda: datetime.now(timezone.utc), version="0.32.0")
 
+    @needs_loopback
     def test_the_states_of_a_person_machine(self):
         conn, store = self.daemon()
         conn.tick()
@@ -320,6 +333,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertEqual(store.get("owner"), self.hub.people()[0]["owner"])
         store.close()
 
+    @needs_loopback
     def test_a_rotated_refresh_token_is_stored_and_does_not_restart_the_daemon(self):
         conn, store = self.daemon()
         first = self.read("login.toml")["refresh_token"]
@@ -329,6 +343,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertIsNone(self.watcher_result())
         store.close()
 
+    @needs_loopback
     def test_a_login_made_meanwhile_is_never_overwritten(self):
         source = self.source()
         old = self.read("login.toml")
@@ -348,6 +363,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertTrue(source())  # the next pass uses the new one
         self.assertEqual(self.read("login.toml")["login_id"], "newer")
 
+    @needs_loopback
     def test_invalid_grant_means_log_in_again_and_a_server_error_does_not(self):
         conn, store = self.daemon()
         self.idp.refresh_mode = "500"
@@ -362,6 +378,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertEqual(len(self.idp.requests), asked)
         store.close()
 
+    @needs_loopback
     def test_files_that_disagree_send_nothing(self):
         conn, store = self.daemon()
         text = (self.dir / "login.toml").read_text().replace(self.server.url, "https://hub.example.com")
@@ -373,6 +390,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertIn("不一致", login.problem(self.cfg))
         store.close()
 
+    @needs_loopback
     def test_two_kinds_of_credentials_are_refused(self):
         write_key_once(self.cfg)
         (self.dir / "credentials.toml").write_text('hub_url="https://h"\ntoken_url="https://t"\nclient_id="a"\nclient_secret="b"\n')
@@ -388,6 +406,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
     def checks(self):
         return hubcheck.client_checks(self.cfg, FakeRunner(), now=datetime.now(timezone.utc), platform="linux", sampan_path="/x/sampan")
 
+    @needs_loopback
     def test_doctor_speaks_of_expiry_and_never_of_secrets(self):
         data = self.read("login.toml")
         soon = hp.iso(datetime.now(timezone.utc) + timedelta(hours=5))
@@ -401,6 +420,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         for secret in (data["refresh_token"], key):
             self.assertNotIn(secret, text)
 
+    @needs_loopback
     def test_logout_revokes_and_keeps_the_machine_secret(self):
         token = self.read("login.toml")["refresh_token"]
         secret = (self.dir / "machine.secret").read_bytes()
@@ -411,6 +431,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertEqual((self.dir / "machine.secret").read_bytes(), secret)
         self.assertEqual(self.code(), self.hub.expected_code("#" + str(self.hub.machines()[0]["ref"])))  # shown again
 
+    @needs_loopback
     def test_a_lost_secret_says_what_to_do(self):
         self.approve()
         login.logout(self.cfg, Ui())
@@ -443,6 +464,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         t.join(5)
         w.join(5)
 
+    @needs_loopback
     def test_consent_never_puts_back_a_token_the_daemon_rotated(self):
         ui = Ui(["同意"])
         link = mock.Mock()
@@ -452,15 +474,18 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertEqual(self.read("login.toml")["refresh_token"], "rotated-meanwhile")
         self.assertTrue(self.read("login.toml")["notice"])
 
+    @needs_loopback
     def test_logout_revokes_the_token_that_is_in_the_file_now(self):
         self._hold_and_rotate(lambda: login.logout(self.cfg, Ui()))
         self.assertEqual(self.idp.revoked[-1:], ["rotated-meanwhile"])
 
+    @needs_loopback
     def test_a_first_sign_in_leaves_no_consent_mismatch_in_the_audit(self):
         actions = [a["action"] for a in self.hub.audit_log(limit=1000)]
         self.assertNotIn("consent-mismatch", actions)
         self.assertIn("consent-accepted", actions)
 
+    @needs_loopback
     def test_the_daemon_of_a_stopped_machine_is_told_what_to_run(self):
         self.approve()
         conn, store = self.daemon()
@@ -473,6 +498,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertEqual(login.consent(self.cfg, Ui(["同意"])), 0)
         store.close()
 
+    @needs_loopback
     def test_a_pass_that_raises_does_not_end_the_daemon(self):
         conn, store = self.daemon()
         os.chmod(self.dir / "machine.secret", 0o644)
@@ -480,6 +506,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertIn("error", out)
         store.close()
 
+    @needs_loopback
     def test_a_crash_while_writing_login_toml_leaves_the_old_file_whole(self):
         before = (self.dir / "login.toml").read_bytes()
         with mock.patch("os.replace", side_effect=OSError("disk")), self.assertRaises(OSError):
@@ -493,6 +520,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertEqual(login._seconds("300"), 300)
         self.assertEqual(login._seconds(60), 60)
 
+    @needs_loopback
     def test_a_rotation_with_a_strange_lifetime_still_stores_the_new_token(self):
         self.idp.refresh_extra = {"expires_in": "soon", "refresh_expires_in": "never"}
         old = self.read("login.toml")["refresh_token"]
@@ -504,6 +532,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         path.write_text(f"{label} words\n")
         self.hub.set_notice(str(path), label)
 
+    @needs_loopback
     def test_ctrl_c_at_the_consent_prompt_records_nothing(self):
         self.log_in()
         self.new_version()  # a notice that has to be read: only then is there a prompt
@@ -514,12 +543,14 @@ class DaemonTest(NoticeTest.__bases__[0]):
         after = self.read("login.toml")
         self.assertEqual((after.get("notice"), after.get("consented_at")), (before.get("notice"), before.get("consented_at")))
 
+    @needs_loopback
     def test_doctor_for_a_machine_that_is_configured_but_not_logged_in(self):
         os.unlink(self.dir / "login.toml")
         titles = [(c[1], c[2]) for c in self.checks()]
         self.assertTrue(any("還沒登入" in t and "connect login" in h for t, h in titles), titles)
         self.assertFalse(any("沒有 credentials" in t for t, _ in titles), titles)
 
+    @needs_loopback
     def test_the_daemon_log_holds_no_secret(self):
         conn, store = self.daemon()
         conn.tick()
@@ -530,6 +561,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
             self.assertNotIn(secret, text)
         store.close()
 
+    @needs_loopback
     def test_a_notice_that_is_not_ready_is_said_in_words(self):
         import http.server
 
@@ -555,6 +587,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
 
     # ---- the second review
 
+    @needs_loopback
     def test_the_wait_and_the_poll_interval_have_a_ceiling(self):
         self.configure()
         self.idp.device_override = {"expires_in": 10**9, "interval": 10**6}
@@ -565,6 +598,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         self.assertLessEqual(sum(ui.slept), login.MAX_LIFE + login.MAX_INTERVAL)
         self.assertIn("過期", ui.text)
 
+    @needs_loopback
     def test_the_domain_line_is_the_origin_and_an_at_sign_is_refused(self):
         rc, ui = self.log_in(Ui(["同意"], opener_ok=False))
         self.assertIn(f"登入網域：{hp.origin(self.idp.url + '/activate')}", ui.text)
@@ -589,6 +623,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         with mock.patch("os.link", side_effect=OSError(errno.EIO, "disk")), self.assertRaises(login.LoginError):
             login.secret(self.cfg, create=True)
 
+    @needs_loopback
     def test_a_mismatch_is_told_by_its_type_not_its_words(self):
         text = (self.dir / "login.toml").read_text().replace(self.server.url, "https://hub.example.com")
         (self.dir / "login.toml").write_text(text)
@@ -599,6 +634,7 @@ class DaemonTest(NoticeTest.__bases__[0]):
         store.close()
         self.assertIsNotNone(conn, why)
 
+    @needs_loopback
     def test_declining_the_notice_says_the_sign_in_stays_and_what_to_do(self):
         login.logout(self.cfg, Ui())
         self.new_version()  # what the logout kept is of the old version: the notice has to be read again

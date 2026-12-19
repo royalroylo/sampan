@@ -8,6 +8,7 @@ from unittest import mock
 
 from sampan import hubproto as hp
 from sampan import login
+from tests.loopback import needs_loopback
 from tests.test_login import Case, Ui  # noqa: F401
 
 
@@ -27,6 +28,7 @@ class Base(Case):
 
 
 class DeclineTest(Base):
+    @needs_loopback
     def test_declining_keeps_the_sign_in_and_the_way_out_is_consent_which_leaves_no_mismatch(self):
         rc, ui = self.log_in(Ui(["no"]))
         self.assertEqual(rc, 3)
@@ -39,6 +41,7 @@ class DeclineTest(Base):
         self.assertEqual(len(self.hub.machines()), 1)
         self.assertIsNone(self.read("login.toml").get("consent_pending"))  # the flag is gone once agreed
 
+    @needs_loopback
     def test_no_terminal_is_declining_too_and_consent_says_3_when_it_has_to_ask(self):
         rc, _ui = self.log_in(Ui(tty=False))
         self.assertEqual(rc, 3)
@@ -47,6 +50,7 @@ class DeclineTest(Base):
         self.assertEqual(ui.asked, [])
         self.assertEqual(login.consent(self.cfg, Ui(["no"])), 3)
 
+    @needs_loopback
     def test_other_errors_after_the_sign_in_stay_2(self):
         self.configure()
         with mock.patch("sampan.login._hello", side_effect=hp.ProtoError("unauthorized")):
@@ -68,6 +72,7 @@ class DeclineTest(Base):
 
 
 class PendingFlagTest(Base):
+    @needs_loopback
     def test_the_flag_goes_as_soon_as_a_hello_succeeds_even_when_the_agreement_was_given_elsewhere(self):
         self.assertEqual(self.log_in(Ui(["no"]))[0], 3)
         self.assertEqual(self.read("login.toml").get("consent_pending"), "1")
@@ -92,6 +97,7 @@ def login_now():
 
 
 class KeptTest(Base):
+    @needs_loopback
     def test_the_same_account_signing_in_again_agrees_to_nothing_and_leaves_no_mismatch(self):
         self.assertEqual(self.log_in()[0], 0)
         notice = self.read("login.toml")["notice"]
@@ -106,6 +112,7 @@ class KeptTest(Base):
         self.assertEqual(mismatches(self.hub), [])
         self.assertEqual(len([a for a in self.hub.audit_log(limit=1000) if a["action"] == "consent-accepted"]), 1)
 
+    @needs_loopback
     def test_another_account_never_gets_the_kept_notice(self):
         self.assertEqual(self.log_in()[0], 0)
         login.logout(self.cfg, Ui())
@@ -115,6 +122,7 @@ class KeptTest(Base):
         self.assertEqual(self.read("login.toml")["account_label"], "bob")
         self.assertIsNone(self.kept())
 
+    @needs_loopback
     def test_signing_in_as_another_account_without_a_logout_does_not_carry_the_notice_either(self):
         self.assertEqual(self.log_in()[0], 0)
         self.idp.sub = "sub-bob"
@@ -126,6 +134,7 @@ class KeptTest(Base):
         self.assertNotIn("notice", now)  # alice's agreement stays alice's
         self.assertNotIn("consented_at", now)
 
+    @needs_loopback
     def test_the_same_account_without_a_logout_keeps_its_notice(self):
         self.assertEqual(self.log_in()[0], 0)
         notice = self.read("login.toml")["notice"]
@@ -134,6 +143,7 @@ class KeptTest(Base):
         self.assertEqual(self.read("login.toml")["notice"], notice)
         self.assertEqual(mismatches(self.hub), [])
 
+    @needs_loopback
     def test_a_kept_notice_of_another_hub_is_dropped_and_not_used(self):
         self.assertEqual(self.log_in()[0], 0)
         login.logout(self.cfg, Ui())
@@ -144,6 +154,7 @@ class KeptTest(Base):
         self.assertTrue(ui.asked)
         self.assertIsNone(self.kept())
 
+    @needs_loopback
     def test_a_new_version_after_a_logout_is_asked_not_carried(self):
         self.assertEqual(self.log_in()[0], 0)
         login.logout(self.cfg, Ui())
@@ -181,6 +192,7 @@ class AskTheHubFirstTest(Base):
             return real(link, cfg, ui, consent=consent)
         return out, mock.patch("sampan.login._hello", spy)
 
+    @needs_loopback
     def test_consent_on_a_machine_that_agreed_says_so_and_sends_no_agreement(self):
         self.assertEqual(self.log_in()[0], 0)
         out, patch = self.sent()
@@ -191,6 +203,7 @@ class AskTheHubFirstTest(Base):
         self.assertIn("已經同意過", ui.text)
         self.assertEqual((ui.asked, mismatches(self.hub)), ([], []))
 
+    @needs_loopback
     def test_a_machine_the_hub_knows_with_no_notice_kept_is_told_it_is_recorded_and_sends_nothing(self):
         self.assertEqual(self.log_in()[0], 0)
         self.approve()
@@ -211,6 +224,7 @@ class AskTheHubFirstTest(Base):
         self.assertEqual(login.consent(self.cfg, ui), 0)
         self.assertEqual(mismatches(self.hub), [])
 
+    @needs_loopback
     def test_the_one_case_left_a_machine_waiting_for_approval_with_no_notice_kept_still_asks_for_it(self):
         self.assertEqual(self.log_in()[0], 0)  # registered, not approved
         login.logout(self.cfg, Ui())
@@ -226,6 +240,7 @@ class AskTheHubFirstTest(Base):
         self.assertTrue(self.read("login.toml")["notice"])
         self.assertIn("機器驗證碼", ui.text)
 
+    @needs_loopback
     def test_a_new_machine_is_asked_to_read_it_and_the_first_hello_carries_no_agreement(self):
         out, patch = self.sent()
         with patch:
@@ -236,6 +251,7 @@ class AskTheHubFirstTest(Base):
 
 
 class WordsTest(Base):
+    @needs_loopback
     def test_logout_warns_that_the_persons_other_machines_may_need_to_sign_in_again(self):
         self.log_in()
         ui = Ui()
@@ -245,6 +261,7 @@ class WordsTest(Base):
         login.logout(self.cfg, ui)  # nothing to log out of: no warning for nothing
         self.assertNotIn("其他機器", ui.text)
 
+    @needs_loopback
     def test_the_browser_line_names_no_open_for_machines_without_one(self):
         rc, ui = self.log_in(Ui(["同意"], platform="darwin"))
         self.assertEqual(rc, 0)

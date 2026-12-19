@@ -10,13 +10,26 @@ permissions:
 
 jobs:
   test:
-    name: test (${{ matrix.os }}, py${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
+    name: test (${{ matrix.name }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.runs-on }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
-        python: ["3.11", "3.12", "3.13"]
+        include:
+          # the self-hosted Mac (user sampanci) cannot connect to 127.0.0.1 / ::1: tests that need it skip there
+          - name: macos
+            runs-on: [self-hosted, macOS, sampan-ci]
+            python: "3.12"
+            no-loopback: "1"
+          - name: ubuntu-latest
+            runs-on: ubuntu-latest
+            python: "3.11"
+          - name: ubuntu-latest
+            runs-on: ubuntu-latest
+            python: "3.12"
+          - name: ubuntu-latest
+            runs-on: ubuntu-latest
+            python: "3.13"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -25,6 +38,8 @@ jobs:
       # No tmux install needed: the test suite never starts a real tmux
       # (tests/guard.py blocks it); live behaviour is covered by scripts/linux-smoke.
       - name: Unit tests
+        env:
+          SAMPAN_CI_NO_LOOPBACK: ${{ matrix.no-loopback }}
         run: uv run python -m unittest discover -s tests -t .
 
   hub:

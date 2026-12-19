@@ -15,6 +15,7 @@ from sampan.hub.auth import StubVerifier
 from sampan.hub.server import HubServer
 from tests.hub_helpers import Clock, hello_payload, principal
 from tests.hub_person import PUBLIC, Device, enroll, machine_row, person_hub, person_row
+from tests.loopback import needs_loopback
 from tests.test_hub032_migrate import v1_database
 
 UA = hp.user_agent("0.32.0")
@@ -46,6 +47,7 @@ class HttpCase(unittest.TestCase):
 
 
 class HeadersTest(HttpCase):
+    @needs_loopback
     def test_a_person_registers_over_http_and_no_code_comes_back(self):
         server, d = self.serve(), Device("alice")
         status, body = self.call(server, "/v1/hello", d, body=d.payload(self.hub, consent=False))
@@ -57,6 +59,7 @@ class HeadersTest(HttpCase):
         self.assertNotIn(b'"code"', body)
         self.assertNotIn(d.code().encode(), body)
 
+    @needs_loopback
     def test_every_wrong_secret_answer_is_byte_identical(self):
         server = self.serve()
         d = enroll(self.hub, Device("alice"), "alice")
@@ -69,6 +72,7 @@ class HeadersTest(HttpCase):
         self.assertEqual(next(iter(answers))[0], 401)
         self.assertEqual(self.call(server, "/v1/peers", d), (200, b'{"peers": [], "channels": []}'))
 
+    @needs_loopback
     def test_an_owner_has_a_share_of_the_connections_and_a_stranger_takes_none_of_it(self):
         server = self.serve(max_per_owner=1, max_pending_conns=1)
         d = enroll(self.hub, Device("alice"), "alice")

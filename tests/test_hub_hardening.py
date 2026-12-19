@@ -18,6 +18,7 @@ from sampan.hub import server as hub_server
 from sampan.hub.auth import StubVerifier
 from sampan.hub.server import HubServer, UnixSocketError, prepare_socket
 from tests.hub_helpers import Clock, new_hub
+from tests.loopback import needs_loopback
 
 UA = hp.user_agent("0.31.0")
 GOOD = f"User-Agent: {UA}\r\nAuthorization: Bearer stub.client-laptop.s\r\n"
@@ -77,6 +78,7 @@ class StrangerTest(Case):
             out[name] = split(talk(srv.server_address[:2], f"GET {path} HTTP/1.0\r\n{headers}\r\n".encode()))
         return out
 
+    @needs_loopback
     def test_every_refusal_before_login_is_the_same_plain_401(self):
         # an OIDC-like verifier that refuses everything, as one with no keys or a wrong audience does
         def nobody(token):
@@ -90,6 +92,7 @@ class StrangerTest(Case):
             self.assertEqual(json.loads(body), {"error": "unauthorized", "message": hp.ERRORS["unauthorized"][1]}, name)
             self.assertEqual(headers["www-authenticate"], "Bearer")
 
+    @needs_loopback
     def test_the_server_header_names_no_product_and_no_version(self):
         srv = self.server()
         for raw in (talk(srv.server_address[:2], b"GET /health HTTP/1.0\r\n\r\n"),
@@ -99,12 +102,14 @@ class StrangerTest(Case):
             for word in ("sampan", "python", "basehttp", "0.3"):
                 self.assertNotIn(word, head)
 
+    @needs_loopback
     def test_the_reason_goes_to_the_log_not_to_the_stranger(self):
         srv = self.server(reject_proxied=True)
         out = talk(srv.server_address[:2], f"GET /v1/peers HTTP/1.0\r\n{GOOD}CF-Connecting-IP: 1.2.3.4\r\n\r\n".encode())
         self.assertNotIn(b"dev", out.split(b"\r\n\r\n")[1])
         self.assertTrue(any("401" in line and "proxy" in line for line in self.logs), self.logs)
 
+    @needs_loopback
     def test_an_unknown_path_is_a_401_to_a_stranger_and_a_404_to_a_signed_in_caller(self):
         srv = self.server()
         stranger = talk(srv.server_address[:2], f"GET /v1/secret-admin HTTP/1.0\r\nUser-Agent: {UA}\r\n\r\n".encode())
@@ -113,6 +118,7 @@ class StrangerTest(Case):
         known = talk(srv.server_address[:2], f"GET /v1/secret-admin HTTP/1.0\r\n{GOOD}\r\n".encode())
         self.assertTrue(known.startswith(b"HTTP/1.0 404"), known[:30])
 
+    @needs_loopback
     def test_after_login_a_known_path_with_another_method_is_a_json_405_and_the_rest_a_404(self):
         srv = self.server()
         self.hub.hello(hub_principal("laptop"), hello("laptop"))
@@ -131,6 +137,7 @@ class StrangerTest(Case):
             out = talk(srv.server_address[:2], f"{method} {path} HTTP/1.0\r\nUser-Agent: {UA}\r\nContent-Length: 0\r\n\r\n".encode())
             self.assertTrue(out.startswith(b"HTTP/1.0 401"), (method, path, out[:30]))
 
+    @needs_loopback
     def test_an_absolute_form_target_or_a_doubled_leading_slash_is_not_a_route(self):
         srv = self.server()
         self.hub.hello(hub_principal("laptop"), hello("laptop"))
@@ -140,6 +147,7 @@ class StrangerTest(Case):
             known = talk(srv.server_address[:2], f"GET {target} HTTP/1.0\r\n{GOOD}\r\n".encode())
             self.assertTrue(known.startswith(b"HTTP/1.0 404"), (target, known[:30]))
 
+    @needs_loopback
     def test_traversal_in_a_path_is_not_interpreted(self):
         srv = self.server()
         for path in ("/v1/../health", "/v1/%2e%2e/health", "/v1/./peers/../peers"):
@@ -150,6 +158,7 @@ class StrangerTest(Case):
 
 
 class UniformTest(Case):
+    @needs_loopback
     def test_every_method_and_every_malformed_request_gets_a_small_json_not_the_standard_pages(self):
         srv = self.server()
         for method in ("HEAD", "PUT", "DELETE", "PATCH", "OPTIONS", "GET", "POST"):
@@ -179,6 +188,7 @@ class UniformTest(Case):
             keys = set(json.loads(body))
             self.assertTrue({"error"} <= keys <= {"error", "message"}, keys)
 
+    @needs_loopback
     def test_a_target_urlsplit_cannot_parse_is_a_401_to_a_stranger(self):
         srv = self.server()
         out = talk(srv.server_address[:2], f"GET http://[x HTTP/1.1\r\nUser-Agent: {UA}\r\nHost: x\r\n\r\n".encode())
@@ -187,6 +197,7 @@ class UniformTest(Case):
         out = talk(srv.server_address[:2], f"GET http://[x HTTP/1.1\r\n{GOOD}Host: x\r\n\r\n".encode())
         self.assertIn(b" 404 ", out.split(b"\r\n")[0] + b" ")
 
+    @needs_loopback
     def test_a_failing_audit_write_does_not_turn_a_401_into_a_500(self):
         srv = self.server()
         with mock.patch.object(self.hub, "note_auth_failed", side_effect=OSError("disk full")):
@@ -195,6 +206,7 @@ class UniformTest(Case):
 
 
 class ClockTest(Case):
+    @needs_loopback
     def test_verifying_who_it_is_is_not_held_to_the_short_clock(self):
         def slow(token):  # a key set being fetched, say
             time.sleep(1.5)
@@ -213,6 +225,7 @@ class ClockTest(Case):
         handler._cut_off(2)
         handler.connection.shutdown.assert_called_once()
 
+    @needs_loopback
     def test_the_places_come_back_when_no_thread_can_be_started(self):
         srv = self.server(max_connections=2, max_unauth=2)
         with mock.patch("socketserver.ThreadingMixIn.process_request", side_effect=RuntimeError("can't start new thread")):
@@ -235,6 +248,7 @@ def hello(name):
 
 
 class LogTest(Case):
+    @needs_loopback
     def test_a_path_a_stranger_made_up_is_not_in_the_log(self):
         srv = self.server()
         talk(srv.server_address[:2], f"GET /wp-login.php?x=1 HTTP/1.0\r\nUser-Agent: {UA}\r\n\r\n".encode())
@@ -243,6 +257,7 @@ class LogTest(Case):
         self.assertTrue(any(line.startswith("POST /v1/hello 401") for line in self.logs), self.logs)  # a path this hub serves
         self.assertFalse(any("wp-login" in line for line in self.logs))
 
+    @needs_loopback
     def test_a_signed_in_callers_path_is_cut_to_100_characters_and_cannot_forge_a_line(self):
         srv = self.server()
         self.hub.hello(hub_principal("laptop"), hello("laptop"))
@@ -272,6 +287,7 @@ class LogTest(Case):
 
 
 class LimitTest(Case):
+    @needs_loopback
     def test_unknown_connections_cannot_take_the_places_signed_in_long_polls_need(self):
         self.hub.hello(hub_principal("laptop"), hello("laptop"))
         self.hub.approve("laptop")
@@ -294,6 +310,7 @@ class LimitTest(Case):
         self.assertTrue(out.startswith(b"HTTP/1.0 204"), out[:30])
         self.assertGreaterEqual(time.monotonic() - started, 0.9)
 
+    @needs_loopback
     def test_a_signed_in_long_poll_does_not_count_among_the_unknown(self):
         self.hub.hello(hub_principal("laptop"), hello("laptop"))
         self.hub.approve("laptop")
@@ -308,6 +325,7 @@ class LimitTest(Case):
         self.assertTrue(health.startswith(b"HTTP/1.0 200"), health[:30])
         self.assertTrue(results[0].startswith(b"HTTP/1.0 204"), results[0][:30])
 
+    @needs_loopback
     def test_the_places_come_back_after_every_kind_of_end(self):
         srv = self.server(max_connections=4, max_unauth=2)
         for _ in range(10):
@@ -322,6 +340,7 @@ class LimitTest(Case):
             time.sleep(0.02)
         self.assertEqual(srv._unauth_held, set())
 
+    @needs_loopback
     def test_a_connection_that_never_finishes_its_headers_is_cut_off_at_the_short_clock(self):
         srv = self.server(request_timeout=15, preauth_timeout=1)
         started = time.monotonic()
@@ -345,6 +364,7 @@ class LimitTest(Case):
 
 
 class ResolverTest(Case):
+    @needs_loopback
     def test_the_hub_never_asks_for_its_full_name(self):
         with mock.patch("socket.getfqdn", side_effect=AssertionError("getfqdn called")):
             srv = self.server()
@@ -370,6 +390,7 @@ class SocketTest(Case):
         self.addCleanup(lambda: d.rmdir() if d.exists() and not any(d.iterdir()) else None)
         return d
 
+    @needs_loopback
     def test_the_hub_answers_on_a_unix_socket_with_a_private_mode_and_removes_it_at_the_end(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -387,12 +408,14 @@ class SocketTest(Case):
         srv.stop()
         self.assertFalse(os.path.lexists(path))
 
+    @needs_loopback
     def test_the_mode_can_be_widened_on_purpose_and_is_exactly_that(self):
         d = self.folder(0o750)
         path = str(d / "hub.sock")
         self.server(path, socket_mode=0o660)
         self.assertEqual(stat.S_IMODE(os.lstat(path).st_mode), 0o660)
 
+    @needs_loopback
     def test_no_moment_with_a_loose_mode_even_under_a_loose_umask(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -410,6 +433,7 @@ class SocketTest(Case):
         self.assertEqual(seen, [0o600])
         self.assertEqual(os.umask(old), 0o000)  # and the umask is back as it was
 
+    @needs_loopback
     def test_a_socket_something_still_answers_on_is_never_taken_over(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -421,6 +445,7 @@ class SocketTest(Case):
         self.assertTrue(out.startswith(b"HTTP/1.0 200"))
         first.stop()
 
+    @needs_loopback
     def test_a_second_hub_is_refused_by_the_lock_even_when_the_probe_says_nobody_answers(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -461,6 +486,7 @@ class SocketTest(Case):
         with self.assertRaises(UnixSocketError):
             prepare_socket(str(d / "a b.sock"))
 
+    @needs_loopback
     def test_a_dead_socket_left_by_a_crash_is_cleared_and_the_hub_starts(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -473,6 +499,7 @@ class SocketTest(Case):
         self.assertTrue(out.startswith(b"HTTP/1.0 200"))
         srv.stop()
 
+    @needs_loopback
     def test_a_path_that_is_not_a_socket_or_is_a_link_is_not_touched(self):
         d = self.folder()
         regular = d / "hub.sock"
@@ -492,6 +519,7 @@ class SocketTest(Case):
         (d / "hub.sock").unlink()
         target.unlink()
 
+    @needs_loopback
     def test_the_folder_must_be_private_real_and_ours(self):
         for mode in (0o770, 0o707, 0o777, 0o722):
             d = self.folder(mode)
@@ -522,6 +550,7 @@ class SocketTest(Case):
         self.assertIn("太長", str(e.exception))
         self.assertEqual(list(d.iterdir()), [])
 
+    @needs_loopback
     def test_a_server_that_stops_removes_only_its_own_socket(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -554,6 +583,7 @@ class CommandTest(Case):
         self.assertIsNone(parse_listen("127.0.0.1:abc")[0])
         self.assertIsNone(parse_listen("example.com:80")[0])
 
+    @needs_loopback
     def test_serve_refuses_what_it_cannot_do_before_it_starts(self):
         from sampan import hubcmd
         d = Path(tempfile.mkdtemp(prefix="hs"))
@@ -611,6 +641,7 @@ class CommandTest(Case):
             self.assertEqual(hubcmd.cmd_hub_install(None, self.args(**{**base, **kw}), out.append), 2, kw)
             self.assertNotIn("<plist", "\n".join(out))
 
+    @needs_loopback
     def test_a_lock_file_that_is_not_ours_stops_the_start_with_a_clear_reason(self):
         d = self.folder() if hasattr(self, "folder") else None
         d = Path(tempfile.mkdtemp(prefix="hs"))
@@ -639,6 +670,7 @@ class CommandTest(Case):
         self.assertIn("<string>--log-file</string>", text)
         self.assertNotIn("unix:", text.split("# 放在")[0])
 
+    @needs_loopback
     def test_hub_status_over_a_unix_socket_checks_the_socket_and_asks_health_through_it(self):
         from sampan import hubcmd
         d = Path(tempfile.mkdtemp(prefix="hs"))

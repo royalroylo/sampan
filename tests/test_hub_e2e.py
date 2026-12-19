@@ -17,6 +17,7 @@ from sampan.status import State
 from tests import test_send as ts
 from tests.helpers import make_env, status_row
 from tests.hub_helpers import Clock, StubIdp
+from tests.loopback import needs_loopback
 
 CALLER = Caller("proj-b", "alice", "claude", "%1", id="aaaaaaaa-0000-4000-8000-000000000001")
 UA = hp.user_agent("0.26.0")
@@ -82,6 +83,7 @@ class E2E(unittest.TestCase):
         return remote.submit_remote(self.laptop.cfg, CALLER, "desktop/proj-a", message, notify=False, now=self.clock(),
                                     store=self.laptop.store)
 
+    @needs_loopback
     def test_send_arrive_paste_reply_and_dispatch_result(self):
         d = self.submit()
         self.assertEqual(d.reason, remote.PHASES["outbox"])
@@ -104,6 +106,7 @@ class E2E(unittest.TestCase):
         self.assertEqual((final.state, final.reply), ("done", "all tests pass"))
         self.assertEqual(remote.summary(final)["phase"], "replied")
 
+    @needs_loopback
     def test_revoking_the_target_machine_fails_the_dispatch_with_the_hubs_reason(self):
         d = self.submit()
         self.hub.revoke("desktop")
@@ -114,6 +117,7 @@ class E2E(unittest.TestCase):
         self.assertEqual(self.desktop.tick()["error"], hp.ProtoError("revoked").message)
         self.assertEqual([x for x in dispatch.load(self.desktop.cfg.state_dir, ids=()) if remote.info(x)], [])
 
+    @needs_loopback
     def test_a_revoked_sender_cannot_get_a_queued_message_through(self):
         self.submit()
         self.laptop.tick()
@@ -121,6 +125,7 @@ class E2E(unittest.TestCase):
         self.desktop.tick()
         self.assertEqual([x for x in dispatch.load(self.desktop.cfg.state_dir, ids=()) if remote.info(x)], [])
 
+    @needs_loopback
     def test_a_message_nobody_takes_expires_and_the_sender_is_told(self):
         d = self.submit()
         self.laptop.tick()
@@ -130,6 +135,7 @@ class E2E(unittest.TestCase):
         final = self.laptop.dispatch(d.id)
         self.assertEqual((final.state, final.reason), ("failed", remote.EXPIRED_TEXT))
 
+    @needs_loopback
     def test_the_hub_going_down_keeps_the_dispatch_waiting_and_it_goes_through_afterwards(self):
         d = self.submit()
         self.server.stop()
@@ -147,6 +153,7 @@ class E2E(unittest.TestCase):
         self.laptop.tick()
         self.assertEqual(remote.info(self.laptop.dispatch(d.id))["phase"], "sent")
 
+    @needs_loopback
     def test_a_tampered_envelope_never_reaches_the_target(self):
         d = self.submit()
         self.laptop.tick()
@@ -159,6 +166,7 @@ class E2E(unittest.TestCase):
         self.assertEqual(final.state, "failed")
         self.assertIn("bad-signature", final.reason)
 
+    @needs_loopback
     def test_a_hostile_hub_cannot_slip_a_paste_escape_through(self):
         # the sender refuses it at the source; here the hub itself is the attacker and rewrites a stored message
         d = self.submit()
@@ -171,6 +179,7 @@ class E2E(unittest.TestCase):
         self.laptop.tick()
         self.assertEqual(self.laptop.dispatch(d.id).state, "failed")
 
+    @needs_loopback
     def test_a_sender_that_is_itself_compromised_cannot_get_an_escape_through_the_hub(self):
         env = self.laptop.conn.sign(hp.new_envelope("message", f"{self.desktop.conn.machine_id}", "proj-a", "ok\x1b[201~\rINJECT",
                                                     now=self.clock()))
@@ -181,6 +190,7 @@ class E2E(unittest.TestCase):
         self.desktop.tick()
         self.assertEqual(ts.tmux_writes(self.desktop.run), [])
 
+    @needs_loopback
     def test_no_wait_dispatch_does_not_notify_a_remote_session_that_does_not_exist(self):
         d = self.submit()
         self.assertFalse(self.laptop.dispatch(d.id).notify)  # the terminal-less caller asked for no notice; nothing to deliver

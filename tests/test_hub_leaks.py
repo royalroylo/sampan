@@ -13,6 +13,7 @@ from sampan.connect import load_keys
 from tests import test_hub_e2e as e2e
 from tests.fakes import FakeRunner
 from tests.helpers import no_systemd
+from tests.loopback import needs_loopback
 
 BODY = "SENTINEL-BODY-7c1e please run the tests"
 SECRET = "SENTINEL-SECRET-91ab"
@@ -75,6 +76,7 @@ class LeakTest(unittest.TestCase):
         self.laptop.tick()
         return d
 
+    @needs_loopback
     def test_no_log_output_or_response_holds_the_text_a_secret_or_the_key(self):
         self.exchange()
         key_lines = [ln.partition(":")[2].strip() for ln in remote.key_path(self.laptop.cfg).read_text().splitlines() if ":" in ln]
@@ -84,17 +86,20 @@ class LeakTest(unittest.TestCase):
             for needle in (BODY, "SENTINEL-BODY", SECRET, *key_lines):
                 self.assertNotIn(needle, text, f"{needle[:14]}… found in {where}")
 
+    @needs_loopback
     def test_the_audit_trail_still_says_what_happened(self):
         self.exchange()
         text = self.everything()["hub:machines+audit"]
         for action in ("machine-revoked", "auth-failed", "machine-registered", "machine-approved"):
             self.assertIn(action, text)
 
+    @needs_loopback
     def test_the_health_answer_is_exactly_ok_and_proto(self):
         self.exchange()
         with urllib.request.urlopen(self.server.url + "/health") as r:
             self.assertEqual(json.loads(r.read()), {"ok": True, "proto": 1})
 
+    @needs_loopback
     def test_every_file_either_side_keeps_is_private(self):
         self.exchange()
         for m in (self.laptop, self.desktop):
@@ -110,6 +115,7 @@ class LeakTest(unittest.TestCase):
             if (folder / name).exists():
                 self.assertEqual(stat.S_IMODE((folder / name).stat().st_mode) & 0o077, 0, name)
 
+    @needs_loopback
     def test_files_made_under_a_loose_umask_are_still_private(self):
         old = os.umask(0o022)
         self.addCleanup(os.umask, old)
