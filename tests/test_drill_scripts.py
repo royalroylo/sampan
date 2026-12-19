@@ -46,12 +46,15 @@ class DrillTest(unittest.TestCase):
         self.assertIsNone(re.search(r"[A-Za-z0-9_-]{32,}", text), "a long secret-looking string was printed")
         self.assertNotIn("stub.", text)
 
+    @needs_loopback
     def test_the_revoke_drill_passes_and_leaves_nothing_behind(self):
         self.check("revoke.sh", ["撤銷後 desktop 的下一次 hello 就被拒", "重新登記後 laptop → desktop 又送得到"])
 
+    @needs_loopback
     def test_the_rotate_drill_passes_including_the_unknown_kid_mistake(self):
         self.check("rotate.sh", ["desktop 丟掉它：unknown-kid", "退役後 laptop → desktop 仍通", "兩台都只剩 k2"])
 
+    @needs_loopback
     def test_the_person_drill_passes_and_leaves_nothing_behind(self):
         self.check("person.sh", ["alice 看不到 bob", "bob 不受影響", "不同意：exit 3", "核准後機器是 active", "connect consent 之後稽核沒有 consent-mismatch", "同一個帳號再登入不用再輸入同意", "整段下來（含登出再登入）稽核沒有 consent-mismatch"])
 
@@ -65,6 +68,7 @@ class DrillTest(unittest.TestCase):
             self.assertEqual(sorted(Path("/tmp").glob("sampan-drill-sock.*")), [], "the socket folder was left behind")
             self.assertEqual(list(tmpdir.iterdir()), [])
 
+    @needs_loopback
     def test_a_slow_start_of_the_stub_and_the_hub_is_waited_for_not_raced(self):
         # the fake token endpoint and the hub each start 11 seconds late: longer than the 5 and 10 seconds v0.30.0 waited
         self.check("revoke.sh", ["重新登記後 laptop → desktop 又送得到"], env_extra={"SAMPAN_DRILL_START_DELAY": "11"})

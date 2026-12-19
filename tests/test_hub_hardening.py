@@ -390,7 +390,6 @@ class SocketTest(Case):
         self.addCleanup(lambda: d.rmdir() if d.exists() and not any(d.iterdir()) else None)
         return d
 
-    @needs_loopback
     def test_the_hub_answers_on_a_unix_socket_with_a_private_mode_and_removes_it_at_the_end(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -408,14 +407,12 @@ class SocketTest(Case):
         srv.stop()
         self.assertFalse(os.path.lexists(path))
 
-    @needs_loopback
     def test_the_mode_can_be_widened_on_purpose_and_is_exactly_that(self):
         d = self.folder(0o750)
         path = str(d / "hub.sock")
         self.server(path, socket_mode=0o660)
         self.assertEqual(stat.S_IMODE(os.lstat(path).st_mode), 0o660)
 
-    @needs_loopback
     def test_no_moment_with_a_loose_mode_even_under_a_loose_umask(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -433,7 +430,6 @@ class SocketTest(Case):
         self.assertEqual(seen, [0o600])
         self.assertEqual(os.umask(old), 0o000)  # and the umask is back as it was
 
-    @needs_loopback
     def test_a_socket_something_still_answers_on_is_never_taken_over(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -445,7 +441,6 @@ class SocketTest(Case):
         self.assertTrue(out.startswith(b"HTTP/1.0 200"))
         first.stop()
 
-    @needs_loopback
     def test_a_second_hub_is_refused_by_the_lock_even_when_the_probe_says_nobody_answers(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -486,7 +481,6 @@ class SocketTest(Case):
         with self.assertRaises(UnixSocketError):
             prepare_socket(str(d / "a b.sock"))
 
-    @needs_loopback
     def test_a_dead_socket_left_by_a_crash_is_cleared_and_the_hub_starts(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -499,7 +493,6 @@ class SocketTest(Case):
         self.assertTrue(out.startswith(b"HTTP/1.0 200"))
         srv.stop()
 
-    @needs_loopback
     def test_a_path_that_is_not_a_socket_or_is_a_link_is_not_touched(self):
         d = self.folder()
         regular = d / "hub.sock"
@@ -519,7 +512,6 @@ class SocketTest(Case):
         (d / "hub.sock").unlink()
         target.unlink()
 
-    @needs_loopback
     def test_the_folder_must_be_private_real_and_ours(self):
         for mode in (0o770, 0o707, 0o777, 0o722):
             d = self.folder(mode)
@@ -550,7 +542,6 @@ class SocketTest(Case):
         self.assertIn("太長", str(e.exception))
         self.assertEqual(list(d.iterdir()), [])
 
-    @needs_loopback
     def test_a_server_that_stops_removes_only_its_own_socket(self):
         d = self.folder()
         path = str(d / "hub.sock")
@@ -583,7 +574,6 @@ class CommandTest(Case):
         self.assertIsNone(parse_listen("127.0.0.1:abc")[0])
         self.assertIsNone(parse_listen("example.com:80")[0])
 
-    @needs_loopback
     def test_serve_refuses_what_it_cannot_do_before_it_starts(self):
         from sampan import hubcmd
         d = Path(tempfile.mkdtemp(prefix="hs"))
@@ -641,7 +631,6 @@ class CommandTest(Case):
             self.assertEqual(hubcmd.cmd_hub_install(None, self.args(**{**base, **kw}), out.append), 2, kw)
             self.assertNotIn("<plist", "\n".join(out))
 
-    @needs_loopback
     def test_a_lock_file_that_is_not_ours_stops_the_start_with_a_clear_reason(self):
         d = self.folder() if hasattr(self, "folder") else None
         d = Path(tempfile.mkdtemp(prefix="hs"))
@@ -670,7 +659,6 @@ class CommandTest(Case):
         self.assertIn("<string>--log-file</string>", text)
         self.assertNotIn("unix:", text.split("# 放在")[0])
 
-    @needs_loopback
     def test_hub_status_over_a_unix_socket_checks_the_socket_and_asks_health_through_it(self):
         from sampan import hubcmd
         d = Path(tempfile.mkdtemp(prefix="hs"))
