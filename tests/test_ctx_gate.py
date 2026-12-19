@@ -77,11 +77,13 @@ class SubmitTest(RestoreBase):
     def test_an_unregistered_agent_is_held_to_the_limits_too(self):
         self.assertIn("只有人能接回", self.go(450_000, caller=UNREGISTERED))
 
-    def test_a_target_that_is_running_is_not_measured(self):
+    def test_a_target_that_is_running_is_not_held_to_the_restore_limits(self):
+        # 0.39: the send-time check (ctxguard, default warn) measures a running target once and only warns; the restore
+        # limits above (context_k, hard_ctx) are for a stopped one
         self.up()
         self.sizes.sizes[SID_B] = 900_000
         self.assertNotIsInstance(self.submit(restore=True, caller=AGENT), str)
-        self.sizes.mock.assert_not_called()
+        self.assertEqual(self.sizes.mock.call_count, 1)
 
     def test_the_limits_come_from_the_tree_section_without_the_switch(self):
         cfg = dataclasses.replace(self.cfg, tree=dataclasses.replace(self.cfg.tree, soft_ctx=50_000, hard_ctx=60_000))

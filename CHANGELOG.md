@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **A send now looks at the target's context first (0.39, default `warn`)**: for an agent's `send`, `send_batch` and `resend`, a running Claude target over its limit (`[ctx] limit` 250000, label `pm` 400000, or the session's own) gets a warning (MCP `warning`, a `⚠` line in the CLI, `extra["ctx_warn"]` on the dispatch) and the message still goes; `[ctx] mode = "block"` refuses it with no dispatch. A person at a terminal, raw `/clear` and `/compact`, Codex and stopped targets are not checked, and a child sending to its own confirmed parent only warns. A size that cannot be read lets the send through. Local channels and `machine/session` come in the next stage.
+
 ### Added
 - **`[ctx]` and `ctx.json` (0.39, stage 1 of the context check before a send)**: `mode` (`warn`/`block`, default `warn`), `limit` (250000) and `[ctx.roles]` (default `pm = 400000`) in `config.toml`, a per-session `ctx.json` in the state folder, the limit lookup, `[ctx]` reloaded by a running daemon, and `doctor` lines for a wrong value, an unreadable `ctx.json` and roles without `pm`. Nothing is checked yet: the check itself comes in the next stages.
 - **`sampan ctx role <session> <label|--clear>`, `sampan ctx limit <session> <number|300k|--clear>`, `sampan ctx show [session]`**: set a session's own context limit or label (a person at a terminal only, as `sampan wake on`; an agent is refused), and read the limit each session uses and where it comes from. `sampan forget` clears the session's entry.

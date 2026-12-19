@@ -136,7 +136,7 @@ class ServerRowsTest(Env):
         with self.assertRaises(mcp_server.ToolError):  # refused (b is busy), after the rows were read
             server.tool_send_batch({"summary": "測試", "sessions": ["b"], "message": "again"})
         server.tool_inbox_take({})
-        self.assertEqual(seen.call_count, 0)
+        self.assertEqual(seen.call_count, 1)  # 0.39: only the send's own size check of its running target; the rows are light
         self.assertEqual(len(dispatch.load(self.cfg.state_dir)), 1)
 
     def test_list_sessions_still_shows_last_activity(self):

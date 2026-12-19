@@ -17,6 +17,7 @@ from . import (
     channel,
     channel_local,
     ctxcheck,
+    ctxguard,
     deliver,
     deliveries,
     dispatch,
@@ -458,10 +459,15 @@ def submit(cfg, run, caller, to, message, *, notify, now, snapshot_fn=None, stat
     if restore and row.state == State.STOPPED and caller_kind(caller) != "terminal":
         if problem := ctxcheck.restore_problem(cfg, row, context_k):
             return problem
+    verdict = ctxguard.judge(cfg, caller_kind(caller), row, sender_id=caller.id if caller.name is not None else "",
+                             raw_text=message if raw else None)
+    if verdict.action == "block":
+        return verdict.text()
     r = _create(cfg, caller, to, row.agent, row.profile, message, "queued", now, notify=notify,
                 thread_id=(row.sid or None) if row.agent == "codex" else None, raw=raw, batch=batch, to_id=row.id,
                 restore=restore, profile=_restore_profile(row, profile) if restore else None,
-                same_row=row, context_k=context_k if restore else None)
+                same_row=row, context_k=context_k if restore else None,
+                extra={ctxguard.WARN_KEY: verdict.warn_extra()} if verdict.action == "warn" else None)
     if isinstance(r, str):
         return r
     kind = f"{row.agent}，直接送" if raw else row.agent
@@ -474,7 +480,7 @@ def _who(d):
 
 
 def _create(cfg, caller, to, to_agent, to_profile, message, state, now, *, notify, thread_id=None, strip=False,
-            startup=False, raw=False, batch=None, to_id="", restore=False, profile=None, same_row=None, context_k=None):
+            startup=False, raw=False, batch=None, to_id="", restore=False, profile=None, same_row=None, context_k=None, extra=None):
     """Write the outbox and record a dispatch under the lock. A copy of it, or why not (str).
     strip: drop trailing newlines from the text (a startup prompt goes through `$(cat …)`, which drops them)."""
     try:
@@ -483,7 +489,7 @@ def _create(cfg, caller, to, to_agent, to_profile, message, state, now, *, notif
                 return clash
             d = _record(cfg, caller, to, to_agent, to_profile, message, state, now, items.ids,
                         notify=notify, thread_id=thread_id, strip=strip, startup=startup, raw=raw, batch=batch,
-                        to_id=to_id, restore=restore, profile=profile, context_k=context_k)
+                        to_id=to_id, restore=restore, profile=profile, context_k=context_k, extra=extra)
             _keep(items, [d])
     except (dispatch.DispatchError, OSError) as e:
         return str(e)
@@ -491,7 +497,7 @@ def _create(cfg, caller, to, to_agent, to_profile, message, state, now, *, notif
 
 
 def _record(cfg, caller, to, to_agent, to_profile, message, state, now, taken, *, notify, thread_id=None, strip=False,
-            startup=False, raw=False, batch=None, to_id="", restore=False, profile=None, context_k=None):
+            startup=False, raw=False, batch=None, to_id="", restore=False, profile=None, context_k=None, extra=None):
     """A new Dispatch with an id not in taken, its outbox written (call inside dispatch.transaction)."""
     did = dispatch.new_id(taken)
     text = message if raw else deliver.compose(caller_label(caller), caller.profile, did, message)
@@ -505,8 +511,9 @@ def _record(cfg, caller, to, to_agent, to_profile, message, state, now, taken, *
         notify=bool(notify and caller.name is not None), thread_id=thread_id, from_kind=caller_kind(caller),
         startup=startup, raw=raw, batch=batch, to_id=to_id, from_id=caller.id if caller.name is not None else "",
         machine=registry_machine(cfg),
-        extra=({send_restore.RESTORE: True, **({send_restore.PROFILE: profile} if profile else {}),
-                **({ctxcheck.CONTEXT_K: context_k} if context_k is not None else {})} if restore else {}))
+        extra={**({send_restore.RESTORE: True, **({send_restore.PROFILE: profile} if profile else {}),
+                   **({ctxcheck.CONTEXT_K: context_k} if context_k is not None else {})} if restore else {}),
+               **(extra or {})})
 
 
 def _keep(items, new):
@@ -533,7 +540,7 @@ def _new_batch_id(items):
     return "b" + dispatch.new_id(used)
 
 
-def _skip_reason(cfg, caller, name, row, raw, restore=False, profile=None, context_k=None):
+def _skip_reason(cfg, caller, name, row, raw, restore=False, profile=None, context_k=None, raw_text=None, verdicts=None):
     """Why a batch does not send to name (its StatusRow, or None) now, or None. Only a running, idle session is sent
     to: a batch never queues. The one exception is restore: a stopped session is queued, and reattached (a few at a
     time, see send_restore) before its message goes."""
@@ -552,7 +559,11 @@ def _skip_reason(cfg, caller, name, row, raw, restore=False, profile=None, conte
         return None
     if row.agent_status not in READY:
         return BUSY.get(row.agent_status, "看不出對方是否閒著")
-    return None
+    verdict = ctxguard.judge(cfg, caller_kind(caller), row, sender_id=caller.id if caller.name is not None else "",
+                             raw_text=raw_text)
+    if verdicts is not None:
+        verdicts[name] = verdict
+    return verdict.text() if verdict.action == "block" else None
 
 
 def submit_batch(cfg, run, caller, names, message, *, raw, notify, now, snapshot_fn=None, status_fn=None,
@@ -579,9 +590,10 @@ def submit_batch(cfg, run, caller, names, message, *, raw, notify, now, snapshot
         rows = _rows(cfg, run, snapshot_fn, status_fn)
     except RegistryError as e:
         return str(e)
-    targets, skipped = [], []
+    targets, skipped, verdicts = [], [], {}
     for name in dict.fromkeys(names):
-        why = _skip_reason(cfg, caller, name, rows.get(name), raw, restore, profile, context_k.get(name))
+        why = _skip_reason(cfg, caller, name, rows.get(name), raw, restore, profile, context_k.get(name),
+                           raw_text=message if raw else None, verdicts=verdicts)
         if why:
             skipped.append((name, why))
         else:
@@ -599,7 +611,9 @@ def submit_batch(cfg, run, caller, names, message, *, raw, notify, now, snapshot
                 d = _record(cfg, caller, row.name, row.agent, row.profile, message, "queued", now, taken,
                             notify=notify, thread_id=(row.sid or None) if row.agent == "codex" else None, raw=raw,
                             batch=bid, to_id=row.id, restore=restore, profile=want,
-                            context_k=context_k.get(row.name) if restore else None)
+                            context_k=context_k.get(row.name) if restore else None,
+                            extra=({ctxguard.WARN_KEY: verdicts[row.name].warn_extra()}
+                                   if row.name in verdicts and verdicts[row.name].action == "warn" else None))
                 taken.add(d.id)
                 made.append(d)
             if not made:
@@ -1917,7 +1931,8 @@ def set_summary(cfg, ids, summary):
                 d.extra = {**d.extra, SUMMARY: summary}
 
 
-def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row=None, by_person=False):
+def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row=None, by_person=False,
+           caller_kind=None):
     """Put a failed, cancelled or done dispatch back in line, as one transaction: its links to the deliveries it was
     in are archived (a reply to one of those is late history and never finishes it), and it is queued again with no
     reason, sent / done times or cached reply. It keeps its id, created (its place in line and in its batch) and every
@@ -1928,6 +1943,14 @@ def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row
     whose target is stopped is then measured again at once (it is anyway when the launch is claimed).
     by_person: the CLI's resend (a person has no context_k to pass): a refusal for size then says to reattach first."""
     now = now or _utcnow()
+    verdict = ctxguard.OK
+    if row is not None:  # the size check (0.39): read the dispatch first, outside the lock; measured once
+        old = next((x for x in dispatch.load(cfg.state_dir, ids=[did]) if x.id == did), None)
+        if old is not None and not resend_refusal(old):
+            kind = "terminal" if by_person else (caller_kind or "session")
+            verdict = ctxguard.judge(cfg, kind, row, sender_id=old.from_id, raw_text=old.text if old.raw else None)
+            if verdict.action == "block":
+                return verdict.text()
     try:
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
             d = next((x for x in items if x.id == did), None)
@@ -1945,8 +1968,9 @@ def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row
             d.state, d.status = "queued", "queued"
             d.extra = {**{k: v for k, v in d.extra.items()
                           if k not in (send_restore.PHASE, send_restore.PHASE_AT, send_restore.LIMIT_WAIT_AT,
-                                       wakeswitch.ROOM_AT, wakeswitch.ROOM_WHY, ctxcheck.CONTEXT_K)},
+                                       wakeswitch.ROOM_AT, wakeswitch.ROOM_WHY, ctxcheck.CONTEXT_K, ctxguard.WARN_KEY)},
                        REQUEUED_AT: _iso(now),
+                       **({ctxguard.WARN_KEY: verdict.warn_extra()} if verdict.action == "warn" else {}),
                        **({ctxcheck.CONTEXT_K: context_k} if context_k is not None and d.extra.get(send_restore.RESTORE)
                           else {})}
             if summary:  # why it is sent again; the one it had is kept (just that one)
@@ -2069,6 +2093,8 @@ def cmd_send(cfg, run, out, to, message, *, wait, timeout=600, sleep=time.sleep,
     if isinstance(r, str):
         out(f"❌ {r}")
         return 2
+    if warning := ctxguard.warning_of(r):
+        out(warning)
     did = r.id
     try:
         try:
@@ -2123,6 +2149,9 @@ def cmd_send_batch(cfg, run, out, names, message, *, wait, timeout=600, raw=Fals
     out(f"批次 {b.id}：送給 {len(b.items)} 個 session" + (f"，跳過 {len(b.skipped)} 個" if b.skipped else ""))
     for name, why in b.skipped:
         out(f"  跳過 {name}：{why}")
+    for d in b.items:
+        if warning := ctxguard.warning_of(d):
+            out(warning)
     try:
         try:
             if restore:

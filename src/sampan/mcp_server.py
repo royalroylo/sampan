@@ -22,6 +22,7 @@ from . import (
     channel,
     channel_local,
     channel_remote,
+    ctxguard,
     dispatch,
     folders,
     heartbeat,
@@ -375,6 +376,8 @@ def _say_reason(out, reason):
 
 def _batch_item(d):
     out = {"session": d.to_name, "dispatch": d.id, "state": d.state}
+    if warning := ctxguard.warning_of(d):
+        out["warning"] = warning
     if d.state == "done":
         out["reply"] = d.reply or ""
     elif d.reason:
@@ -796,6 +799,8 @@ class Server:
         self.mine.add(d.id)
         d = self._wait(d.id, WAIT_MAX_S if wait else 0)
         out = {"dispatch": d.id, "state": d.state}
+        if warning := ctxguard.warning_of(d):
+            out["warning"] = warning
         if d.state == "done":
             out["reply"] = d.reply or ""
         elif d.reason:
@@ -1250,12 +1255,15 @@ class Server:
         except ToolError:
             target = None  # as the CLI: the resend says its own why, and the launch measures the size again anyway
         r = send.resend(self.cfg, did, now=self.now_fn(), notify=self.caller.name is not None, summary=summary,
-                        context_k=context_k, row=target)  # _own looked it up
+                        context_k=context_k, row=target,
+                        caller_kind=send.caller_kind(self._refresh_caller()))  # _own looked it up
         if isinstance(r, str):
             raise ToolError(r)
         self.mine.add(did)
         d = self._wait(did, 0)
         out = {"dispatch": d.id, "state": d.state}
+        if warning := ctxguard.warning_of(d):
+            out["warning"] = warning
         if d.state == "done":
             out["reply"] = d.reply or ""
         elif d.reason:
