@@ -989,12 +989,16 @@ def _source(cfg, run, probe, env, installed_run):
                             "先跑 sampan token set；token 打錯、被撤銷或網路不通也會這樣"))
     path = tokencmd.credential_path(env, source)
     key = tokencmd.credential_key(source)
-    r = run(["git", "config", "--list", "-z"], env=update_mod.git_env(), cwd=str(Path.home()))  # not inside some repo whose own config would count
-    helpers = effective_helpers(r.stdout or "", source) if r.returncode == 0 else None
+    try:
+        r = run(["git", "config", "--list", "-z"], env=update_mod.git_env(), cwd=str(Path.home()))  # not inside some repo whose own config would count
+    except OSError:  # HOME cannot be entered, git cannot be started
+        r = None
+    helpers = effective_helpers(r.stdout or "", source) if r is not None and r.returncode == 0 else None
     want = tokencmd.helper_string(path)
+    real = tokencmd.helper_string(Path(os.path.realpath(path)))  # the same file through a symlinked folder is the same file
     if helpers is None:
         checks.append(Check("warn", "讀不到 git 的設定，沒辦法檢查憑證 helper"))
-    elif helpers == [want]:
+    elif helpers in ([want], [real]):
         pass
     elif not helpers:
         checks.append(Check("warn", f"沒有為 {host} 設定憑證", "跑 sampan token set"))

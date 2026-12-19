@@ -148,6 +148,34 @@ class StubbedInstallTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn(f"'{self.root}/cfg dir/source-credential-git.example.com_8443'", r.stderr)
 
+    def test_the_config_dir_is_a_plain_absolute_path_like_sampans(self):
+        for cfg, bad in (("rel/config.toml", True), (f"{self.root}/a/./config.toml", True), (f"{self.root}/a/../config.toml", True)):
+            with self.subTest(cfg=cfg):
+                r = self.run_sh("--no-init", extra_env={"SAMPAN_REPO": self.PRIVATE, "SAMPAN_CONFIG": cfg})
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("SAMPAN_CONFIG must be", r.stderr)
+        r = self.run_sh("--no-init", extra_env={"SAMPAN_REPO": self.PRIVATE, "SAMPAN_CONFIG": f"{self.root}//cfg//config.toml"})
+        self.assertIn(f" {self.root}/cfg/source-credential-git.example.com_8443", r.stderr)
+        r = self.run_sh("--no-init", extra_env={"SAMPAN_REPO": self.PRIVATE, "HOME": f"{self.root}/home/"})
+        self.assertNotIn("//", r.stderr.replace("https://", ""))
+
+    def test_the_by_hand_line_starts_from_a_fresh_file_and_says_which_shell(self):
+        r = self.run_sh("--no-init", extra_env={"SAMPAN_REPO": self.PRIVATE})
+        self.assertIn("bash or zsh", r.stderr)
+        self.assertRegex(r.stderr, r"rm -f \S+source-credential-git\.example\.com_8443; \( umask 077;")
+
+    def test_what_sampan_refuses_in_a_source_install_sh_refuses_too(self):
+        for bad in ("https:///org/x", "https://git.example.com:/o/r", "https://git.example.com:80a/o/r", "https://git.example.com/o:x/r",
+                    "https://git.example.com/o/[r]"):
+            with self.subTest(bad=bad):
+                r = self.run_sh("--no-init", extra_env={"SAMPAN_REPO": bad})
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("SAMPAN_REPO", r.stderr)
+
+    def test_a_git_config_count_with_a_leading_zero_is_a_number(self):
+        self.run_sh("--no-init", "--version", "v0.38.1", extra_env={"GIT_CONFIG_COUNT": "08"})
+        self.assertIn("count=9", (self.root / "uv-env.log").read_text())
+
     def test_a_private_source_without_git_says_so(self):
         # (git cannot be taken off PATH here: macOS ships /usr/bin/git) the check is in front of the lookup and names git
         text = SCRIPT.read_text()

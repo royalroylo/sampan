@@ -738,6 +738,14 @@ def _set_repo_cmd(url):
         return 1
     try:
         text = path.read_text(encoding="utf-8")
+        load_config(path, state_dir=paths.state_dir())  # a file that does not load before we touch it is not ours to blame later
+    except OSError as e:
+        out(f"❌ 讀不到設定檔，沒有改動：{e}")
+        return 1
+    except ConfigError as e:
+        out(f"❌ 設定檔本身有問題（{e}），沒有改動；先修好再執行 --set-repo")
+        return 1
+    try:
         atomic_write(path, config_edit.set_update_repo(text, norm))
     except (OSError, ValueError) as e:
         out(f"❌ 寫入失敗，設定檔沒有改動：{e}")
@@ -746,11 +754,11 @@ def _set_repo_cmd(url):
         load_config(path, state_dir=paths.state_dir())
     except ConfigError as e:
         try:
-            atomic_write(path, text)  # the file did not read back: put it back as it was
+            atomic_write(path, text)  # the change made it unreadable (an [update] written in another way already there?): put it back
         except OSError:
-            out(f"❌ 設定檔改完讀不回來（{e}），而且還原失敗；請檢查 {path} 的 [update] 一段")
+            out(f"❌ 加上 [update] 之後設定檔讀不回來（{e}），而且還原失敗；請檢查 {path} 的 [update] 一段")
             return 1
-        out(f"❌ 設定檔本身有問題（{e}），沒有改動；先修好再執行 --set-repo")
+        out(f"❌ 加上 [update] repo 之後設定檔讀不回來（{e}），已還原、沒有改動；檔案裡是不是已經用別的寫法（例如 update.repo = …）設過？")
         return 1
     out(f"✔ 已把更新來源設為 {norm}（{path} 的 [update] repo）")
     if os.environ.get(update.REPO_ENV):

@@ -29,6 +29,7 @@ NOT_PRIVATE_SOURCE = "更新來源還是預設的公開位置，沒有地方可�
 BAD_TOKEN = "token 格式不對（不可是空的，不可含空白、@、:、/）；只貼 token 本身，不要貼整串網址"
 NOT_YOURS = "{what} 不是這個使用者的（{path}）；用 sudo -u 換使用者時 HOME 可能還是原本那個，請改用 sudo -u <使用者> -i 的登入 shell 再跑"
 GIT_FAILED = "git config 寫入失敗，已還原（沒有留下半套設定）：{why}"
+NEED_GIT = "需要 git：找不到或不能執行（{why}）；先裝好 git 再執行 sampan token set（沒有動任何設定）"
 FILE_FAILED = "憑證檔寫入失敗（git 設定沒有動或已還原，沒有留下半套設定）：{why}"
 RESTORE_FAILED = "git config 寫入失敗，而且還原沒有完全成功；請執行 sampan doctor 檢查，必要時照下面的指令手動設定"
 
@@ -109,7 +110,13 @@ def read_token(stdin=None, isatty=None, ask=None):
 
 def _git(run, *args):
     """git config --global …; the child gets the process environment (so GIT_CONFIG_GLOBAL and HOME work), never a prompt."""
-    return run(["git", "config", "--global", *args], env=update.git_env())
+    try:
+        r = run(["git", "config", "--global", *args], env=update.git_env())
+    except OSError as e:  # git cannot even be started (a PATH entry that is not allowed, …): not a file problem, not a git config problem
+        raise TokenError(NEED_GIT.format(why=type(e).__name__)) from None
+    if r.returncode == 127:  # runner.run: no such program
+        raise TokenError(NEED_GIT.format(why="not found"))
+    return r
 
 
 def _old_helpers(run, key):

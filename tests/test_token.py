@@ -317,6 +317,17 @@ class SetRepoTest(unittest.TestCase):
             self.assertNotIn("s3cr3t", text)
         self.assertEqual(self.cfg.read_text(), "version = 1\n")
 
+    def test_a_change_that_makes_the_config_unreadable_is_put_back_and_says_so(self):
+        base = 'version = 1\nupdate.repo = "https://old.example.com/a/b"\n[profiles.a]\nconfig_dir = "~/.claude"\ndefault = true\n'  # the [update] table we would add clashes with this
+        self.cfg.write_text(base)
+        rc, text = self.call(SOURCE)
+        if rc == 0:  # config_edit saw the dotted key and replaced it: then there is nothing to put back
+            self.assertIn("git.example.com", self.cfg.read_text())
+            return
+        self.assertEqual(self.cfg.read_text(), base)
+        self.assertIn("update.repo", text)
+        self.assertNotIn("本身有問題", text)
+
     def test_a_config_that_does_not_load_is_put_back_as_it_was(self):
         bad = "version = 1\n[limits]\nenforce = true\n"  # an old key the loader refuses, unrelated to the update source
         self.cfg.write_text(bad)
@@ -336,7 +347,34 @@ class WriteFailureTest(Base):
         self.assertIn("憑證檔寫入失敗", text)
         self.assertNotIn("git config 寫入失敗", text)
         self.assertNotIn("git config --global --add", text)  # no git snippet: git was never run
-        self.assertEqual([c for c in r.calls if "--add" in c or "--unset-all" in c], [])
+        self.assertEqual([c for c in r.calls if "--add" in c["args"] or "--unset-all" in c["args"]], [])
+
+    def test_ctrl_c_in_the_middle_puts_the_git_settings_back_and_goes_on_up(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(list(args[3:]))
+            if args[3:5] == ["--get-all", "-z"]:
+                return cp(out="store\0")
+            if args[3] == "--add" and sum(1 for c in calls if c[0] == "--add") == 2:
+                raise KeyboardInterrupt
+            return cp()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.set(run)
+        key = "credential.https://git.example.com.helper"
+        self.assertEqual(calls[-2:], [["--unset-all", key], ["--add", key, "store"]])  # the old helper is back
+        self.assertFalse(self.path.exists())
+        self.assertEqual(list(self.cfgdir.glob(".source-credential*")), [])  # and no half-written file
+
+    def test_a_git_that_is_missing_or_not_allowed_is_said_so_without_git_lines(self):
+        for run in (lambda args, **kw: cp(rc=127, err="no git"), mock.Mock(side_effect=PermissionError(13, "denied"))):
+            self.msgs.clear()
+            self.assertEqual(self.set(run), 1)
+            text = "\n".join(self.msgs)
+            self.assertIn("需要 git", text)
+            self.assertNotIn("git config --global", text)
+            self.assertFalse(self.path.exists())
 
 
 if __name__ == "__main__":

@@ -107,6 +107,25 @@ class SourceChecksTest(unittest.TestCase):
         self.titles(r)
         self.assertEqual(r.calls[[c["args"][:3] for c in r.calls].index(["git", "config", "--list"])]["cwd"], str(Path.home()))
 
+    def test_the_helper_with_the_real_path_of_a_symlinked_folder_is_fine(self):
+        self.good_credential()
+        key = "credential.https://git.example.com.helper"
+        helper_real = tokencmd.helper_string(Path(os.path.realpath(self.cred)))
+        r = self.runner(helpers=[(key, ""), (key, helper_real)])
+        got, _ = self.titles(r)
+        self.assertEqual(got, [("ok", "更新來源可連線（git.example.com）（來自環境變數 SAMPAN_REPO）")])
+
+    def test_a_home_that_cannot_be_entered_does_not_stop_doctor(self):
+        self.good_credential()
+        r = self.runner(helpers="ours")
+        orig = r.__call__
+        def boom(args, **kw):
+            if list(args[:3]) == ["git", "config", "--list"]:
+                raise PermissionError(13, "denied")
+            return orig(args, **kw)
+        got, _ = self.titles(boom)
+        self.assertIn(("warn", "讀不到 git 的設定，沒辦法檢查憑證 helper"), got)
+
     def test_everything_fine(self):
         self.good_credential()
         r = self.runner(helpers="ours")

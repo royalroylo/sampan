@@ -182,6 +182,10 @@ check_repo_url() {
     h="${rest%%/*}"
     p="${rest#"$h"}"
     [ -n "${p#/}" ] || die "SAMPAN_REPO needs a path: https://host/path"
+    # and the host and path sampan itself accepts: a host, a port that is digits, no : [ ] in the path
+    case "$h" in '' | *:) die "SAMPAN_REPO needs a host and, when there is a port, its number: https://host[:port]/path" ;; esac
+    case "$h" in \[*) ;; *:*) case "${h#*:}" in *[!0-9]*) die "SAMPAN_REPO has a port that is not a number" ;; esac ;; esac
+    case "$p" in *:* | *\[* | *\]*) die "SAMPAN_REPO has a path with : [ or ] in it" ;; esac
     REPO_URL="https://$(printf '%s' "$h" | tr 'A-Z' 'a-z')$p"
 }
 
@@ -205,13 +209,14 @@ no_token_help() {
     host=$(repo_host)
     # the file name sampan uses (credential_path): next to the config file, the lower-case host, anything but letters, digits . and - turned into _
     hostfile=$(printf '%s' "$host" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9.-' '_')
-    cfgdir=$(config_dir)
+    cfgdir=$(config_dir) || exit 1
     credfile="$cfgdir/source-credential-$hostfile"
     key="credential.https://$(printf '%s' "$host" | tr 'A-Z' 'a-z').helper"
     helper="!f() { test \"\$1\" = get && cat $(sq "$credfile"); }; f"
     warn "error: cannot reach $REPO_URL (no token set yet, a wrong or revoked token, or no network)."
     warn "Set the token first (sampan is not installed yet, so by hand; the token is typed at a prompt, so it stays out of your shell history):"
-    warn "   mkdir -p $(sq "$cfgdir"); ( umask 077; printf 'token: '; IFS= read -rs T; echo; printf 'username=sampan-bot\\npassword=%s\\n' \"\$T\" > $(sq "$credfile") ); chmod 600 $(sq "$credfile")"
+    warn "(the line below needs bash or zsh: read -s)"
+    warn "   mkdir -p $(sq "$cfgdir"); rm -f $(sq "$credfile"); ( umask 077; printf 'token: '; IFS= read -rs T; echo; printf 'username=sampan-bot\\npassword=%s\\n' \"\$T\" > $(sq "$credfile") ); chmod 600 $(sq "$credfile")"
     warn "  git config --global --unset-all $(sq "$key")"
     warn "  git config --global --add $(sq "$key") ''"
     warn "  git config --global --add $(sq "$key") $(sq "$helper")"
@@ -222,7 +227,12 @@ no_token_help() {
 # config_dir: where sampan keeps its config file (SAMPAN_CONFIG, else ~/.config/sampan), as an absolute path like credential_path.
 config_dir() {
     c="${SAMPAN_CONFIG:-$HOME/.config/sampan/config.toml}"
-    case "$c" in /*) ;; *) c="$PWD/$c" ;; esac
+    c=$(printf '%s' "$c" | tr -s /)  # a// and a HOME ending in / are one slash, like Python's abspath
+    case "$c" in
+        /*) ;;
+        *) die "SAMPAN_CONFIG must be an absolute path (it is $c)" ;;
+    esac
+    case "/$c/" in */./* | */../*) die "SAMPAN_CONFIG must be a plain absolute path, without . or .. in it" ;; esac
     d="${c%/*}"
     echo "${d:-/}"
 }
@@ -236,6 +246,7 @@ no_prompt() (
     export GIT_TERMINAL_PROMPT GCM_INTERACTIVE
     n="${GIT_CONFIG_COUNT:-0}"
     case "$n" in '' | *[!0-9]*) n=0 ;; esac
+    while [ "${n#0}" != "$n" ] && [ "${#n}" -gt 1 ]; do n="${n#0}"; done  # 08 is 8, not an octal error
     export GIT_CONFIG_COUNT=$((n + 1)) "GIT_CONFIG_KEY_$n=core.askPass" "GIT_CONFIG_VALUE_$n="
     "$@"
 )
