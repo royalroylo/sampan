@@ -29,6 +29,7 @@ NOT_PRIVATE_SOURCE = "更新來源還是預設的公開位置，沒有地方可�
 BAD_TOKEN = "token 格式不對（不可是空的，不可含空白、@、:、/）；只貼 token 本身，不要貼整串網址"
 NOT_YOURS = "{what} 不是這個使用者的（{path}）；用 sudo -u 換使用者時 HOME 可能還是原本那個，請改用 sudo -u <使用者> -i 的登入 shell 再跑"
 GIT_FAILED = "git config 寫入失敗，已還原（沒有留下半套設定）：{why}"
+FILE_FAILED = "憑證檔寫入失敗（git 設定沒有動或已還原，沒有留下半套設定）：{why}"
 RESTORE_FAILED = "git config 寫入失敗，而且還原沒有完全成功；請執行 sampan doctor 檢查，必要時照下面的指令手動設定"
 
 
@@ -129,6 +130,29 @@ def _restore(run, key, values):
     return ok
 
 
+def preflight(*, host, user=DEFAULT_USER, env=None, home=None):
+    """Everything that can be refused before a token is asked for: the user name, the source (not the public default, its host is
+    the one the person named), HOME and the settings folder are the user's own. Returns (source, credential path). Raises
+    TokenError with a message that is safe to print."""
+    env = os.environ if env is None else env
+    if _BAD_USER.search(user or "") or not user:
+        raise TokenError("使用者名稱不對（不可是空的，不可含空白或 =）")
+    try:
+        source = update.repo(env)
+    except update.RepoError as e:
+        raise TokenError(f"❌ {e}") from None
+    if source == update.DEFAULT_REPO:
+        raise TokenError(NOT_PRIVATE_SOURCE)
+    if (urlsplit(source).netloc or "").lower() != (host or "").strip().lower():
+        raise TokenError(f"❌ 更新來源的主機是 {urlsplit(source).netloc}，跟你指定的 --host 不一樣（有埠號要寫成 host:port）；沒有設定任何東西。"
+                         "來源不是你設的就先查是誰改的（sampan doctor 會說明來源出處）")
+    home = Path(home) if home else Path.home()
+    _owned(home, "HOME", must_exist=True)
+    path = credential_path(env, source)
+    _owned(path.parent, "設定資料夾")
+    return source, path
+
+
 def set_token(run, out, token, *, host, user=DEFAULT_USER, env=None, home=None):
     """Store the credential for the configured source and point git at it. Returns the exit code; every refusal is a message in out.
     host: the host the person says the token is for. The source comes from a file or an environment variable that something
@@ -139,26 +163,14 @@ def set_token(run, out, token, *, host, user=DEFAULT_USER, env=None, home=None):
         if _BAD_USER.search(user or "") or not user:
             raise TokenError("使用者名稱不對（不可是空的，不可含空白或 =）")
         check_token(token)
-        try:
-            source = update.repo(env)
-        except update.RepoError as e:
-            raise TokenError(f"❌ {e}") from None
-        if source == update.DEFAULT_REPO:
-            raise TokenError(NOT_PRIVATE_SOURCE)
-        if (urlsplit(source).netloc or "").lower() != (host or "").strip().lower():
-            raise TokenError(f"❌ 更新來源的主機是 {urlsplit(source).netloc}，跟你指定的 --host 不一樣；沒有設定任何東西。"
-                             "來源不是你設的就先查是誰改的（sampan doctor 會說明來源出處）")
-        home = Path(home) if home else Path.home()
-        _owned(home, "HOME", must_exist=True)
-        path = credential_path(env, source)
-        _owned(path.parent, "設定資料夾")
+        source, path = preflight(host=host, user=user, env=env, home=home)
         key = credential_key(source)
         helper = helper_string(path)
         old_helpers = _old_helpers(run, key)
         tmp = path.with_name(f".{path.name}.new-{os.getpid()}")
-        private_dir(path.parent)
         touched = False  # git has been changed: only then is there something to put back
         try:
+            private_dir(path.parent)
             atomic_write(tmp, credential_text(user, token), mode=PRIVATE_FILE)
             for step in (("--unset-all", key), ("--add", key, ""), ("--add", key, helper)):
                 touched = True
@@ -169,8 +181,8 @@ def set_token(run, out, token, *, host, user=DEFAULT_USER, env=None, home=None):
         except BaseException as e:
             if touched and not _restore(run, key, old_helpers):
                 raise TokenError(RESTORE_FAILED) from None
-            if isinstance(e, OSError):
-                raise TokenError(GIT_FAILED.format(why=type(e).__name__)) from None
+            if isinstance(e, OSError):  # the file or its folder, not git: git was not run, or has been put back
+                raise TokenError(FILE_FAILED.format(why=f"{type(e).__name__}（{e.strerror or e}）")) from None
             raise
         finally:
             tmp.unlink(missing_ok=True)

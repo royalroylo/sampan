@@ -963,7 +963,7 @@ def _source(cfg, run, probe, env, installed_run):
     from_env = "（來自環境變數 SAMPAN_REPO）" if origin == "env" else ""
     host = urlsplit(source).netloc
     configured = update_mod.configured_repo(env)
-    if (env or os.environ).get(update_mod.REPO_ENV) and configured is not None:
+    if (os.environ if env is None else env).get(update_mod.REPO_ENV) and configured is not None:
         try:
             if update_mod.validate_repo(configured) != source:
                 checks.append(Check("warn", "環境變數 SAMPAN_REPO 跟設定檔的 [update] repo 不一樣（環境變數贏）",
@@ -989,7 +989,7 @@ def _source(cfg, run, probe, env, installed_run):
                             "先跑 sampan token set；token 打錯、被撤銷或網路不通也會這樣"))
     path = tokencmd.credential_path(env, source)
     key = tokencmd.credential_key(source)
-    r = run(["git", "config", "--list", "-z"], env=update_mod.git_env())
+    r = run(["git", "config", "--list", "-z"], env=update_mod.git_env(), cwd=str(Path.home()))  # not inside some repo whose own config would count
     helpers = effective_helpers(r.stdout or "", source) if r.returncode == 0 else None
     want = tokencmd.helper_string(path)
     if helpers is None:

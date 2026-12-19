@@ -196,6 +196,7 @@ class RealGitTest(Base):
 
     def test_get_answers_and_erase_leaves_the_file(self):
         with allow_real_commands("git"):
+            self.assertTrue(Path(os.environ["GIT_CONFIG_GLOBAL"]).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))  # never the real one
             self.git("config", "--global", "--unset-all", "credential.helper")
             self.git("config", "--global", "--add", "credential.helper", "osxkeychain")
             self.git("config", "--global", "--add", KEY, "store --file=/nonexistent/other")
@@ -229,6 +230,7 @@ class WhoMayRunItTest(unittest.TestCase):
         buf = io.StringIO()
         with redirect_stdout(buf), mock.patch.object(person, "lookup", lookup), \
                 mock.patch("sampan.tokencmd.read_token", return_value=TOKEN) as rd, \
+                mock.patch("sampan.tokencmd.preflight", return_value=(None, None)), \
                 mock.patch("sampan.tokencmd.set_token", return_value=0) as st, \
                 mock.patch("sampan.cli._set_repo_inner", return_value=0, create=True):
             rc = cli.main(argv)
@@ -241,6 +243,25 @@ class WhoMayRunItTest(unittest.TestCase):
             self.assertIn("sampan token set", text)
             rd.assert_not_called()
             st.assert_not_called()
+
+    def test_the_source_is_checked_before_a_token_is_asked_for(self):
+        """The public default, or a --host that is not the source's: refused without ever reading the token."""
+        with mock.patch.object(person, "lookup", terminal_lookup), mock.patch("sampan.tokencmd.read_token") as rd, \
+                mock.patch("sampan.tokencmd.set_token") as st, redirect_stdout(io.StringIO()) as buf:
+            rc = cli.main(["token", "set", "--host", "git.example.com"])  # no source set: the default GitHub one
+        self.assertEqual(rc, 1)
+        self.assertIn("公開", buf.getvalue())
+        rd.assert_not_called()
+        st.assert_not_called()
+
+    def test_ctrl_c_while_storing_is_a_clean_cancel(self):
+        with mock.patch.object(person, "lookup", terminal_lookup), \
+                mock.patch("sampan.tokencmd.preflight", return_value=(None, None)), \
+                mock.patch("sampan.tokencmd.read_token", return_value=TOKEN), \
+                mock.patch("sampan.tokencmd.set_token", side_effect=KeyboardInterrupt), redirect_stdout(io.StringIO()) as buf:
+            rc = cli.main(["token", "set", "--host", "git.example.com"])
+        self.assertEqual(rc, 130)
+        self.assertIn("已取消", buf.getvalue())
 
     def test_a_person_gets_through(self):
         rc, _text, rd, st = self.cli(["token", "set", "--host", "git.example.com", "--user", "x-bot"], terminal_lookup)
@@ -295,6 +316,27 @@ class SetRepoTest(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertNotIn("s3cr3t", text)
         self.assertEqual(self.cfg.read_text(), "version = 1\n")
+
+    def test_a_config_that_does_not_load_is_put_back_as_it_was(self):
+        bad = "version = 1\n[limits]\nenforce = true\n"  # an old key the loader refuses, unrelated to the update source
+        self.cfg.write_text(bad)
+        rc, text = self.call(SOURCE)
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.cfg.read_text(), bad)
+        self.assertIn("沒有改動", text)
+
+
+class WriteFailureTest(Base):
+    def test_a_file_that_cannot_be_written_is_not_called_a_git_failure(self):
+        r = FakeRunner(strict=True)
+        r.on(["git", "config", "--global", "--get-all"], cp(rc=1))
+        with mock.patch("sampan.tokencmd.atomic_write", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.set(r), 1)
+        text = "\n".join(self.msgs)
+        self.assertIn("憑證檔寫入失敗", text)
+        self.assertNotIn("git config 寫入失敗", text)
+        self.assertNotIn("git config --global --add", text)  # no git snippet: git was never run
+        self.assertEqual([c for c in r.calls if "--add" in c or "--unset-all" in c], [])
 
 
 if __name__ == "__main__":

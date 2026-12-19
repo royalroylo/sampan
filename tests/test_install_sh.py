@@ -55,7 +55,7 @@ class InstallShTest(unittest.TestCase):
 
     def test_no_prompt_of_any_kind_for_the_lookup(self):
         text = SCRIPT.read_text()
-        for needle in ("GCM_INTERACTIVE=never", "GIT_TERMINAL_PROMPT=0", "unset GIT_ASKPASS SSH_ASKPASS", "git -c core.askPass= ls-remote", 'REPO_URL="${SAMPAN_REPO:-$DEFAULT_REPO_URL}"',
+        for needle in ("GCM_INTERACTIVE=never", "GIT_TERMINAL_PROMPT=0", "unset GIT_ASKPASS SSH_ASKPASS", "no_prompt git ls-remote", 'no_prompt "$UV" tool install', 'REPO_URL="${SAMPAN_REPO:-$DEFAULT_REPO_URL}"',
                        'FALLBACK_VERSION="v0.38.1"'):
             self.assertIn(needle, text)
 
@@ -82,7 +82,9 @@ class StubbedInstallTest(unittest.TestCase):
         self.stub("git", "exit 1")  # ls-remote fails: the latest-tag lookup falls back
         self.stub("uv", f'echo "$*" >> {self.log}\ncase "$1 $2" in\n'
                         '"tool dir") echo "$HOME/.local/bin" ;;\n'
-                        f'"tool install") exit "${{STUB_UV_INSTALL_RC:-0}}" ;;\nesac')
+                        f'"tool install") echo "prompt=$GIT_TERMINAL_PROMPT gcm=$GCM_INTERACTIVE askpass=${{GIT_ASKPASS-unset}} count=$GIT_CONFIG_COUNT '
+                        f'key=$GIT_CONFIG_KEY_0 value=[$GIT_CONFIG_VALUE_0] key1=${{GIT_CONFIG_KEY_1-}}" >> {self.root}/uv-env.log\n'
+                        'exit "${STUB_UV_INSTALL_RC:-0}" ;;\nesac')
 
     def stub(self, name, body):
         path = self.bin / name
@@ -118,6 +120,40 @@ class StubbedInstallTest(unittest.TestCase):
 
     PRIVATE = "https://git.example.com:8443/org/sampan"
 
+    def test_the_install_step_never_stops_to_ask_for_credentials(self):
+        """uv runs git for a git+https spec: it gets the same no-prompt environment as the version lookup, also past a
+        GIT_ASKPASS of the caller and a GIT_CONFIG_COUNT that is already set."""
+        self.run_sh("--no-init", "--version", "v0.38.1", extra_env={"GIT_ASKPASS": "/bin/ask", "GIT_CONFIG_COUNT": "1",
+                                                                    "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "c"})
+        line = (self.root / "uv-env.log").read_text()
+        self.assertIn("prompt=0 gcm=never askpass=unset count=2 key=a.b value=[c] key1=core.askPass", line)
+        self.run_sh("--no-init", "--version", "v0.38.1")
+        self.assertIn("count=1 key=core.askPass value=[]", (self.root / "uv-env.log").read_text())
+
+    def test_the_source_has_the_same_normal_form_as_sampan(self):
+        """A .git ending, a trailing slash or capitals are the same source; the public default stays the default (no private
+        source help, no refusal); a source without a path is refused like sampan's own check does."""
+        self.with_init_stubs()
+        r = self.run_sh("--no-init", "--version", "v0.38.1", extra_env={"SAMPAN_REPO": "https://GitHub.com/royalroylo/sampan.git/"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("tool install --reinstall git+https://github.com/royalroylo/sampan@v0.38.1", self.calls())
+        self.assertNotIn("update source is not saved", r.stdout)
+        for bare in ("https://git.example.com", "https://git.example.com/"):
+            r = self.run_sh("--no-init", extra_env={"SAMPAN_REPO": bare})
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("needs a path", r.stderr)
+
+    def test_the_by_hand_steps_follow_sampan_config(self):
+        r = self.run_sh("--no-init", extra_env={"SAMPAN_REPO": self.PRIVATE, "SAMPAN_CONFIG": f"{self.root}/cfg dir/config.toml"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"'{self.root}/cfg dir/source-credential-git.example.com_8443'", r.stderr)
+
+    def test_a_private_source_without_git_says_so(self):
+        # (git cannot be taken off PATH here: macOS ships /usr/bin/git) the check is in front of the lookup and names git
+        text = SCRIPT.read_text()
+        self.assertIn('is_private_source && ! have git && die "git is required', text)
+        self.assertLess(text.index('is_private_source && ! have git'), text.index("VERSION=$(latest_version)"))
+
     def test_a_source_with_a_token_or_a_query_is_refused_before_anything_runs(self):
         for bad in ("https://sampan-bot:s3cr3t@git.example.com/o/r", "http://git.example.com/o/r", "https://git.example.com/o/r x",
                     "https://git.example.com/o/r'x", "https://git.example.com/o/r&x", "https://git.example.com/o/r$(x)",
@@ -134,7 +170,7 @@ class StubbedInstallTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.calls(), [])  # nothing was installed
         self.assertNotIn("v0.38.1", r.stdout + r.stderr)
-        for needle in ("<TOKEN>", "source-credential-git.example.com_8443", "credential.https://git.example.com:8443.helper",
+        for needle in ("read -rs T", "source-credential-git.example.com_8443", "credential.https://git.example.com:8443.helper",
                        "test \"$1\" = get", "--version vX.Y.Z", "chmod 600"):
             self.assertIn(needle, r.stderr)
 

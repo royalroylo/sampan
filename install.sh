@@ -174,6 +174,15 @@ check_repo_url() {
     case "$REPO_URL" in
         *[!]A-Za-z0-9._~:/%+=,[-]*) die "SAMPAN_REPO must be a plain https URL: no user:token@, spaces, quotes, ? or # (the token is set separately with 'sampan token set --host <host>')" ;;
     esac
+    # the same normal form as sampan itself (update.validate_repo): no trailing /, no .git, lower-case host, and a path is required
+    u="$REPO_URL"
+    while [ "${u%/}" != "$u" ]; do u="${u%/}"; done
+    u="${u%.git}"
+    rest="${u#https://}"
+    h="${rest%%/*}"
+    p="${rest#"$h"}"
+    [ -n "${p#/}" ] || die "SAMPAN_REPO needs a path: https://host/path"
+    REPO_URL="https://$(printf '%s' "$h" | tr 'A-Z' 'a-z')$p"
 }
 
 # is_private_source: SAMPAN_REPO names a source other than the public default.
@@ -194,15 +203,15 @@ sq() {
 # not installed yet, so this is the same thing `sampan token set` does, by hand. <TOKEN> stays a placeholder.
 no_token_help() {
     host=$(repo_host)
-    # the file name sampan uses (credential_path): the lower-case host, anything but letters, digits . and - turned into _
+    # the file name sampan uses (credential_path): next to the config file, the lower-case host, anything but letters, digits . and - turned into _
     hostfile=$(printf '%s' "$host" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9.-' '_')
-    credfile="$HOME/.config/sampan/source-credential-$hostfile"
+    cfgdir=$(config_dir)
+    credfile="$cfgdir/source-credential-$hostfile"
     key="credential.https://$(printf '%s' "$host" | tr 'A-Z' 'a-z').helper"
     helper="!f() { test \"\$1\" = get && cat $(sq "$credfile"); }; f"
     warn "error: cannot reach $REPO_URL (no token set yet, a wrong or revoked token, or no network)."
-    warn "Set the token first (sampan is not installed yet, so by hand; put your own token in place of <TOKEN>;"
-    warn "start the first line with a space so a shell that honours it keeps the token out of its history):"
-    warn "   mkdir -p ~/.config/sampan; ( umask 077; printf 'username=sampan-bot\\npassword=%s\\n' '<TOKEN>' > $(sq "$credfile") ); chmod 600 $(sq "$credfile")"
+    warn "Set the token first (sampan is not installed yet, so by hand; the token is typed at a prompt, so it stays out of your shell history):"
+    warn "   mkdir -p $(sq "$cfgdir"); ( umask 077; printf 'token: '; IFS= read -rs T; echo; printf 'username=sampan-bot\\npassword=%s\\n' \"\$T\" > $(sq "$credfile") ); chmod 600 $(sq "$credfile")"
     warn "  git config --global --unset-all $(sq "$key")"
     warn "  git config --global --add $(sq "$key") ''"
     warn "  git config --global --add $(sq "$key") $(sq "$helper")"
@@ -210,10 +219,30 @@ no_token_help() {
     exit 1
 }
 
+# config_dir: where sampan keeps its config file (SAMPAN_CONFIG, else ~/.config/sampan), as an absolute path like credential_path.
+config_dir() {
+    c="${SAMPAN_CONFIG:-$HOME/.config/sampan/config.toml}"
+    case "$c" in /*) ;; *) c="$PWD/$c" ;; esac
+    d="${c%/*}"
+    echo "${d:-/}"
+}
+
+# no_prompt CMD...: run CMD where nothing can stop to ask for credentials: no terminal prompt, no Git Credential Manager window,
+# no askpass program (also not one set as core.askPass). A subshell, so our own environment is not changed.
+no_prompt() (
+    unset GIT_ASKPASS SSH_ASKPASS SSH_ASKPASS_REQUIRE
+    GIT_TERMINAL_PROMPT=0
+    GCM_INTERACTIVE=never
+    export GIT_TERMINAL_PROMPT GCM_INTERACTIVE
+    n="${GIT_CONFIG_COUNT:-0}"
+    case "$n" in '' | *[!0-9]*) n=0 ;; esac
+    export GIT_CONFIG_COUNT=$((n + 1)) "GIT_CONFIG_KEY_$n=core.askPass" "GIT_CONFIG_VALUE_$n="
+    "$@"
+)
+
 latest_version() {
     if have git; then
-        # no prompt of any kind: never stop to ask for credentials (the repo may not be reachable), and no askpass window.
-        tag=$(unset GIT_ASKPASS SSH_ASKPASS SSH_ASKPASS_REQUIRE; GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git -c core.askPass= ls-remote --tags --refs "$REPO_URL" 2>/dev/null |
+        tag=$(no_prompt git ls-remote --tags --refs "$REPO_URL" 2>/dev/null |
             sed 's|.*refs/tags/v||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1) || tag=""
         [ -z "$tag" ] || tag="v$tag"
         if [ -n "$tag" ]; then echo "$tag"; return 0; fi
@@ -282,6 +311,7 @@ main() {
     check_repo_url
 
     ensure_system_tools
+    is_private_source && ! have git && die "git is required to install from a private source (sampan cannot reach it without git)"
     ensure_uv
 
     case "$VERSION" in "" | v*) ;; *) VERSION="v$VERSION" ;; esac  # --version 0.38.1 means v0.38.1
@@ -298,7 +328,7 @@ main() {
 
     say "Installing sampan ($SPEC)..."
     # --reinstall (not --force): replaces sampan over sampan, but never overwrites some other program called sampan.
-    "$UV" tool install --reinstall "$SPEC" || die "installing $SPEC failed"
+    no_prompt "$UV" tool install --reinstall "$SPEC" || die "installing $SPEC failed"
 
     BIN_DIR=$("$UV" tool dir --bin 2>/dev/null) || BIN_DIR="$HOME/.local/bin"
     [ -x "$BIN_DIR/sampan" ] || die "sampan was installed but is not in $BIN_DIR"

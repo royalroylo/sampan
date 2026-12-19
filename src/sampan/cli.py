@@ -701,6 +701,11 @@ def _token_cmd(args):
     if _person_or_refuse(args, run):
         return 2
     try:
+        tokencmd.preflight(host=args.host, user=args.user)  # refuse before asking for a token that cannot be used
+    except tokencmd.TokenError as e:
+        out(str(e) if str(e).startswith("❌") else f"❌ {e}")
+        return 1
+    try:
         token = tokencmd.read_token()
     except tokencmd.TokenError as e:
         out(f"❌ {e}")
@@ -708,7 +713,11 @@ def _token_cmd(args):
     except (KeyboardInterrupt, EOFError):
         out("\n已取消")
         return 130
-    return tokencmd.set_token(run, out, token, host=args.host, user=args.user)
+    try:
+        return tokencmd.set_token(run, out, token, host=args.host, user=args.user)
+    except KeyboardInterrupt:  # set_token has put the git settings back before it lets this through
+        out("\n已取消（git 設定已還原）")
+        return 130
 
 
 def _set_repo_cmd(url):
@@ -730,9 +739,18 @@ def _set_repo_cmd(url):
     try:
         text = path.read_text(encoding="utf-8")
         atomic_write(path, config_edit.set_update_repo(text, norm))
+    except (OSError, ValueError) as e:
+        out(f"❌ 寫入失敗，設定檔沒有改動：{e}")
+        return 1
+    try:
         load_config(path, state_dir=paths.state_dir())
-    except (OSError, ConfigError) as e:
-        out(f"❌ 寫入或驗證失敗：{e}")
+    except ConfigError as e:
+        try:
+            atomic_write(path, text)  # the file did not read back: put it back as it was
+        except OSError:
+            out(f"❌ 設定檔改完讀不回來（{e}），而且還原失敗；請檢查 {path} 的 [update] 一段")
+            return 1
+        out(f"❌ 設定檔本身有問題（{e}），沒有改動；先修好再執行 --set-repo")
         return 1
     out(f"✔ 已把更新來源設為 {norm}（{path} 的 [update] repo）")
     if os.environ.get(update.REPO_ENV):

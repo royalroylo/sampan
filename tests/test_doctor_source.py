@@ -101,6 +101,12 @@ class SourceChecksTest(unittest.TestCase):
         self.assertFalse([c for c in out if "更新來源" in c.title or "憑證" in c.title])
         self.assertEqual(r.called(["git", "config"]), [])
 
+    def test_git_config_is_read_from_home_not_from_whatever_repo_we_are_in(self):
+        self.good_credential()
+        r = self.runner(helpers="ours")
+        self.titles(r)
+        self.assertEqual(r.calls[[c["args"][:3] for c in r.calls].index(["git", "config", "--list"])]["cwd"], str(Path.home()))
+
     def test_everything_fine(self):
         self.good_credential()
         r = self.runner(helpers="ours")

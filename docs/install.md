@@ -54,7 +54,7 @@ sampan doctor                                                  # 確認連得上
 sampan update
 ```
 
-`sampan token set` 做的事：token 存成 `~/.config/sampan/source-credential-<主機>`（權限 600，兩行 `username=`／`password=`；一個主機一個檔），再對**這個主機**設定 git：先一條空的 `credential.https://<主機>.helper`（清掉前面的 osxkeychain、Git Credential Manager），再加一個**只回應 `get`** 的 helper。只回應 `get` 是故意的：git 在登入失敗（401）時會對所有 helper 送 `erase`，用 `store --file` 的話第一次 401 就會把檔裡的 token 刪掉。`--host` 一定要寫，而且要跟更新來源的主機一樣，設定檔被別人改過時 token 才不會送到別處。任何一步失敗都會還原舊設定；不連網，驗證交給 `sampan doctor`（它也會在裝了 Git Credential Manager 或換了 gitconfig 之後亮黃燈）。
+`sampan token set` 做的事：token 存成 `~/.config/sampan/source-credential-<主機>`（權限 600，兩行 `username=`／`password=`；一個主機一個檔），再對**這個主機**設定 git：先一條空的 `credential.https://<主機>.helper`（清掉前面的 osxkeychain、Git Credential Manager），再加一個**只回應 `get`** 的 helper。只回應 `get` 是故意的：git 在登入失敗（401）時會對所有 helper 送 `erase`，用 `store --file` 的話第一次 401 就會把檔裡的 token 刪掉。`--host` 一定要寫，而且要跟更新來源的主機一樣（來源有埠號就寫 `host:port`，例如 `git.example.com:8443`），設定檔被別人改過時 token 才不會送到別處；來源、主機不對時在問 token 之前就拒絕。任何一步失敗都會還原舊設定；不連網，驗證交給 `sampan doctor`（它也會在裝了 Git Credential Manager 或換了 gitconfig 之後亮黃燈）。
 
 注意：
 - `sampan token set` 和 `sampan update --set-repo` 只有人能執行（agent、含 Claude 的 `!` 前綴都不行）；token 不要貼進對話、記憶或 log。
@@ -62,6 +62,7 @@ sampan update
 - token 只接受不含空白、`@`、`:`、`/` 的字串（Gitea 的 token 是十六進位）；貼成整串網址會被擋下。
 - 換 OS 使用者（例如 `sudo -u <使用者>`）：HOME 可能還是原本那個，`token set` 發現 HOME 不是自己的就拒絕；請用 `sudo -u <使用者> -i` 的登入 shell。
 - WSL：用 Linux 的編輯器改 `.gitconfig`（Windows 記事本的 CRLF 會讓它出錯），憑證檔不要放在 `/mnt/c`；沒設好時 Git Credential Manager 會跳視窗，所以先做 `token set`。
+- 已知限制：「只有人能執行」擋得住 agent 呼叫 `sampan token set`／`update --set-repo`，擋不住 agent 直接改 `config.toml` 的 `[update] repo`，或改 tmux server 環境裡的 `SAMPAN_REPO`。保護只有兩層：`token set` 的 `--host` 必須等於目前來源的主機，以及 `sampan doctor` 在來源跟安裝時不同、環境變數跟設定檔不同時警告。懷疑來源被改過，看 `sampan update` 印出的來源出處與 `sampan doctor`。
 - 全域 git 設定寫不進去（唯讀、由別的工具管理）時，`token set` 會還原並印出要手動執行的三行指令（沒有 token）。
 
 ## 手動安裝
