@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.39.0] - 2026-12-19
 
 ### Changed
 - **A send now looks at the target's context first (0.39, default `warn`)**: for an agent's `send`, `send_batch` and `resend`, a running Claude target over its limit (`[ctx] limit` 250000, label `pm` 400000, or the session's own) gets a warning (MCP `warning`, a `⚠` line in the CLI, `extra["ctx_warn"]` on the dispatch) and the message still goes; `[ctx] mode = "block"` refuses it with no dispatch. A person at a terminal, raw `/clear` and `/compact`, Codex and stopped targets are not checked, and a child sending to its own confirmed parent only warns. A size that cannot be read lets the send through. The warning or refusal names who to turn to (the upstream session, else the owner). Local channels (`local_channel_send`, a block is `other: …`) and `machine/session` messages (the receiving machine rejects a block, at most 100 characters; a resent envelope that was already taken is looked up first and never refused) are checked the same way; the sender of a `machine/session` message is always taken for an agent. Hub channels are not checked.

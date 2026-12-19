@@ -56,7 +56,7 @@ class InstallShTest(unittest.TestCase):
     def test_no_prompt_of_any_kind_for_the_lookup(self):
         text = SCRIPT.read_text()
         for needle in ("GCM_INTERACTIVE=never", "GIT_TERMINAL_PROMPT=0", "unset GIT_ASKPASS SSH_ASKPASS", "no_prompt git ls-remote", 'no_prompt "$UV" tool install', 'REPO_URL="${SAMPAN_REPO:-$DEFAULT_REPO_URL}"',
-                       'FALLBACK_VERSION="v0.38.1"'):
+                       'FALLBACK_VERSION="v0.39.0"'):
             self.assertIn(needle, text)
 
     def test_version_without_v_is_normalised(self):
@@ -115,7 +115,7 @@ class StubbedInstallTest(unittest.TestCase):
 
     def test_fallback_version_is_installed_with_reinstall_when_the_lookup_fails(self):
         self.run_sh("--no-init")
-        self.assertTrue(any(c.startswith("tool install --reinstall git+") and c.endswith("@v0.38.1") for c in self.calls()), self.calls())
+        self.assertTrue(any(c.startswith("tool install --reinstall git+") and c.endswith("@v0.39.0") for c in self.calls()), self.calls())
         self.assertFalse([c for c in self.calls() if "uninstall" in c])
 
     PRIVATE = "https://git.example.com:8443/org/sampan"
