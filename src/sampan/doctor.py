@@ -1135,6 +1135,26 @@ def _hub(cfg, run, now, platform, sampan_path):
             hubcheck.client_checks(cfg, run, now=now, platform=platform, sampan_path=sampan_path, env=env)]
 
 
+def _ctx_alerts(cfg, now):
+    """state/ctx-alerts.json (0.39): nothing when there is no file. A file that cannot be used, one a later version wrote, and
+    the context warnings in the last 24 hours that nobody received. Reads only."""
+    from . import ctxalerts
+    if not (cfg.state_dir / ctxalerts.FILE).exists():
+        return []
+    recent, _orphans, problem, newer = ctxalerts.report(cfg.state_dir, now, None)
+    out = []
+    if problem:
+        out.append(Check("warn", f"{ctxalerts.FILE} {problem}：context 提醒先當作沒有", f"移走 state/{ctxalerts.FILE}"))
+    if newer:
+        out.append(Check("warn", ctxalerts.NEWER, "sampan update"))
+    if recent:
+        last = recent[-1]
+        out.append(Check("warn", f"最近 24 小時有 {len(recent)} 次 context 警告沒有人收到（最近一次：{last.get('sender')} → {last.get('target')}，"
+                                 f"約 {ctxalerts._k(last.get('tokens'))}）",
+                         "在 config.toml 設 [notify.<owner>] 並跑 sampan notify test，或用 sampan tree 設上級"))
+    return out
+
+
 def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, which=shutil.which, env=None,
                current=None, latest_fn=None, probe_run=None, platform=sys.platform, daemon_fn=None, rows_fn=status_rows, alive=os.kill,
                start_of=procs.start_time):
@@ -1159,6 +1179,7 @@ def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, whi
             + _notify(cfg, now)
             + _wake(cfg)
             + _ctx(cfg)
+            + _ctx_alerts(cfg, now)
             + _dispatch_store(cfg, run, now, rows_fn, alive, start_of)
             + _transcript_retention(cfg)
             + _hub(cfg, run, now, platform, sampan_path)

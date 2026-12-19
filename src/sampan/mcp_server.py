@@ -22,6 +22,7 @@ from . import (
     channel,
     channel_local,
     channel_remote,
+    ctxalerts,
     ctxguard,
     dispatch,
     folders,
@@ -731,10 +732,23 @@ class Server:
                 store.close()
             except Exception as e:  # noqa: BLE001  the hub's list is optional: say why it is missing
                 warnings.append(f"讀不到遠端機器清單：{e}")
+        self._add_ctx_alerts(out)
         warning = "；".join(w for w in warnings if w)
         if warning:
             out["warning"] = warning
         return out
+
+    def _add_ctx_alerts(self, out):
+        """The caller's own waiting context alerts (read only; inbox_take is what shows them once and removes them). Nothing
+        is added when there are none or the caller is not a session."""
+        try:
+            caller = self._refresh_caller()
+            if caller.name is not None and caller.id:
+                alerts = ctxalerts.alerts_for(self.cfg.state_dir, caller.id, self.now_fn())
+                if alerts:
+                    out["ctx_alerts"] = ctxalerts.as_json(alerts)
+        except Exception:  # noqa: BLE001  a reminder must never break the tool
+            pass
 
     def tool_folder_move(self, args):
         names, dest = args.get("sessions"), args.get("folder")
@@ -1090,7 +1104,9 @@ class Server:
         first = self._own(did)  # before advancing anything
         if send.is_batch_id(did):
             items = self._wait_batch(did, wait)
-            return {"batch": did, "items": [_batch_item(d) for d in items], "skipped": first.batch_skipped}
+            out = {"batch": did, "items": [_batch_item(d) for d in items], "skipped": first.batch_skipped}
+            self._add_ctx_alerts(out)
+            return out
         d = self._wait(did, wait)
         out = {"dispatch": d.id, "state": d.state, "label": send.state_label(d), "to": d.to_name,
                "reply": d.reply, "reason": d.reason}
@@ -1126,6 +1142,7 @@ class Server:
             out["local"] = channel_local.summary(d)
         if (rem := remote.summary(d)) is not None:
             out["remote"] = rem
+        self._add_ctx_alerts(out)
         return out
 
     def _tree_caller(self):
@@ -1253,12 +1270,14 @@ class Server:
         refusal = send.resend_refusal(d)
         if refusal:
             raise ToolError(refusal)
+        all_rows = []
         try:
-            target = send._row_of({r.name: r for r in self._rows()}, d.to_id, d.to_name)
+            all_rows = self._rows()
+            target = send._row_of({r.name: r for r in all_rows}, d.to_id, d.to_name)
         except ToolError:
             target = None  # as the CLI: the resend says its own why, and the launch measures the size again anyway
         r = send.resend(self.cfg, did, now=self.now_fn(), notify=self.caller.name is not None, summary=summary,
-                        context_k=context_k, row=target,
+                        context_k=context_k, row=target, rows=list(all_rows) or None,
                         caller_kind=send.caller_kind(self._refresh_caller()))  # _own looked it up
         if isinstance(r, str):
             raise ToolError(r)

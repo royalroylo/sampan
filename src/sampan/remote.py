@@ -370,7 +370,8 @@ def make_deliver_local(cfg, run, store, now_fn=_utcnow, status_fn=None):
         for name in (env.get("from_session"), stamp.get("sender_machine_name")):
             if isinstance(name, str) and hp.unsafe_name(name, strict=False):
                 raise Rejected("寄件者名稱含不能貼進 session 的控制字元")
-        row = next((r for r in (status_fn or status_rows_light)(cfg, run) if r.name == entry["session"]), None)
+        rows = list((status_fn or status_rows_light)(cfg, run))
+        row = next((r for r in rows if r.name == entry["session"]), None)
         if row is None or row.state != State.RUNNING:
             raise Rejected(f"{entry['session']} 沒在執行")
         stamp = env.get("stamp") or {}
@@ -384,6 +385,7 @@ def make_deliver_local(cfg, run, store, now_fn=_utcnow, status_fn=None):
             return known
         ctx = ctxguard.judge(cfg, "unregistered", row)
         if ctx.action == "block":
+            ctxguard.notify_upstream(cfg, rows, row, ctx, sender=sender, now=now)
             raise Rejected(ctx.remote_text())
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
             for d in items:
@@ -403,6 +405,8 @@ def make_deliver_local(cfg, run, store, now_fn=_utcnow, status_fn=None):
                        **({ctxguard.WARN_KEY: ctx.warn_extra()} if ctx.action == "warn" else {})})
             items.append(d)
         _track(store, d.id)
+        if ctx.action == "warn":
+            ctxguard.notify_upstream(cfg, rows, row, ctx, sender=sender, now=now)
         send._log(cfg, "hub", f"收到遠端訊息 {did}：{sender} → {row.name} {actionlog.body_note(cfg, env.get('body') or '')}")
         return d.id
     return deliver_local

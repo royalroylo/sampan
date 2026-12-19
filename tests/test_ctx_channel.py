@@ -40,6 +40,14 @@ class LocalChannelCtxTest(FlowBase):
         self.assertEqual(d.extra[ctxguard.WARN_KEY]["tokens"], BIG)
         self.assertEqual(d.extra["local"]["channel"], "team")  # the rest of the record is what it was
 
+    def test_a_warn_and_a_block_are_told_to_the_upstream_path(self):
+        from sampan import ctxalerts
+        self.send_tool()
+        self.cfg = with_ctx(self.cfg, "block")
+        self.refused()
+        kinds = [e["kind"] for e in ctxalerts.read(self.cfg.state_dir)[0]["unrouted"]]  # nobody above: kept for doctor
+        self.assertEqual(kinds, ["warn", "block"])
+
     def test_block_mode_refuses_with_the_code_other_and_makes_no_dispatch(self):
         self.cfg = with_ctx(self.cfg, "block")
         why = self.refused()
@@ -94,6 +102,14 @@ class RemoteCtxTest(Setup):
         self.assertIn("超過", str(e.exception))
         self.assertLessEqual(len(str(e.exception)), 100)
         self.assertEqual(self.remote_dispatches(), [])
+
+    def test_a_block_is_told_to_the_upstream_path_with_the_remote_sender_named(self):
+        from sampan import ctxalerts
+        with self.assertRaises(Rejected):
+            self.hook("block")(self.env())
+        e = ctxalerts.read(self.b.cfg.state_dir)[0]["unrouted"]
+        self.assertEqual([(x["kind"], x["target"]) for x in e], [("block", "proj-a")])
+        self.assertIn("laptop", e[0]["sender"])
 
     def test_under_the_limit_goes_in_block_mode(self):
         self.tokens = 100_000

@@ -4,7 +4,7 @@ delivery, named by its receipt), and reply records its answer to one of them. Ne
 Both run inside dispatch.transaction. When the turn after a take ends, and what happens to the messages then, is
 judged by send._check (inbox deliveries), like every other delivery.
 """
-from . import channel, channel_local, deliveries, dispatch, doorbell, send
+from . import channel, channel_local, ctxalerts, deliveries, dispatch, doorbell, send
 from . import hubproto as hp
 from .claude_state import find_transcript
 from .clock import fmt_local, parse_iso
@@ -87,6 +87,10 @@ def take(cfg, caller, *, rows, now, run=None):
     if receipt is not None:
         send._log(cfg, "send", f"派工 {'、'.join(x.id for x in new)}：{caller.name} 用 inbox_take 取走"
                                f"（送達 {receipt}，{len(new)} 則）")
+    # what a send over a context limit left for this session (0.39): after the transaction (ctx-alerts.lock is a leaf), shown
+    # once, not counted in the receipt, nothing to answer; the delivery's own text (stored above) is the take without it
+    if alerts := ctxalerts.render(ctxalerts.consume(cfg.state_dir, caller.id, now)):
+        text = alerts + "\n\n" + text
     return text
 
 

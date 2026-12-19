@@ -152,6 +152,11 @@ def caller_label(caller):
     return TERMINAL_NAME
 
 
+def _sender_name(caller):
+    """The sender as an alert names it: the session's name, or what an agent that is not a session is called."""
+    return caller.name if caller.name is not None else (f"{UNREGISTERED_NAME}（{caller.agent}）" if caller.agent else TERMINAL_NAME)
+
+
 def caller_kind(caller):
     """dispatch.KINDS value of a caller: recorded with the dispatch, so a session that happens to be named like a
     label can never be taken for the terminal or an unregistered agent (or the other way round)."""
@@ -442,7 +447,8 @@ def submit(cfg, run, caller, to, message, *, notify, now, snapshot_fn=None, stat
     if caller.name is not None and caller.name == to:
         return f"不能送給自己（{to}）"
     try:
-        row = _rows(cfg, run, snapshot_fn, status_fn).get(to)
+        all_rows = _rows(cfg, run, snapshot_fn, status_fn)
+        row = all_rows.get(to)
     except RegistryError as e:
         return str(e)
     if row is None and batch is None and hp.parse_target(to) is not None:
@@ -461,7 +467,9 @@ def submit(cfg, run, caller, to, message, *, notify, now, snapshot_fn=None, stat
             return problem
     verdict = ctxguard.judge(cfg, caller_kind(caller), row, sender_id=caller.id if caller.name is not None else "",
                              raw_text=message if raw else None)
+    sender_id = caller.id if caller.name is not None else ""
     if verdict.action == "block":
+        ctxguard.notify_upstream(cfg, all_rows.values(), row, verdict, sender=_sender_name(caller), sender_id=sender_id, now=now)
         return verdict.text()
     r = _create(cfg, caller, to, row.agent, row.profile, message, "queued", now, notify=notify,
                 thread_id=(row.sid or None) if row.agent == "codex" else None, raw=raw, batch=batch, to_id=row.id,
@@ -470,6 +478,8 @@ def submit(cfg, run, caller, to, message, *, notify, now, snapshot_fn=None, stat
                 extra={ctxguard.WARN_KEY: verdict.warn_extra()} if verdict.action == "warn" else None)
     if isinstance(r, str):
         return r
+    if verdict.action == "warn":
+        ctxguard.notify_upstream(cfg, all_rows.values(), row, verdict, sender=_sender_name(caller), sender_id=sender_id, now=now)
     kind = f"{row.agent}，直接送" if raw else row.agent
     _log(cfg, "send", f"派工 {r.id}：{_who(r)} → {to}（{kind}） {actionlog.body_note(cfg, message)}")
     return r
@@ -598,6 +608,18 @@ def submit_batch(cfg, run, caller, names, message, *, raw, notify, now, snapshot
             skipped.append((name, why))
         else:
             targets.append(rows[name])
+    def tell():  # the upstream hears of each target that was over its limit, once, after every transaction is closed
+        for name, v in verdicts.items():
+            ctxguard.notify_upstream(cfg, rows.values(), rows.get(name), v, sender=_sender_name(caller),
+                                     sender_id=caller.id if caller.name is not None else "", now=now)
+    try:
+        return _submit_batch_rest(cfg, caller, message, rows, targets, skipped, verdicts, restore, profile, context_k, raw,
+                                  notify, now)
+    finally:
+        tell()
+
+
+def _submit_batch_rest(cfg, caller, message, rows, targets, skipped, verdicts, restore, profile, context_k, raw, notify, now):
     if not targets:
         return "沒有可以送的 session：" + "；".join(f"{n}：{why}" for n, why in skipped)
     try:
@@ -1503,7 +1525,7 @@ def _settle(conn, items, d, delivery, now):
 
 
 def receipt_marker(delivery_id):
-    """How an inbox delivery shows up in the target's transcript: the first line of the inbox_take result."""
+    """How an inbox delivery shows up in the target's transcript: the receipt line of the inbox_take result (an optional ctx-alert section may come before it)."""
     return f"收據 {delivery_id}"
 
 
@@ -1932,7 +1954,7 @@ def set_summary(cfg, ids, summary):
 
 
 def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row=None, by_person=False,
-           caller_kind=None):
+           caller_kind=None, rows=None):
     """Put a failed, cancelled or done dispatch back in line, as one transaction: its links to the deliveries it was
     in are archived (a reply to one of those is late history and never finishes it), and it is queued again with no
     reason, sent / done times or cached reply. It keeps its id, created (its place in line and in its batch) and every
@@ -1941,15 +1963,17 @@ def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row
     context_k: the sender's new number for a reattach of a big conversation (the old one never carries over: it was
     about the conversation as it was). row: the target's StatusRow when the caller has it; a restore dispatch of an agent
     whose target is stopped is then measured again at once (it is anyway when the launch is claimed).
-    by_person: the CLI's resend (a person has no context_k to pass): a refusal for size then says to reattach first."""
+    by_person: the CLI's resend (a person has no context_k to pass): a refusal for size then says to reattach first.
+    rows: the status rows, for finding the upstream of a send over its limit (just row when missing)."""
     now = now or _utcnow()
-    verdict = ctxguard.OK
+    verdict, old = ctxguard.OK, None
     if row is not None:  # the size check (0.39): read the dispatch first, outside the lock; measured once
         old = next((x for x in dispatch.load(cfg.state_dir, ids=[did]) if x.id == did), None)
         if old is not None and not resend_refusal(old):
             kind = "terminal" if by_person else (caller_kind or "session")
             verdict = ctxguard.judge(cfg, kind, row, sender_id=old.from_id, raw_text=old.text if old.raw else None)
             if verdict.action == "block":
+                ctxguard.notify_upstream(cfg, rows or [row], row, verdict, sender=old.from_name, sender_id=old.from_id, now=now)
                 return verdict.text()
     try:
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days, ids=[did]) as items:
@@ -1986,6 +2010,8 @@ def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row
     except (dispatch.DispatchError, OSError) as e:
         return str(e)
     _log(cfg, "send", f"派工 {did}：重送（給 {result.to_name}）")
+    if verdict.action == "warn":
+        ctxguard.notify_upstream(cfg, rows or [row], row, verdict, sender=old.from_name, sender_id=old.from_id, now=now)
     return result
 
 

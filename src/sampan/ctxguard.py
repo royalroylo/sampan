@@ -2,9 +2,9 @@
 
 Stage 1 holds the limit lookup; the judgement and the notices come in later stages."""
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from . import ctxcheck, ctxstore, tree
+from . import actionlog, ctxalerts, ctxcheck, ctxstore, dispatch, heartbeat, procs, tree
 from .status import State
 
 
@@ -98,3 +98,153 @@ def warning_of(d):
     if not isinstance(w, dict) or not isinstance(w.get("tokens"), int) or not isinstance(w.get("limit"), int):
         return ""
     return Verdict("warn", w["tokens"], w["limit"], str(w.get("source") or ""), d.to_name).text()
+
+
+# ---------- telling the upstream (stage 5) ----------
+NOTIFY_TIMEOUT_MAX_S = 5  # a send must not wait longer than this for a person's notify command
+ALERT_TEXT = "「{sender}」要送訊息給「{target}」，對象 context 約 {need}k（門檻 {limit}k），{what}"
+
+
+@dataclass(frozen=True)
+class Upstream:
+    kind: str  # "session" (a running upstream session), "owner" (a person: its [notify.<owner>]) or "none"
+    row: object = None
+    owner: str = ""
+
+
+@dataclass(frozen=True)
+class Alert:
+    upstream: Upstream
+    sender: str
+    sender_id: str
+    target: str
+    target_id: str
+    tokens: int
+    limit: int
+    kind: str  # "warn" (sent anyway) or "block"
+
+    def text(self):
+        c = ctxalerts.clean_name
+        return ALERT_TEXT.format(sender=c(self.sender), target=c(self.target), need=ctxcheck.need_k(self.tokens),
+                                 limit=ctxcheck._k(self.limit), what="已擋下" if self.kind == "block" else "已照送")
+
+
+def manager_of(row):
+    """The channel manager of a session (P4): there is none yet."""
+    return None
+
+
+def upstream_for(cfg, rows, row, *, sender_id=""):
+    """Who is told about a send to row: the nearest running session above it in the confirmed tree, else (a person) its
+    owner, else nobody. A tree that cannot be read counts as no tree. rows: the status rows."""
+    try:
+        tr = tree.load(cfg.state_dir)
+    except tree.TreeError:
+        tr = tree.Tree()
+    by_id = {r.id: r for r in rows if getattr(r, "id", "")}
+    up, cur, seen = None, row.id, {row.id}
+    while up is None:
+        parent = tree.effective_parent(tr, cur)
+        if not parent or parent in seen:
+            break
+        seen.add(parent)
+        cand = by_id.get(parent)
+        if cand is not None and cand.state == State.RUNNING:
+            up = cand
+        cur = parent
+    manager = manager_of(row)
+    if up is None and manager is not None:
+        up = manager
+    owner = tree.effective_owner(cfg, tr, up or row)[0] or tree.effective_owner(cfg, tr, row)[0]
+    if up is not None:
+        return Upstream("session", up, owner)
+    return Upstream("owner" if owner else "none", None, owner)
+
+
+def plan_alert(cfg, rows, row, verdict, *, sender, sender_id=""):
+    """The Alert for a send that judge said warn or block, or None (nothing to tell, or the upstream is the sender)."""
+    if verdict.action not in ("warn", "block") or row is None:
+        return None
+    up = upstream_for(cfg, rows, row, sender_id=sender_id)
+    if up.kind == "session" and sender_id and up.row.id == sender_id:
+        return None
+    return Alert(up, sender, sender_id, getattr(row, "name", "") or getattr(row, "tmux", ""), row.id, verdict.tokens,
+                 verdict.limit, verdict.action)
+
+
+def _beat(cfg, row, now):
+    """Does the upstream session have a live MCP heartbeat (it will take its inbox)? Read outside every lock."""
+    try:
+        conn = dispatch._open(cfg.state_dir, fresh_ok=False)
+    except dispatch.DispatchError:
+        return False
+    if conn is None:
+        return False
+    try:
+        return heartbeat.valid(conn, session_id=row.id, conversation=row.sid, now=now, local=True,
+                               start_of=lambda pid: procs.start_time(pid)) is not None
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        conn.close()
+
+
+def deliver_alert(cfg, alert, now, *, known_ids=None, run_command=None):
+    """Tell the upstream (no dispatch, no ring). A session with a live heartbeat: an entry in ctx-alerts.json, shown at
+    its next inbox_take / list_sessions / dispatch_result. Otherwise a person whose [notify.<owner>] passed `notify test`
+    and is not stale: its command (30 minutes apart per target and owner, at most 5 seconds). Otherwise nobody: unrouted
+    (doctor shows it). Everything is logged after the locks are gone. Never raises."""
+    log = []
+    try:
+        _deliver(cfg, alert, now, known_ids, run_command, log)
+    except Exception as e:  # noqa: BLE001  telling the upstream must never stop a send
+        log.append(f"通知上游失敗（{type(e).__name__}）")
+    if log:
+        actionlog.append(cfg, "ctx", log)
+
+
+def _unrouted(cfg, alert, now, log, why):
+    log.append(f"ctx 警告沒有人收到（{why}）：{alert.sender} → {alert.target}，約 {ctxcheck.need_k(alert.tokens)}k")
+    try:
+        log += _expired_lines(ctxalerts.add_unrouted(cfg.state_dir, alert.sender, alert.target, alert.tokens, alert.limit, alert.kind, now))
+    except ctxalerts.Skipped as e:
+        log.append(f"ctx 警告記不下來：{e}")
+
+
+def _expired_lines(expired):
+    return [f"ctx 提醒過期沒被看到：{e.get('sender')} → {e.get('target')}" for e in expired]
+
+
+def _deliver(cfg, alert, now, known_ids, run_command, log):
+    from . import notify  # lazy: notify -> treecmd -> send -> ctxguard
+    up = alert.upstream
+    if up.kind == "session" and _beat(cfg, up.row, now):
+        try:
+            log += _expired_lines(ctxalerts.add(cfg.state_dir, up.row.id, alert.sender, alert.target, alert.tokens, alert.limit,
+                                                alert.kind, now, known_ids))
+            return
+        except ctxalerts.Skipped as e:
+            log.append(f"ctx 提醒丟掉了（{e}）：{alert.sender} → {alert.target}")
+            return
+    ncfg = cfg.notify.get(up.owner) if up.owner else None
+    record = notify.load(cfg.state_dir).get(up.owner) if ncfg is not None else None
+    if (ncfg is None or ncfg.problems or not ncfg.command or not record or not notify.is_current(record, ncfg)
+            or notify.stale(record, now)):
+        return _unrouted(cfg, alert, now, log, "沒有上游 session 收得到，也沒有通過 notify test 的通知")
+    if not ctxalerts.claim(cfg.state_dir, f"{alert.target_id}:{up.owner}", now):
+        return  # told 30 minutes ago
+    res = (run_command or notify.run_command)(replace(ncfg, timeout_s=min(ncfg.timeout_s, NOTIFY_TIMEOUT_MAX_S)), alert.text())
+    if not res.ok:
+        _unrouted(cfg, alert, now, log, "通知指令失敗或逾時")
+
+
+def notify_upstream(cfg, rows, row, verdict, *, sender, sender_id="", now=None):
+    """plan_alert and deliver_alert in one: call it after every transaction is closed. Never raises."""
+    try:
+        from .clock import now_dt
+        rows = list(rows)
+        alert = plan_alert(cfg, rows, row, verdict, sender=sender, sender_id=sender_id)
+        if alert is not None:
+            deliver_alert(cfg, alert, now or now_dt(), known_ids={r.id for r in rows if getattr(r, "id", "")} or None)
+    except Exception:  # noqa: BLE001
+        pass

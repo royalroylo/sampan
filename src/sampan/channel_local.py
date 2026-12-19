@@ -315,6 +315,17 @@ def _refusal(code, why):
 
 
 def send(cfg, run, caller, channel_name, to, message, *, now, nonce, store=None, status_fn=None, permission=None):
+    """_send, then the upstream of a target that was over its limit hears of it (after remote.db and the dispatches lock are gone)."""
+    seen = {}
+    result = _send(cfg, run, caller, channel_name, to, message, now=now, nonce=nonce, store=store, status_fn=status_fn,
+                   permission=permission, seen=seen)
+    ctx = seen.get("ctx")
+    if ctx is not None and (ctx.action == "block" or not isinstance(result, str)):
+        ctxguard.notify_upstream(cfg, seen["rows"], seen["row"], ctx, sender=caller.name, sender_id=caller.id, now=now)
+    return result
+
+
+def _send(cfg, run, caller, channel_name, to, message, *, now, nonce, store, status_fn, permission, seen):
     """Queue a message of a member of a local channel to another member of it. The dispatch, or why not (a str). The caller
     has been identified just now as a session of this machine; nonce: that of the MCP server asking (it must be the one
     whose heartbeat counts for the caller). Both ends are checked (and both heartbeats), then the
@@ -353,6 +364,7 @@ def send(cfg, run, caller, channel_name, to, message, *, now, nonce, store=None,
         # the size check reads the end of one transcript while remote.db is held: the permission check just above reads the
         # session too, and finding the target before the lock would repeat the whole member lookup (measured in stage 4)
         ctx = ctxguard.judge(cfg, "session", row, sender_id=caller.id)
+        seen.update(ctx=ctx, row=row, rows=rows)
         if ctx.action == "block":
             return _refusal("other", ctx.text())
         try:
