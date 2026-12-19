@@ -8,23 +8,49 @@ on:
 permissions:
   contents: read
 
+# a new push to a pull request cancels its running tests (main is never cancelled)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
-    name: test (${{ matrix.os }}, py${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
+    name: test (${{ matrix.name }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
-        python: ["3.11", "3.12", "3.13"]
+        include:
+          # the self-hosted Mac (user sampanci) cannot connect to 127.0.0.1 / ::1: tests that need it skip there
+          - name: macos
+            runs-on: [self-hosted, macOS, sampan-ci]
+            python: "3.12"
+            no-loopback: "1"
+          - name: ubuntu-latest
+            runs-on: ubuntu-latest
+            python: "3.11"
+          - name: ubuntu-latest
+            runs-on: ubuntu-latest
+            python: "3.12"
+          - name: ubuntu-latest
+            runs-on: ubuntu-latest
+            python: "3.13"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
+        env:
+          UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/uv-python  # CPython is not kept in the runner user's home between jobs
         with:
           python-version: ${{ matrix.python }}
       # No tmux install needed: the test suite never starts a real tmux
       # (tests/guard.py blocks it); live behaviour is covered by scripts/linux-smoke.
       - name: Unit tests
+        env:
+          SAMPAN_CI_NO_LOOPBACK: ${{ matrix.no-loopback }}
+          UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/uv-python
         run: uv run python -m unittest discover -s tests -t .
 
   hub:
@@ -32,8 +58,10 @@ jobs:
     name: test hub extra (ubuntu-latest, py3.12)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
         with:
           python-version: "3.12"
       - name: Unit tests with the hub extra
@@ -42,7 +70,9 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
       - name: Ruff
         run: uvx ruff check
