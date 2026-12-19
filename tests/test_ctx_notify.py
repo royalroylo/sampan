@@ -181,6 +181,51 @@ class OtherPathsTest(Notice):
         self.assertEqual([e["sender"] for e in self.alerts()], ["a"])
 
 
+class BatchAndLockTest(Notice):
+    def test_a_warn_for_a_batch_that_was_not_made_is_not_told_but_a_block_is(self):
+        self.beat()
+        with mock.patch("sampan.send._record", side_effect=dispatch.DispatchError("db busy")):
+            r = send.submit_batch(self.cfg, runner(), CALLER_A, ["b"], "hi", raw=False, notify=False, now=NOW, status_fn=self.status_fn)
+        self.assertIsInstance(r, str)
+        self.assertEqual(self.alerts(), [])  # "sent anyway" would have been untrue
+        self.mode("block")
+        send.submit_batch(self.cfg, runner(), CALLER_A, ["b"], "hi", raw=False, notify=False, now=NOW, status_fn=self.status_fn)
+        self.assertEqual([e["kind"] for e in self.alerts()], ["block"])
+
+    def test_the_dispatch_lock_is_free_when_the_upstream_is_told(self):
+        import fcntl
+        taken = []
+
+        def probe(cfg, alert, now, **kw):
+            fd = os.open(cfg.state_dir / "dispatches.lock", os.O_WRONLY | os.O_CREAT)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises when somebody holds it
+                taken.append(alert.kind)
+            finally:
+                os.close(fd)
+        with mock.patch("sampan.ctxguard.deliver_alert", side_effect=probe):
+            self.submit()  # warn
+            self.mode("block")
+            self.submit()  # block
+            send.submit_batch(self.cfg, runner(), CALLER_A, ["b"], "hi", raw=False, notify=False, now=NOW, status_fn=self.status_fn)
+            self.mode("warn")
+            d = self.submit()
+            with dispatch.transaction(self.cfg.state_dir) as items:
+                next(x for x in items if x.id == d.id).state = "failed"
+            send.resend(self.cfg, d.id, now=NOW, row=self.rows["b"], rows=list(self.rows.values()), caller_kind="session")
+        self.assertEqual(taken, ["warn", "block", "block", "warn", "warn"])
+
+    def test_the_text_names_the_upstream_or_the_owner(self):
+        self.assertIn("請找上游 z", self.submit_text())
+        self.owner()
+        self.set_parent(ID_B, "")  # no upstream session any more
+        self.assertIn("沒有上游 session，請找 owner1", self.submit_text())
+
+    def submit_text(self):
+        self.mode("block")
+        return self.submit()
+
+
 class PersonTest(Notice):
     def test_a_session_upstream_without_a_heartbeat_goes_to_the_owner(self):
         self.owner()
@@ -258,6 +303,12 @@ class NobodyTest(Notice):
         titles = [c.title for c in doctor._ctx_alerts(self.cfg, NOW)] + [c.title for c in doctor._ctx(self.cfg)]
         self.assertTrue(any("gone-id-" in t and "ctx-alerts.json" in t for t in titles), titles)
         self.assertTrue(any("forgotte" in t and "ctx.json" in t for t in titles), titles)
+
+    def test_doctor_says_when_a_roles_key_could_never_be_set(self):
+        cfg = dataclasses.replace(self.cfg, ctx=config.CtxCfg("warn", 250_000, (("PM Team", 300_000), ("pm", 400_000)), True))
+        titles = [c.title for c in doctor._ctx(cfg)]
+        self.assertTrue(any("PM Team" in t for t in titles), titles)
+        self.assertFalse(any("'pm'" in t for t in titles))
 
     def test_doctor_says_nothing_without_the_file(self):
         self.assertEqual(doctor._ctx_alerts(self.cfg, NOW), [])

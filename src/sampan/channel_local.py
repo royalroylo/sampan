@@ -363,7 +363,7 @@ def _send(cfg, run, caller, channel_name, to, message, *, now, nonce, store, sta
         row = next((r for r in rows if r.id == target["session_id"]), None)
         # the size check reads the end of one transcript while remote.db is held: the permission check just above reads the
         # session too, and finding the target before the lock would repeat the whole member lookup (measured in stage 4)
-        ctx = ctxguard.judge(cfg, "session", row, sender_id=caller.id)
+        ctx = ctxguard.judge(cfg, "session", row, sender_id=caller.id, rows=rows)
         seen.update(ctx=ctx, row=row, rows=rows)
         if ctx.action == "block":
             return _refusal("other", ctx.text())

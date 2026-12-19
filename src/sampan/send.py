@@ -466,7 +466,7 @@ def submit(cfg, run, caller, to, message, *, notify, now, snapshot_fn=None, stat
         if problem := ctxcheck.restore_problem(cfg, row, context_k):
             return problem
     verdict = ctxguard.judge(cfg, caller_kind(caller), row, sender_id=caller.id if caller.name is not None else "",
-                             raw_text=message if raw else None)
+                             raw_text=message if raw else None, rows=all_rows.values())
     sender_id = caller.id if caller.name is not None else ""
     if verdict.action == "block":
         ctxguard.notify_upstream(cfg, all_rows.values(), row, verdict, sender=_sender_name(caller), sender_id=sender_id, now=now)
@@ -550,7 +550,8 @@ def _new_batch_id(items):
     return "b" + dispatch.new_id(used)
 
 
-def _skip_reason(cfg, caller, name, row, raw, restore=False, profile=None, context_k=None, raw_text=None, verdicts=None):
+def _skip_reason(cfg, caller, name, row, raw, restore=False, profile=None, context_k=None, raw_text=None, verdicts=None,
+                 rows=None):
     """Why a batch does not send to name (its StatusRow, or None) now, or None. Only a running, idle session is sent
     to: a batch never queues. The one exception is restore: a stopped session is queued, and reattached (a few at a
     time, see send_restore) before its message goes."""
@@ -570,7 +571,7 @@ def _skip_reason(cfg, caller, name, row, raw, restore=False, profile=None, conte
     if row.agent_status not in READY:
         return BUSY.get(row.agent_status, "看不出對方是否閒著")
     verdict = ctxguard.judge(cfg, caller_kind(caller), row, sender_id=caller.id if caller.name is not None else "",
-                             raw_text=raw_text)
+                             raw_text=raw_text, rows=rows)
     if verdicts is not None:
         verdicts[name] = verdict
     return verdict.text() if verdict.action == "block" else None
@@ -603,20 +604,27 @@ def submit_batch(cfg, run, caller, names, message, *, raw, notify, now, snapshot
     targets, skipped, verdicts = [], [], {}
     for name in dict.fromkeys(names):
         why = _skip_reason(cfg, caller, name, rows.get(name), raw, restore, profile, context_k.get(name),
-                           raw_text=message if raw else None, verdicts=verdicts)
+                           raw_text=message if raw else None, verdicts=verdicts, rows=rows.values())
         if why:
             skipped.append((name, why))
         else:
             targets.append(rows[name])
-    def tell():  # the upstream hears of each target that was over its limit, once, after every transaction is closed
+    def tell(result):
+        """The upstream hears of each target over its limit, after every transaction is closed: a block always, a warn only
+        for a message that really went (a skipped or failed one was not "sent anyway")."""
+        sent = {d.to_name for d in result.items} if isinstance(result, Batch) else set()
         for name, v in verdicts.items():
-            ctxguard.notify_upstream(cfg, rows.values(), rows.get(name), v, sender=_sender_name(caller),
-                                     sender_id=caller.id if caller.name is not None else "", now=now)
+            if v.action == "block" or name in sent:
+                ctxguard.notify_upstream(cfg, rows.values(), rows.get(name), v, sender=_sender_name(caller),
+                                         sender_id=caller.id if caller.name is not None else "", now=now)
+
+    result = None
     try:
-        return _submit_batch_rest(cfg, caller, message, rows, targets, skipped, verdicts, restore, profile, context_k, raw,
-                                  notify, now)
+        result = _submit_batch_rest(cfg, caller, message, rows, targets, skipped, verdicts, restore, profile, context_k, raw,
+                                    notify, now)
+        return result
     finally:
-        tell()
+        tell(result)
 
 
 def _submit_batch_rest(cfg, caller, message, rows, targets, skipped, verdicts, restore, profile, context_k, raw, notify, now):
@@ -1971,7 +1979,8 @@ def resend(cfg, did, *, now=None, notify=None, summary=None, context_k=None, row
         old = next((x for x in dispatch.load(cfg.state_dir, ids=[did]) if x.id == did), None)
         if old is not None and not resend_refusal(old):
             kind = "terminal" if by_person else (caller_kind or "session")
-            verdict = ctxguard.judge(cfg, kind, row, sender_id=old.from_id, raw_text=old.text if old.raw else None)
+            verdict = ctxguard.judge(cfg, kind, row, sender_id=old.from_id, raw_text=old.text if old.raw else None,
+                                   rows=rows or [row])
             if verdict.action == "block":
                 ctxguard.notify_upstream(cfg, rows or [row], row, verdict, sender=old.from_name, sender_id=old.from_id, now=now)
                 return verdict.text()

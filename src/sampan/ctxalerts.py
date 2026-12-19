@@ -66,7 +66,8 @@ def read(state_dir):
         data = json.loads(raw)
     except ValueError:
         return _blank(), "不是預期的格式", False
-    if not isinstance(data, dict) or isinstance(data.get("version"), bool) or not isinstance(data.get("version"), int):
+    if (not isinstance(data, dict) or isinstance(data.get("version"), bool) or not isinstance(data.get("version"), int)
+            or data["version"] < 1):
         return _blank(), "不是預期的格式", False
     out = _blank()
     if isinstance(data.get("alerts"), dict):
@@ -217,7 +218,7 @@ def render(entries):
         at = _at(e)
         when = at.astimezone().strftime("%H:%M") if at else "?"
         n = f"，共 {e['count']} 次" if isinstance(e.get("count"), int) and e["count"] > 1 else ""
-        lines.append(f"- 「{e.get('sender')}」要送訊息給「{e.get('target')}」，對象 context 約 {_k(e.get('tokens'))}（門檻 {_k(e.get('limit'))}），"
+        lines.append(f"- 「{clean_name(e.get('sender'))}」要送訊息給「{clean_name(e.get('target'))}」，對象 context 約 {_k(e.get('tokens'))}（門檻 {_k(e.get('limit'))}），"
                      f"{'已擋下' if e.get('kind') == 'block' else '已照送'}（{when}{n}）")
     return "\n".join(lines)
 

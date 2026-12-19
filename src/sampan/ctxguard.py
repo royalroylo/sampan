@@ -39,15 +39,17 @@ class Verdict:
     limit: int | None = None
     source: str = ""
     name: str = ""
+    hint: str = ""  # who to turn to: the upstream session, or the owner when there is none (empty when the rows were not given)
 
     def warn_extra(self):
-        return {"tokens": self.tokens, "limit": self.limit, "source": self.source}
+        return {"tokens": self.tokens, "limit": self.limit, "source": self.source, **({"hint": self.hint} if self.hint else {})}
 
     def text(self):
         """The sentence for the sender (warn: sent anyway; block: not sent)."""
         why = {"session": "這個 session 自己的門檻", "default": "[ctx] limit"}.get(self.source) or f"標籤 {self.source.split(':', 1)[-1]}"
         fmt = WARN_TEXT if self.action == "warn" else BLOCK_TEXT
-        return fmt.format(name=self.name, need=ctxcheck.need_k(self.tokens), limit=ctxcheck._k(self.limit), why=why)
+        out = fmt.format(name=self.name, need=ctxcheck.need_k(self.tokens), limit=ctxcheck._k(self.limit), why=why)
+        return f"{out}（{self.hint}）" if self.hint else out
 
     def remote_text(self):
         return REMOTE_BLOCK_TEXT.format(need=ctxcheck.need_k(self.tokens), limit=ctxcheck._k(self.limit))
@@ -66,11 +68,11 @@ def _from_child_to_confirmed_parent(cfg, sender_id, target_id):
         return False
 
 
-def judge(cfg, kind, row, *, sender_id="", raw_text=None, tokens_fn=None):
+def judge(cfg, kind, row, *, sender_id="", raw_text=None, tokens_fn=None, rows=None):
     """Is a send to row (a StatusRow) over the target's context limit? kind: send.caller_kind of the sender ("terminal"
     is never checked; a remote sender is never "terminal"). Rules in order: Codex target; terminal sender; raw
     /clear and /compact; target not running; size unknown; under the limit; the sender's own confirmed parent (warn
-    only); [ctx] mode. Never raises: a check that cannot run lets the send through."""
+    only); [ctx] mode. rows (the status rows): given, a warn or block names who to turn to (the upstream, else the owner). Never raises: a check that cannot run lets the send through."""
     try:
         if row is None or row.agent != "claude" or kind == "terminal":
             return OK
@@ -85,9 +87,10 @@ def judge(cfg, kind, row, *, sender_id="", raw_text=None, tokens_fn=None):
         if tokens <= limit:
             return OK
         name = getattr(row, "name", "") or getattr(row, "tmux", "")
+        hint = _hint(cfg, rows, row, sender_id) if rows is not None else ""
         if cfg.ctx.mode == "warn" or _from_child_to_confirmed_parent(cfg, sender_id, row.id):
-            return Verdict("warn", tokens, limit, source, name)
-        return Verdict("block", tokens, limit, source, name)
+            return Verdict("warn", tokens, limit, source, name, hint)
+        return Verdict("block", tokens, limit, source, name, hint)
     except Exception:  # noqa: BLE001  a broken check must never stop a send
         return OK
 
@@ -97,7 +100,7 @@ def warning_of(d):
     w = d.extra.get(WARN_KEY) if isinstance(getattr(d, "extra", None), dict) else None
     if not isinstance(w, dict) or not isinstance(w.get("tokens"), int) or not isinstance(w.get("limit"), int):
         return ""
-    return Verdict("warn", w["tokens"], w["limit"], str(w.get("source") or ""), d.to_name).text()
+    return Verdict("warn", w["tokens"], w["limit"], str(w.get("source") or ""), d.to_name, str(w.get("hint") or "")[:100]).text()
 
 
 # ---------- telling the upstream (stage 5) ----------
@@ -248,3 +251,16 @@ def notify_upstream(cfg, rows, row, verdict, *, sender, sender_id="", now=None):
             deliver_alert(cfg, alert, now or now_dt(), known_ids={r.id for r in rows if getattr(r, "id", "")} or None)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _hint(cfg, rows, row, sender_id):
+    """"請找上游 X", or "沒有上游 session，請找 <owner>", or "" (nobody is known). Never raises."""
+    try:
+        up = upstream_for(cfg, list(rows), row, sender_id=sender_id)
+        if up.kind == "session" and up.row.id != sender_id:
+            return f"請找上游 {ctxalerts.clean_name(up.row.name)}"
+        if up.owner:
+            return f"沒有上游 session，請找 {ctxalerts.clean_name(up.owner)}"
+    except Exception:  # noqa: BLE001
+        pass
+    return ""

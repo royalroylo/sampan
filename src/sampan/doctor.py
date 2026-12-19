@@ -541,6 +541,9 @@ def _ctx(cfg):
         ents = ctxstore.load(cfg.state_dir)
     except ctxstore.CtxError as e:
         return out + [Check("warn", f"{e}：送訊息前的 context 檢查先當作沒有個別設定", "移走 state/ctx.json 後，在終端機重新 sampan ctx limit／role")]
+    from .ctxcmd import LABEL
+    out += [Check("info", f"[ctx.roles] 的標籤 {k!r} 不符合 sampan ctx role 的格式（小寫英數、_、-，1 到 20 字）：設不出這個標籤，這一項用不到", "改 config.toml 的 [ctx.roles]")
+            for k, _v in c.roles if not LABEL.match(k)]
     if not c.explicit and not ents:
         return out
     try:

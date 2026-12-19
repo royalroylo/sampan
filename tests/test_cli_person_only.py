@@ -86,6 +86,15 @@ class PersonOnlyTest(Base):
         self.assertEqual(rc, 2)
         self.assertIn("查不出是誰在執行（讀不到行程表）", text)
 
+    def test_ctx_role_and_limit_with_a_lookup_that_fails_are_refused_and_write_nothing(self):
+        for argv in (["ctx", "role", "x", "pm"], ["ctx", "limit", "x", "300k"], ["ctx", "role", "x", "--clear"]):
+            with self.subTest(argv):
+                rc, text = self.run_cli(argv, lookup=unsure_lookup)
+                self.assertEqual(rc, 2)
+                self.assertIn("查不出是誰在執行（讀不到行程表）", text)
+                self.assertFalse((self.cfg.state_dir / "ctx.json").exists())
+                self.assertFalse((self.cfg.state_dir / "tree.json").exists())
+
     def test_a_lookup_that_raises_something_else_is_refused_too(self):
         def boom(cfg, run):
             raise OSError("no ps")

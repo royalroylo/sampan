@@ -66,7 +66,7 @@ MCP `list_sessions` 頂層多一個 `limits`：`running`、`starting`、`limit`�
 | `limit` | `250000` | 一般門檻（tokens），10000 到 2000000 |
 | `[ctx.roles]` | `pm = 400000` | 標籤對門檻。寫了這一張就**整張取代**預設（沒寫 `pm` 時，標 `pm` 的 session 用 `limit`，`doctor` 會說） |
 
-個別 session 的門檻與標籤放在狀態資料夾的 `ctx.json`（以登記表 id 為鍵）與 `ctx.lock`，由人用 `sampan ctx limit`／`sampan ctx role` 設定（0.39 階段 2）。取值順序：個別 `limit` → 標籤對照 `[ctx.roles]` → `[ctx] limit`。舊版會忽略這些。
+個別 session 的門檻與標籤放在狀態資料夾的 `ctx.json`（以登記表 id 為鍵）與 `ctx.lock`，由人用 `sampan ctx limit`／`sampan ctx role` 設定。取值順序：個別 `limit` → 標籤對照 `[ctx.roles]` → `[ctx] limit`。舊版會忽略這些。
 
 超過門檻時給上游的提醒放在 `ctx-alerts.json`（與 `ctx-alerts.lock`；只有 sampan 自己寫，舊版不讀；較新版本寫的只讀不改）：每個上游最多 10 筆、2 小時過期、看過就消失；沒人收到的記在這裡讓 `doctor` 顯示 24 小時。
 

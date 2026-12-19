@@ -1,5 +1,7 @@
 """0.39 P2 stage 4: the size check on a local channel message and on a message from another machine (machine/session)."""
 import dataclasses
+import fcntl
+import os
 import unittest
 from unittest import mock
 
@@ -14,6 +16,18 @@ BIG = 320_000
 
 def with_ctx(cfg, mode="warn"):
     return dataclasses.replace(cfg, ctx=config.CtxCfg(mode, 250_000, (("pm", 400_000),), True))
+
+
+def lock_probe(taken):
+    """A stand-in for ctxguard.deliver_alert that notes whether dispatches.lock was free when it was called."""
+    def probe(cfg, alert, now, **kw):
+        fd = os.open(cfg.state_dir / "dispatches.lock", os.O_WRONLY | os.O_CREAT)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            taken.append(alert.kind)
+        finally:
+            os.close(fd)
+    return probe
 
 
 class LocalChannelCtxTest(FlowBase):
@@ -47,6 +61,14 @@ class LocalChannelCtxTest(FlowBase):
         self.refused()
         kinds = [e["kind"] for e in ctxalerts.read(self.cfg.state_dir)[0]["unrouted"]]  # nobody above: kept for doctor
         self.assertEqual(kinds, ["warn", "block"])
+
+    def test_the_dispatch_lock_is_free_when_the_upstream_is_told(self):
+        taken = []
+        with mock.patch("sampan.ctxguard.deliver_alert", side_effect=lock_probe(taken)):
+            self.send_tool()
+            self.cfg = with_ctx(self.cfg, "block")
+            self.refused()
+        self.assertEqual(taken, ["warn", "block"])
 
     def test_block_mode_refuses_with_the_code_other_and_makes_no_dispatch(self):
         self.cfg = with_ctx(self.cfg, "block")
@@ -110,6 +132,14 @@ class RemoteCtxTest(Setup):
         e = ctxalerts.read(self.b.cfg.state_dir)[0]["unrouted"]
         self.assertEqual([(x["kind"], x["target"]) for x in e], [("block", "proj-a")])
         self.assertIn("laptop", e[0]["sender"])
+
+    def test_the_dispatch_lock_is_free_when_the_upstream_is_told(self):
+        taken = []
+        with mock.patch("sampan.ctxguard.deliver_alert", side_effect=lock_probe(taken)):
+            self.hook("warn")(self.env())
+            with self.assertRaises(Rejected):
+                self.hook("block")(self.env())  # the same envelope again would be found; a new one is judged
+        self.assertEqual(taken, ["warn", "block"])
 
     def test_under_the_limit_goes_in_block_mode(self):
         self.tokens = 100_000
