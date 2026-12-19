@@ -249,6 +249,16 @@ class NobodyTest(Notice):
         self.assertNotIsInstance(self.submit(), str)
         self.assertTrue(any("ctx-alerts.json" in c.title for c in doctor._ctx_alerts(self.cfg, NOW)))
 
+    def test_doctor_names_an_upstream_the_registry_forgot_and_a_forgotten_ctx_json_entry(self):
+        from sampan import ctxstore
+        from sampan.registry import Row, write_rows
+        write_rows(self.cfg.registry_path, [Row("b", "claude", "alice", SID_B, "/c", id=ID_B)], "t", self.cfg.history_dir)
+        ctxalerts.add(self.cfg.state_dir, "gone-id-0000", "a", "b", 1, 1, "warn", NOW)
+        ctxstore.set_field(self.cfg.state_dir, "forgotten-1234", "limit", 300_000)
+        titles = [c.title for c in doctor._ctx_alerts(self.cfg, NOW)] + [c.title for c in doctor._ctx(self.cfg)]
+        self.assertTrue(any("gone-id-" in t and "ctx-alerts.json" in t for t in titles), titles)
+        self.assertTrue(any("forgotte" in t and "ctx.json" in t for t in titles), titles)
+
     def test_doctor_says_nothing_without_the_file(self):
         self.assertEqual(doctor._ctx_alerts(self.cfg, NOW), [])
 

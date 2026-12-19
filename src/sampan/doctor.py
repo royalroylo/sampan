@@ -548,6 +548,10 @@ def _ctx(cfg):
     except RegistryError:
         regs = {}
     roles = dict(c.roles)
+    gone = sorted(sid for sid in ents if regs and sid not in regs)
+    if gone:
+        out.append(Check("info", f"ctx.json 有 {len(gone)} 個 session 已不在登記表：{'、'.join(i[:8] for i in gone)}",
+                         "不影響送訊息；要清掉就在終端機對還在的 session 重設，或移走 state/ctx.json"))
     for sid, e in sorted(ents.items()):
         name = regs[sid].tmux if sid in regs else sid[:8]
         role = e.get("role")
@@ -1141,8 +1145,15 @@ def _ctx_alerts(cfg, now):
     from . import ctxalerts
     if not (cfg.state_dir / ctxalerts.FILE).exists():
         return []
-    recent, _orphans, problem, newer = ctxalerts.report(cfg.state_dir, now, None)
+    try:
+        known = {r.id for r in load_rows(cfg.registry_path, codex_profile=cfg.codex.profile) if r.id} or None
+    except RegistryError:
+        known = None
+    recent, orphans, problem, newer = ctxalerts.report(cfg.state_dir, now, known)
     out = []
+    if orphans:
+        out.append(Check("info", f"{ctxalerts.FILE} 有 {len(orphans)} 個上游 session 已不在登記表：{'、'.join(i[:8] for i in orphans)}",
+                         "下一次寫入時會自動清掉"))
     if problem:
         out.append(Check("warn", f"{ctxalerts.FILE} {problem}：context 提醒先當作沒有", f"移走 state/{ctxalerts.FILE}"))
     if newer:

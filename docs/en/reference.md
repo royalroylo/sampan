@@ -68,6 +68,8 @@ The state folder also holds `wake.json` (the switches, keyed by registry id), `w
 
 A session's own limit and label live in `ctx.json` in the state folder (keyed by registry id; with `ctx.lock`), set by a person with `sampan ctx limit` / `sampan ctx role` (0.39 stage 2). Lookup order: the session's own `limit` → its label in `[ctx.roles]` → `[ctx] limit`. Older versions ignore these.
 
+The reminders for the upstream of a send over a limit are kept in `ctx-alerts.json` (with `ctx-alerts.lock`; only sampan writes it, older versions never read it, one a later version wrote is read only): at most 10 per upstream, 2 hours, gone once shown; what nobody received is kept here for `doctor` to show for 24 hours.
+
 ## `registry.json` (`version = 3`, in the state folder)
 
 ```json
