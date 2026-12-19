@@ -1,0 +1,119 @@
+{
+ "doctor": [
+  [
+   "ok",
+   "sampan 版本：0.37.0（已是最新）",
+   ""
+  ],
+  [
+   "ok",
+   "tmux：/bin/tmux",
+   ""
+  ],
+  [
+   "ok",
+   "Claude Code：/bin/claude",
+   ""
+  ],
+  [
+   "warn",
+   "~/.local/bin 不在 PATH（uv tool install 把 sampan 裝在那裡）",
+   "在 ~/.zshrc 加上：export PATH=\"$HOME/.local/bin:$PATH\""
+  ],
+  [
+   "ok",
+   "設定檔擁有者正確",
+   ""
+  ],
+  [
+   "fail",
+   "alice：清單上的 marketplace claude-plugins-official 沒有加進來",
+   "sampan plugins sync --profile alice（看它印出的錯誤：常見是私有 repo 沒有認證）"
+  ],
+  [
+   "fail",
+   "alice：清單上的 marketplace my-plugins 沒有加進來",
+   "sampan plugins sync --profile alice（看它印出的錯誤：常見是私有 repo 沒有認證）"
+  ],
+  [
+   "fail",
+   "alice：清單上的 plugin 沒裝上：tools@my-plugins, superpowers@claude-plugins-official",
+   "sampan plugins sync --profile alice（看它印出的錯誤：常見是私有 repo 沒有認證）"
+  ],
+  [
+   "fail",
+   "work：清單上的 marketplace my-plugins 沒有加進來",
+   "sampan plugins sync --profile work（看它印出的錯誤：常見是私有 repo 沒有認證）"
+  ],
+  [
+   "fail",
+   "work：清單上的 plugin 沒裝上：tools@my-plugins",
+   "sampan plugins sync --profile work（看它印出的錯誤：常見是私有 repo 沒有認證）"
+  ],
+  [
+   "warn",
+   "alice：讀不到登入狀態",
+   ""
+  ],
+  [
+   "warn",
+   "work：讀不到登入狀態",
+   ""
+  ],
+  [
+   "ok",
+   "沒有殘留的 session 檔",
+   ""
+  ],
+  [
+   "info",
+   "alice：沒有安裝 sampan 狀態列",
+   "要記下 Claude 的 5h／週額度：sampan statusline install"
+  ],
+  [
+   "info",
+   "work：沒有安裝 sampan 狀態列",
+   "要記下 Claude 的 5h／週額度：sampan statusline install"
+  ],
+  [
+   "warn",
+   "讀不到 Codex 的 state_*.sqlite（<TMP>/home/.codex）",
+   "沒有用 Codex 的話：sampan profile disable codex"
+  ],
+  [
+   "info",
+   "Codex 常駐服務沒在執行（codex remote-control start）",
+   ""
+  ],
+  [
+   "info",
+   "操作紀錄：<TMP>/state/actions.log（還沒有紀錄）",
+   "plugin、來源、重開、forget、switch 的訊息都記在這裡"
+  ],
+  [
+   "info",
+   "資料格式：登記表 v3、資料夾（沒有）、派工（沒有）；上次備份 （沒有）",
+   "降版到 0.16 前先跑 sampan migrate --revert"
+  ],
+  [
+   "warn",
+   "profile alice 的對話紀錄只保存 30 天（沒設，是預設值）",
+   "被刪掉的 session 接不回來；建議在 settings.json 設 \"cleanupPeriodDays\": 36500。專案層或受管設定可能覆蓋這個值（這裡只看這個 profile 的 settings.json）。"
+  ],
+  [
+   "warn",
+   "profile work 的對話紀錄只保存 30 天（沒設，是預設值）",
+   "被刪掉的 session 接不回來；建議在 settings.json 設 \"cleanupPeriodDays\": 36500。專案層或受管設定可能覆蓋這個值（這裡只看這個 profile 的 settings.json）。"
+  ],
+  [
+   "info",
+   "這台不是 macOS，沒有自動存檔排程（需要時自己跑 sampan save，或用 cron／systemd timer）",
+   ""
+  ]
+ ],
+ "status": [
+  "名稱                                   agent  profile      id       對話     狀態             活動    最後活動    context",
+  "s1                                     claude alice        11111111 x1       已停止           -       -           -",
+  "執行中 0／上限 4｜tmux 外 0"
+ ]
+}

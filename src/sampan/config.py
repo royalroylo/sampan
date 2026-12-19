@@ -188,6 +188,25 @@ class WakeCfg:
     problems: tuple = ()  # a wrong value falls back to the default; doctor says so
 
 
+CTX_MODES = ("warn", "block")
+CTX_KEYS = ("mode", "limit", "roles")
+CTX_LIMIT_DEFAULT = 250_000
+CTX_ROLES_DEFAULT = (("pm", 400_000),)
+CTX_LIMIT_MIN, CTX_LIMIT_MAX = 10_000, 2_000_000
+
+
+@dataclass(frozen=True)
+class CtxCfg:
+    """[ctx] (0.39): what `sampan send` does when the target's context is over the limit. roles is a tuple of
+    (label, limit) (dict(cfg.ctx.roles) to look one up); a [ctx.roles] that is written replaces the default whole."""
+    mode: str = "warn"
+    limit: int = CTX_LIMIT_DEFAULT
+    roles: tuple = CTX_ROLES_DEFAULT
+    explicit: bool = False  # [ctx] was written in the file
+    unknown: tuple = ()
+    problems: tuple = ()  # a wrong value falls back to the default; doctor says so
+
+
 @dataclass(frozen=True)
 class Config:
     version: int
@@ -211,6 +230,7 @@ class Config:
     tree: TreeCfg = TreeCfg()
     notify: dict = field(default_factory=dict)  # {owner: NotifyCfg}
     wake: WakeCfg = WakeCfg()
+    ctx: CtxCfg = CtxCfg()
     update_repo: str | None = None  # [update] repo in its normal form; None when the file does not set one (the default source)
 
     @property
@@ -407,6 +427,7 @@ def load_config(path, *, home=None, state_dir=None):
         tree=_load_tree(data.get("tree"), table),
         notify=_load_notify(data.get("notify"), table),
         wake=_load_wake(data.get("wake"), table),
+        ctx=_load_ctx(data.get("ctx"), table),
         update_repo=_load_update(data.get("update"), table),
     )
 
@@ -555,6 +576,34 @@ def _load_wake(raw, table):
     return WakeCfg(v, unknown)
 
 
+def _load_ctx(raw, table):
+    """[ctx]. Never raises for a value: a wrong one is a problem and the default is used (a typo in the config must not
+    break `sampan send`)."""
+    if raw is None:
+        return CtxCfg()
+    raw = dict(table(raw, "[ctx]"))
+    unknown = tuple(k for k in raw if k not in CTX_KEYS)
+    problems = []
+    mode = raw.get("mode", "warn")
+    if mode not in CTX_MODES:
+        problems.append(f"[ctx] mode 要是 \"warn\" 或 \"block\"，目前是 {mode!r}，用預設 warn")
+        mode = "warn"
+    limit = raw.get("limit", CTX_LIMIT_DEFAULT)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not CTX_LIMIT_MIN <= limit <= CTX_LIMIT_MAX:
+        problems.append(f"[ctx] limit 要是 {CTX_LIMIT_MIN} 到 {CTX_LIMIT_MAX} 的整數（tokens），目前是 {limit!r}，用預設 {CTX_LIMIT_DEFAULT}")
+        limit = CTX_LIMIT_DEFAULT
+    roles = CTX_ROLES_DEFAULT
+    if "roles" in raw:
+        r = raw["roles"]
+        good = isinstance(r, dict) and all(isinstance(k, str) and k and not isinstance(v, bool) and isinstance(v, int)
+                                           and CTX_LIMIT_MIN <= v <= CTX_LIMIT_MAX for k, v in r.items())
+        if good:
+            roles = tuple(r.items())
+        else:
+            problems.append(f"[ctx.roles] 要是「標籤 = 門檻」（{CTX_LIMIT_MIN} 到 {CTX_LIMIT_MAX} 的整數），目前是 {r!r}，用預設")
+    return CtxCfg(mode, limit, roles, True, unknown, tuple(problems))
+
+
 def _load_notify(raw, table):
     """{owner: NotifyCfg}. Never raises: a wrong shape is a problem on the entry (a non-table [notify] itself is one on owner "")."""
     if raw is None:
@@ -586,7 +635,7 @@ def _load_notify(raw, table):
 
 # ---------- 0.38: a running daemon (sampan connect, mcp serve) picks up a changed config.toml ----------
 
-RELOADED = ("profiles", "all_profiles", "implicit_codex", "codex", "notify", "limits", "wake", "tree")
+RELOADED = ("profiles", "all_profiles", "implicit_codex", "codex", "notify", "limits", "wake", "tree", "ctx")
 SETTLE_S = 2  # a file changed less than this long ago may still be being written: it is read on a later call
 RELOAD_STATE = "connect-config.json"
 

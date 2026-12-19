@@ -529,6 +529,37 @@ def _wake(cfg):
     return out
 
 
+def _ctx(cfg):
+    """The context check before a send (0.39): nothing at all when there is no [ctx] and no ctx.json. A wrong [ctx]
+    value (warn), a ctx.json that cannot be read (warn: the check lets everything through), roles without pm while a
+    session is labelled pm, and a label that [ctx.roles] does not know (info). Reads only."""
+    from . import ctxstore
+    c = cfg.ctx
+    out = [Check("warn", p, "改 config.toml 的 [ctx]") for p in c.problems]
+    out += [Check("info", f"[ctx] 有不認得的設定：{k}", "") for k in c.unknown]
+    try:
+        ents = ctxstore.load(cfg.state_dir)
+    except ctxstore.CtxError as e:
+        return out + [Check("warn", f"{e}：送訊息前的 context 檢查先當作沒有個別設定", "移走 state/ctx.json 後，在終端機重新 sampan ctx limit／role")]
+    if not c.explicit and not ents:
+        return out
+    try:
+        regs = {r.id: r for r in load_rows(cfg.registry_path, codex_profile=cfg.codex.profile)}
+    except RegistryError:
+        regs = {}
+    roles = dict(c.roles)
+    for sid, e in sorted(ents.items()):
+        name = regs[sid].tmux if sid in regs else sid[:8]
+        role = e.get("role")
+        if role == "pm" and "pm" not in roles:
+            out.append(Check("warn", f"[ctx.roles] 沒有 pm：標成 pm 的 {name} 現在用 [ctx] limit（{c.limit}）", "在 [ctx.roles] 加 pm = 數字"))
+        elif isinstance(role, str) and role and role not in roles and not isinstance(e.get("limit"), int):
+            out.append(Check("info", f"{name} 的標籤 {role} 不在 [ctx.roles]：用 [ctx] limit（{c.limit}）", ""))
+    if c.explicit:
+        out.append(Check("info", f"context 檢查：mode {c.mode}，門檻 {c.limit}", ""))
+    return out
+
+
 def _notify(cfg, now):
     """One line per [notify.<owner>] that is well formed: command[0] exists and can run (fail), when `notify test` last passed (info; warn when it is
     over 7 days, or the argv changed since). A wrong shape is said by _tree. Reads only."""
@@ -1127,6 +1158,7 @@ def run_checks(cfg, run, *, now, uid, sampan_path=None, proc_root=PROC_ROOT, whi
             + _tree(cfg)
             + _notify(cfg, now)
             + _wake(cfg)
+            + _ctx(cfg)
             + _dispatch_store(cfg, run, now, rows_fn, alive, start_of)
             + _transcript_retention(cfg)
             + _hub(cfg, run, now, platform, sampan_path)

@@ -766,6 +766,8 @@ def cmd_forget(cfg, run, out, name, *, dry_run=False):
         if row.id:
             from . import wakeswitch
             wakeswitch.forget(cfg.state_dir, row.id)  # its own lock, not the registry's
+            from . import ctxstore
+            ctxstore.forget(cfg.state_dir, row.id)  # also its own lock
         folder_cmd.sync_session(cfg, out, "forget", name)  # after the lock: the registry lock is not reentrant
     try:
         out(f"  對話還在：{launch_line(cfg, row.agent, row.profile, resume=row.session_id, cwd=row.cwd, name=display_name(row), model=row.model or None)}")

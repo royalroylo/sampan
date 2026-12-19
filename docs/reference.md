@@ -58,6 +58,16 @@ MCP `list_sessions` 頂層多一個 `limits`：`running`、`starting`、`limit`�
 
 狀態資料夾多了 `wake.json`（開關，以登記表 id 為鍵）、`wake.lock`、`connect-config.json`（`sampan connect` 最後讀到的設定時間）。舊版會忽略它們。
 
+### `[ctx]`（0.39）
+
+| 鍵 | 預設 | 說明 |
+|---|---|---|
+| `mode` | `"warn"` | 送訊息前發現對方 context 超過門檻時：`"warn"` 只警告、照送；`"block"` 擋下不送。錯的值用 `"warn"` 並由 `doctor` 警告 |
+| `limit` | `250000` | 一般門檻（tokens），10000 到 2000000 |
+| `[ctx.roles]` | `pm = 400000` | 標籤對門檻。寫了這一張就**整張取代**預設（沒寫 `pm` 時，標 `pm` 的 session 用 `limit`，`doctor` 會說） |
+
+個別 session 的門檻與標籤放在狀態資料夾的 `ctx.json`（以登記表 id 為鍵）與 `ctx.lock`，由人用 `sampan ctx limit`／`sampan ctx role` 設定（0.39 階段 2）。取值順序：個別 `limit` → 標籤對照 `[ctx.roles]` → `[ctx] limit`。舊版會忽略這些。
+
 ## `registry.json`（`version = 3`，在狀態資料夾裡）
 
 ```json
