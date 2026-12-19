@@ -17,7 +17,7 @@ machine's business.
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import actionlog, channel, dispatch, machine, wakeswitch
+from . import actionlog, channel, ctxguard, dispatch, machine, wakeswitch
 from . import hubproto as hp
 from .connect import KEY_FILE, Hooks, Rejected, load_keys
 from .deliver import compose
@@ -343,6 +343,15 @@ def open_inbound(store):
     return store.get(OPEN, []) + store.get(CHANNEL_OPEN, [])
 
 
+def _taken(cfg, envelope_id):
+    """The dispatch id of an inbound envelope that was already taken, or None (a read, no transaction)."""
+    for d in dispatch.load(cfg.state_dir, ids=()):
+        r = info(d)
+        if r is not None and r.get("role") == IN and r.get("id") == envelope_id:
+            return d.id
+    return None
+
+
 def make_deliver_local(cfg, run, store, now_fn=_utcnow, status_fn=None):
     """The hook that turns an envelope from another machine into a local message for the session it names. Idempotent by
     envelope id: an envelope that comes again finds its message and does not make another."""
@@ -367,11 +376,20 @@ def make_deliver_local(cfg, run, store, now_fn=_utcnow, status_fn=None):
         stamp = env.get("stamp") or {}
         sender = f"{stamp.get('sender_machine_name') or '?'}/{env.get('from_session') or '?'}"
         now = now_fn()
+        # the size check (0.39): after the lookup of an envelope that came again (a resend of one already taken must not be
+        # refused because the target has grown since), and outside the transaction (it reads a transcript). The sender is
+        # another machine's agent: there is no terminal mark on the wire, so it is always judged (Known limits).
+        known = _taken(cfg, env["id"])
+        if known is not None:
+            return known
+        ctx = ctxguard.judge(cfg, "unregistered", row)
+        if ctx.action == "block":
+            raise Rejected(ctx.remote_text())
         with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
             for d in items:
                 r = info(d)
                 if r is not None and r.get("role") == IN and r.get("id") == env["id"]:
-                    return d.id
+                    return d.id  # taken between the lookup above and now
             did = dispatch.new_id(items.ids)
             body = compose(sender, "", did, env.get("body") or "")
             dispatch.write_outbox(cfg.state_dir, did, body)
@@ -381,7 +399,8 @@ def make_deliver_local(cfg, run, store, now_fn=_utcnow, status_fn=None):
                 thread_id=(row.sid or None) if row.agent == "codex" else None, in_reply_to=env.get("in_reply_to"),
                 extra={REMOTE: {"role": IN, "id": env["id"], "sender": sender, "session": row.name,
                                 "sender_machine": stamp.get("sender_machine"), "from_session": env.get("from_session") or "",
-                                "from_label": sender}})
+                                "from_label": sender},
+                       **({ctxguard.WARN_KEY: ctx.warn_extra()} if ctx.action == "warn" else {})})
             items.append(d)
         _track(store, d.id)
         send._log(cfg, "hub", f"收到遠端訊息 {did}：{sender} → {row.name} {actionlog.body_note(cfg, env.get('body') or '')}")

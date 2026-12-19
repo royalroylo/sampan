@@ -14,7 +14,7 @@ Lock order: dispatches.db first, then remote.db. Writing remote.db inside a disp
 """
 from datetime import datetime, timedelta, timezone
 
-from . import actionlog, dispatch, doorbell, heartbeat, procs
+from . import actionlog, ctxguard, dispatch, doorbell, heartbeat, procs
 from . import hubproto as hp
 from .channel import (
     REASON_CONFIRM_OFF,
@@ -350,6 +350,11 @@ def send(cfg, run, caller, channel_name, to, message, *, now, nonce, store=None,
         if why := (permission or permission_problem)(cfg, run, mine_row):  # the sender's own mode counts too
             return _refusal("permission-mode", why)
         row = next((r for r in rows if r.id == target["session_id"]), None)
+        # the size check reads the end of one transcript while remote.db is held: the permission check just above reads the
+        # session too, and finding the target before the lock would repeat the whole member lookup (measured in stage 4)
+        ctx = ctxguard.judge(cfg, "session", row, sender_id=caller.id)
+        if ctx.action == "block":
+            return _refusal("other", ctx.text())
         try:
             with dispatch.transaction(cfg.state_dir, keep_days=cfg.keep_days) as items:
                 d = dispatch.Dispatch(
@@ -359,7 +364,8 @@ def send(cfg, run, caller, channel_name, to, message, *, now, nonce, store=None,
                     extra={"local": {"role": ROLE_IN, "channel": channel_name, "from_session": caller.name,
                                      "from_profile": mine["profile"], "to_profile": target["profile"],
                                      "from_membership": mine["membership_id"], "to_membership": target["membership_id"],
-                                     "expires": hp.iso(now + EXPIRY)}})
+                                     "expires": hp.iso(now + EXPIRY)},
+                           **({ctxguard.WARN_KEY: ctx.warn_extra()} if ctx.action == "warn" else {})})
                 if (v := verdict(cfg, run, d, row, now, store=s, conn=items.conn, permission=permission, rows=rows,
                                  delivering=False, sender_nonce=nonce)) is not None:
                     return _refusal(v.code, v.why)

@@ -872,7 +872,10 @@ class Server:
             raise ToolError(d)
         self._keep_summary([d.id], summary)
         self.mine.add(d.id)
-        return {"dispatch": d.id, "state": d.state, "to": d.to_name}
+        out = {"dispatch": d.id, "state": d.state, "to": d.to_name}
+        if warning := ctxguard.warning_of(d):
+            out["warning"] = warning
+        return out
 
     def tool_channel_list(self, args):
         caller = self._channel_caller()
