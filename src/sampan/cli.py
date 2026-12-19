@@ -249,6 +249,11 @@ def build_parser():
                         help="收訊喚醒：on 讓停著的 session 收到 hub 頻道訊息時由 sampan connect 接回、閒置太久自動停（只有你自己在一般終端機能開關）；list 看哪些開了")
     wk.add_argument("action", choices=["on", "off", "list"])
     wk.add_argument("names", nargs="*", help=argparse.SUPPRESS)
+    cx = sub.add_parser("ctx", usage="sampan ctx role <session> <標籤|--clear> | limit <session> <數字|--clear> | show [session]",
+                        help="送訊息前的 context 門檻：role 給 session 標籤、limit 設它自己的門檻（只有你自己在一般終端機能改）；show 看各 session 現在用的門檻")
+    cx.add_argument("action", choices=["role", "limit", "show"])
+    cx.add_argument("args", nargs="*", help=argparse.SUPPRESS)
+    cx.add_argument("--clear", action="store_true", help="清掉這個 session 的標籤或門檻")
     mc = sub.add_parser("mcp", help="MCP server：讓 agent 用工具傳訊息給其他 session").add_subparsers(dest="action", required=True)
     mc.add_parser("serve", help="stdio MCP server（由 Claude Code／Codex 啟動，不是給人直接跑的）")
     for verb, help_ in (("install", "把 sampan MCP 裝進各啟用的 Claude profile 與 Codex"), ("uninstall", "從各 profile 與 Codex 移除 sampan MCP")):
@@ -1212,6 +1217,9 @@ def _dispatch(cfg, args):
         from .treecmd import cmd_tree
         return cmd_tree(cfg, run, out, args.action, list(args.args), none=args.none, as_json=args.json, ask=input,
                         dry_run=args.dry_run, runtime=args.runtime)
+    if cmd == "ctx":
+        from .ctxcmd import cmd_ctx
+        return cmd_ctx(cfg, run, out, args.action, list(args.args), clear=args.clear)
     if cmd == "wake":
         from .wakecmd import cmd_wake
         return cmd_wake(cfg, run, out, args.action, list(args.names))

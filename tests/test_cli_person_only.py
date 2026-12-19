@@ -63,6 +63,7 @@ PERSON_ARGV = {
     "send-batch --restore": ["send-batch", "x", "-m", "hi", "--restore"],
     "send-batch --raw": ["send-batch", "x", "-m", "/compact", "--raw"],
     "profile forget": ["profile", "forget", "work"], "dispatches resend": ["dispatches", "resend", "ab12"],
+    "ctx role": ["ctx", "role", "x", "pm"], "ctx limit": ["ctx", "limit", "x", "300k"], "ctx role --clear": ["ctx", "role", "x", "--clear"],
 }
 
 
@@ -128,7 +129,7 @@ class PersonOnlyTest(Base):
 
     def test_commands_that_stay_open_to_an_agent(self):
         for argv in (["status"], ["limits"], ["tree", "show"], ["doctor"], ["dispatches"], ["dispatches", "show", "ab"],
-                     ["dispatches", "cancel", "ab"], ["save", "--dry-run"], ["alias", "x", "y"], ["model"], ["new", "a", "work", "/tmp"]):
+                     ["dispatches", "cancel", "ab"], ["ctx", "show"], ["ctx", "show", "x"], ["save", "--dry-run"], ["alias", "x", "y"], ["model"], ["new", "a", "work", "/tmp"]):
             with self.subTest(argv):
                 self.assertIsNone(person.needs_person(argv[0], cli.build_parser().parse_args(argv), False))
 

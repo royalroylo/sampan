@@ -220,6 +220,7 @@ Claude Code 只在狀態列指令的輸入裡提供 5h／週額度，所以要�
 | 改 session 名稱 | `sampan rename <名稱> <新名稱>`（或 ui 按 e）：tmux session 與登記表一起改，agent 照常執行、不送任何按鍵。名稱不能含 `.` 或 `:` |
 | 設／清別名 | `sampan alias <名稱> <別名>`、`sampan alias <名稱> --clear`（或 ui 按 L）：別名下次啟動時套用 |
 | 設／清／看模型 | `sampan model <名稱> <模型>`、`sampan model <名稱> --clear`、`sampan model [<名稱>]`：下次啟動時套用，只影響那個 session |
+| 設／看送訊息前的 context 門檻（0.39） | `sampan ctx limit <名稱> <數字｜300k｜--clear>`、`sampan ctx role <名稱> <標籤｜--clear>`（只有你自己在一般終端機能改）、`sampan ctx show [<名稱>]`（唯讀）：門檻取值順序是該 session 自己的 → 標籤對 `[ctx.roles]` → `[ctx] limit`，見 `docs/reference.md` 的 `[ctx]` |
 | 這台機器的 id 與名稱 | `sampan machine [--name X]` |
 | 資料格式升級／降版 | `sampan migrate [--dry-run｜--revert]`：平常第一次跑 0.17 就自動做（先備份）；`--dry-run` 只試做看差異；`--revert` 把派工寫回 0.16 的格式，降到 0.16 前跑 |
 | 好幾個 session 換 profile | `sampan switch <名稱…> <profile>` 或 `sampan switch --folder <路徑> <profile>`，可加 `--from <profile>`、`--dry-run`、`--yes`、`--no-launch`（ui：標記多個或資料夾列按 P）。見「常見情境」 |

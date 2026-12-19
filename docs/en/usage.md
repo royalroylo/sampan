@@ -257,6 +257,7 @@ Every action also has a command, for scripts or when you prefer typing commands 
 | Rename a session | `sampan rename <name> <new name>` (or `e` in the ui): the tmux session and registry change together, the agent keeps running and no key is sent. No `.` or `:` in the name |
 | Set / clear an alias | `sampan alias <name> <alias>`, `sampan alias <name> --clear` (or `L` in the ui): applies at the next launch |
 | Set / clear / show a model | `sampan model <name> <model>`, `sampan model <name> --clear`, `sampan model [<name>]`: applies at the next launch, to that session only |
+| Set / see the context limit used before a send (0.39) | `sampan ctx limit <name> <number｜300k｜--clear>`, `sampan ctx role <name> <label｜--clear>` (only you, at a normal terminal), `sampan ctx show [<name>]` (read-only): lookup order is the session's own → its label in `[ctx.roles]` → `[ctx] limit`, see `[ctx]` in `docs/en/reference.md` |
 | This machine's id and name | `sampan machine [--name X]` |
 | Upgrade / downgrade the data format | `sampan migrate [--dry-run｜--revert]`: normally done automatically (with a backup) by the first 0.17 command; `--dry-run` only tries it and shows the difference; `--revert` writes the dispatches back in the 0.16 format, run it before downgrading to 0.16 |
 | Switch several sessions to another profile | `sampan switch <name…> <profile>` or `sampan switch --folder <path> <profile>`, with `--from <profile>`, `--dry-run`, `--no-launch`, `--yes` (ui: mark several rows or press P on a folder row). See "Common situations" |

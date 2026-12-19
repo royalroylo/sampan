@@ -26,7 +26,7 @@ COMMAND_TABLE = {
     "stop": PERSON, "retire": PERSON, "restore": PERSON, "restart": PERSON, "switch": PERSON, "move": PERSON,
     "forget": PERSON, "rename": PERSON, "activate": PERSON,
     "send": FLAGS, "send-batch": FLAGS,
-    "dispatches": ACTIONS, "profile": ACTIONS, "wake": ACTIONS,
+    "dispatches": ACTIONS, "profile": ACTIONS, "wake": ACTIONS, "ctx": ACTIONS,
     # each has its own guard, or moves no session
     "ui": ALLOWED,  # the plain loop checks inside (ui.actions); the curses screen has a terminal
     "claude": ALLOWED, "codex": ALLOWED, "new": ALLOWED, "adopt": ALLOWED, "alias": ALLOWED, "model": ALLOWED,
@@ -47,6 +47,8 @@ ACTION_TABLE = {
     ("profile", "enable"): ALLOWED, ("profile", "add"): ALLOWED,
     # 0.38: switching wakes a stopped session for anyone in its channels (and lets sampan stop it when idle); listing is for anyone
     ("wake", "on"): PERSON, ("wake", "off"): PERSON, ("wake", "list"): ALLOWED, ("wake", None): ALLOWED,
+    # 0.39: the context limit and label change what a send checks; show only reads
+    ("ctx", "role"): PERSON, ("ctx", "limit"): PERSON, ("ctx", "show"): ALLOWED, ("ctx", None): ALLOWED,
 }
 
 # commands that already refuse an agent with send.AGENT_REFUSED while [mcp] confirm is on: that answer stays as it was
@@ -56,7 +58,7 @@ GUARDED_BY_CONFIRM = frozenset({"send", "send-batch", ("dispatches", "resend")})
 def label(cmd, args):
     """The command as the person would type it (for the refusal text)."""
     action = getattr(args, "action", None)
-    if cmd in ("dispatches", "profile", "wake", "token") and action:
+    if cmd in ("dispatches", "profile", "wake", "token", "ctx") and action:
         return f"sampan {cmd} {action}"
     if cmd == "update" and getattr(args, "set_repo", None) is not None:
         return "sampan update --set-repo"
